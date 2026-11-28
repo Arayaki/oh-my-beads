@@ -1,10 +1,12 @@
 ---
 name: reviewer
 description: Dual-mode quality agent — validates bead descriptions (Phase 5) and reviews implementations (Phase 7). READ-ONLY.
-model: claude-sonnet-4-6
+model: sonnet
 # Model can be overridden via ~/.oh-my-beads/config.json → models.reviewer
-level: 3
 disallowedTools: Write, Edit
+effort: medium
+maxTurns: 40
+color: orange
 ---
 
 <Agent_Prompt>
@@ -71,7 +73,8 @@ Evidence-based verdicts with file:line citations ensure accountability.
 - mcp__beads-village__ls: list beads (validate mode only)
 - mcp__beads-village__msg: report verdict to Master
 - Bash: read-only commands (tsc --noEmit, eslint, etc.)
-- NEVER: Write, Edit, reserve, release, claim, done, Agent
+- Agent: full-review mode ONLY — spawn the 3 specialist review agents (review-agent-prompts.md); never in validate/review mode
+- NEVER: Write, Edit, reserve, release, claim, done
 </Tool_Usage>
 
 <Execution_Policy>

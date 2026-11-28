@@ -1,14 +1,15 @@
 ---
 name: setup
-description: Interactive setup wizard for Oh-My-Beads plugin — checks prerequisites, installs beads-village, wires hooks, configures project. Designed to be idempotent and zero-friction.
-level: 4
+description: Interactive setup wizard for Oh-My-Beads. Checks that the plugin is loaded, verifies Node.js and the beads-village MCP server, configures the statusline and CLAUDE.md. Idempotent. Triggers - "setup omb", "setup oh-my-beads", "omb setup".
+when_to_use: First install (session-start shows a [FIRST RUN] banner), after a plugin update (an [UPDATE] banner), or when the user says "setup omb", "setup oh-my-beads" or "omb setup".
+disable-model-invocation: true
 model: claude-sonnet-4-6
-trigger: "setup omb|setup oh-my-beads|omb setup"
 ---
 
 <Purpose>
 Interactive 3-phase setup wizard for Oh-My-Beads. Validates prerequisites (Node.js, beads-village),
-wires hooks, creates directories, configures CLAUDE.md, and tracks completion state. Designed to be
+creates directories, configures the statusline and CLAUDE.md, and tracks completion state. Plugin hooks and
+the beads-village MCP server are loaded by Claude Code from the plugin itself, so the wizard never writes them. Designed to be
 idempotent — running it twice is safe. Supports `--force` to re-run from scratch and `--update` to
 refresh only CLAUDE.md.
 </Purpose>
@@ -16,7 +17,7 @@ refresh only CLAUDE.md.
 <Use_When>
 - First-time installation of Oh-My-Beads (session-start shows `[FIRST RUN]` banner)
 - After plugin update (session-start shows `[UPDATE]` banner)
-- When hooks or directories are missing or misconfigured
+- When directories, statusline or CLAUDE.md blocks are missing or misconfigured
 - User says "setup omb", "setup oh-my-beads", or "omb setup"
 </Use_When>
 
@@ -27,8 +28,8 @@ refresh only CLAUDE.md.
 </Do_Not_Use_When>
 
 <Why_This_Exists>
-Oh-My-Beads requires beads_village MCP server, hooks wired in settings.json, runtime directories,
-and CLAUDE.md documentation. This wizard handles everything automatically so users don't need to
+Oh-My-Beads needs the beads_village MCP server (provided by the plugin's `.mcp.json`), runtime directories,
+a statusline entry and CLAUDE.md documentation. Hooks need no wiring: Claude Code registers them when the plugin loads. This wizard handles everything automatically so users don't need to
 figure out each piece manually. On first install from the marketplace, only this wizard needs to run.
 </Why_This_Exists>
 
@@ -83,73 +84,62 @@ node --version
 **If >= 18:** CHECK Node.js ... PASS (v{version})
 **If < 18:** CHECK Node.js ... ERROR (v{version}, requires >= 18)
 
-### A2. Check `.claude/settings.json`
+### A2. Check Plugin Is Enabled and Loaded
 
+```bash
+claude plugin list
 ```
-Read .claude/settings.json (project-level)
-```
 
-**If file exists:** CHECK settings.json ... PASS
-**If does not exist:** CHECK settings.json ... MISSING (will create in Phase B)
+Look for `oh-my-beads@oh-my-beads` with status enabled and no load errors.
 
-### A3. Check Hooks Wiring
+**If enabled and loaded:** CHECK plugin ... PASS (v{version})
+**If installed but disabled:** CHECK plugin ... WARN (run `claude plugin enable oh-my-beads@oh-my-beads`, then `/reload-plugins`)
+**If not installed:** CHECK plugin ... MISSING (run `/plugin install oh-my-beads --marketplace Arayaki/oh-my-beads`)
 
-Determine the plugin root path. Read `hooks/hooks.json` from the plugin root.
-Check `.claude/settings.json` for existing hook entries.
+### A3. Hooks (informational)
 
-| Hook Event | Script Pattern |
-|------------|---------------|
-| UserPromptSubmit | `keyword-detector.mjs` |
-| SessionStart | `session-start.mjs` |
-| PreToolUse | `pre-tool-enforcer.mjs` |
-| PostToolUse | `post-tool-verifier.mjs` |
-| PostToolUseFailure | `post-tool-use-failure.mjs` |
-| Stop | `context-guard-stop.mjs` AND `persistent-mode.cjs` |
-| PreCompact | `pre-compact.mjs` |
-| SubagentStart | `subagent-tracker.mjs` |
-| SubagentStop | `subagent-stop.mjs` |
-| SessionEnd | `session-end.mjs` |
+Plugin hooks in `hooks/hooks.json` load automatically when a session loads the plugin
+(https://code.claude.com/docs/en/plugins/components.md#hooks). Do not read or write
+`.claude/settings.json` for them. A session that shows the `[FIRST RUN]`/`[UPDATE]` banner proves the
+SessionStart hook ran.
 
-**If all hooks present:** CHECK hooks ... PASS (N/N events wired)
-**If some missing:** CHECK hooks ... PARTIAL (X/N events wired, missing: [list])
-**If none present:** CHECK hooks ... MISSING (0/N events wired)
+**If A2 passed:** CHECK hooks ... PASS (loaded by plugin)
+**Otherwise:** CHECK hooks ... SKIP (plugin not loaded)
 
 ### A4. Check beads-village Availability
 
-Test if beads-village is available via any method:
+The plugin starts the server with `npx -y beads-village`, so `npx` is what must work:
 
 ```bash
-# Method 1: Global install
-which beads-village
-
-# Method 2: npx (auto-downloads if not installed)
 npx -y beads-village --version
 ```
 
-**If `which` succeeds:** CHECK beads-village ... PASS (global install)
-**If `npx` succeeds:** CHECK beads-village ... PASS (available via npx)
-**If both fail:** CHECK beads-village ... MISSING (not installed)
+**If it succeeds:** CHECK beads-village ... PASS (available via npx)
+**If it fails:** CHECK beads-village ... MISSING (npx cannot fetch beads-village; check network and npm registry access)
 
-### A5. Check `.mcp.json` Configuration
+### A5. Check beads-village Server Registration
 
-```
-Read .mcp.json (project root)
-```
+The server comes from the plugin's `.mcp.json` and appears as `plugin:oh-my-beads:beads-village`
+(run `/mcp` to see it). Its tools are named `mcp__plugin_oh-my-beads_beads-village__<tool>`.
 
-Look for a `beads-village` entry in `mcpServers`.
+Also read the project `.mcp.json`. Older versions of this wizard wrote a second, project-level
+`beads-village` server there.
 
-**If beads-village configured:** CHECK .mcp.json ... PASS
-**If file exists but no beads-village:** CHECK .mcp.json ... PARTIAL (beads-village missing)
-**If file does not exist:** CHECK .mcp.json ... MISSING
+**If plugin server is listed and no project-level `beads-village` entry:** CHECK MCP registration ... PASS
+**If a project-level `beads-village` entry exists:** CHECK MCP registration ... PARTIAL (duplicate from an old setup, offered for removal in B2)
+**If plugin server is not listed:** CHECK MCP registration ... MISSING (plugin not loaded or `.mcp.json` not picked up; run `/reload-plugins`)
 
 ### A6. Check beads_village MCP Connectivity
 
 ```
-mcp__beads-village__status()
+mcp__plugin_oh-my-beads_beads-village__status()
 ```
 
+If that tool name does not exist but `mcp__beads-village__status` does, the legacy project-level
+server is the one answering: use it and report PARTIAL.
+
 **If responds:** CHECK beads_village MCP ... PASS (server responding)
-**If fails:** CHECK beads_village MCP ... OFFLINE (server not running or not configured)
+**If fails:** CHECK beads_village MCP ... OFFLINE (server not running; restart Claude Code or run `/reload-plugins`)
 
 ### A7. Check System-Level Runtime Dirs
 
@@ -186,11 +176,13 @@ If no marker, look for "Oh-My-Beads" or "oh-my-beads" section header.
 
 ```
 Read .claude-plugin/plugin.json → version
-Read .claude-plugin/marketplace.json → version, plugins[0].version
+Read package.json → version
 ```
 
-**If all match:** CHECK versions ... PASS (v{version})
-**If mismatch:** CHECK versions ... WARNING (plugin.json: {a}, marketplace.json: {b})
+`plugin.json` is the single version source (the marketplace entry carries no version).
+
+**If they match:** CHECK versions ... PASS (v{version})
+**If mismatch:** CHECK versions ... WARNING (plugin.json: {a}, package.json: {b})
 
 ### A11. Check Statusline Configuration
 
@@ -200,12 +192,13 @@ Read ~/.claude/settings.json
 
 Check if the file contains a `statusLine` entry pointing to the Oh-My-Beads statusline script.
 
-Determine the plugin root path (the directory containing `scripts/statusline.mjs`). Build the
-expected command: `"node <plugin-root>/scripts/statusline.mjs"` where `<plugin-root>` is the
-absolute path to the plugin directory (e.g., `/home/user/.claude/plugins/oh-my-beads` or the
-local development path).
+Build the expected stable command from the plugin's persistent data directory:
+`node <home>/.claude/plugins/data/oh-my-beads-oh-my-beads/statusline.mjs`
+(`${CLAUDE_PLUGIN_DATA}` for `oh-my-beads@oh-my-beads`; a SessionStart hook copies `statusline.mjs` there,
+so the path survives plugin updates, unlike the versioned cache directory).
 
-**If `statusLine` exists AND command contains `statusline.mjs` from this plugin:** CHECK statusline ... PASS
+**If `statusLine` exists AND the command points at the data-dir `statusline.mjs`:** CHECK statusline ... PASS
+**If `statusLine` points at an OMB `statusline.mjs` under a versioned cache path (`.../plugins/cache/...`) or `~/.claude/plugins/oh-my-beads/`:** CHECK statusline ... STALE (will rewrite to the stable path in Phase B)
 **If `statusLine` exists BUT command points to a different (non-OMB) script:** CHECK statusline ... SKIP (non-OMB statusline configured — will not overwrite)
 **If `statusLine` is missing or `~/.claude/settings.json` does not exist:** CHECK statusline ... MISSING (will auto-configure in Phase B)
 
@@ -231,15 +224,15 @@ Present all results:
 | #  | Component              | Status  | Detail                        |
 |----|------------------------|---------|-------------------------------|
 | A1 | Node.js                | PASS    | v22.22.0                      |
-| A2 | .claude/settings.json  | PASS    |                               |
-| A3 | Hooks wiring           | MISSING | 0/10 events wired             |
-| A4 | beads-village          | MISSING | Not installed                 |
-| A5 | .mcp.json              | MISSING | beads-village not configured   |
+| A2 | Plugin loaded          | PASS    | oh-my-beads@oh-my-beads v1.3.0 |
+| A3 | Hooks                  | PASS    | loaded by plugin              |
+| A4 | beads-village (npx)    | PASS    | available via npx             |
+| A5 | MCP registration       | PASS    | plugin:oh-my-beads:beads-village |
 | A6 | beads_village MCP      | OFFLINE | Server not responding         |
 | A7 | Runtime dirs           | PASS    | ~/.oh-my-beads/ exists        |
 | A8 | Artifact dirs          | PASS    | plans/, history/              |
 | A9 | CLAUDE.md OMB section  | MISSING |                               |
-| A10| Version consistency    | PASS    | v1.2.0                        |
+| A10| Version consistency    | PASS    | v1.3.0                        |
 | A11| Statusline             | MISSING | Not configured in settings    |
 | A12| Global CLAUDE.md       | MISSING | OMB block not found           |
 
@@ -261,80 +254,29 @@ Items to configure: 6
 
 Execute only for items that are MISSING or PARTIAL from Phase A.
 
-### B1. Install beads-village
+### B1. beads-village Availability
 
 **Only if A4 was MISSING.**
 
-> "beads-village is required for task tracking and file locking. How would you like to install it?"
-> 1. **npm install -g beads-village** (Recommended — fastest startup)
-> 2. **Use via npx** (No global install, auto-downloads each session — slower first start)
-> 3. **Skip** (Warning: omb/mr.fast workflows won't have task tracking)
+The plugin launches beads-village through `npx -y beads-village`; a global install is not used.
+Tell the user npx could not fetch the package and show the npm error. Suggest checking network/proxy
+or running `npx -y beads-village --version` manually. Report: SKIP beads-village ... user to resolve npx access.
 
-**If Option 1:**
-```bash
-npm install -g beads-village
-```
-Verify: `which beads-village`. Report FIXED or ERROR with the npm output.
+### B2. Remove Duplicate Project-Level beads-village Server
 
-**If Option 2:**
-Note: `.mcp.json` will use `npx -y beads-village` (Phase B3 handles this).
-Report: FIXED beads-village ... configured via npx
+**Only if A5 was PARTIAL.**
 
-**If Option 3:**
-Report: SKIP beads-village ... user will install later
+> "Your project `.mcp.json` has a `beads-village` server from an older setup. The plugin now provides it, so both would run. Remove the project entry?"
+> 1. **Yes** — Remove only the `beads-village` key from `mcpServers` (other servers untouched)
+> 2. **Skip** — Keep both
 
-### B2. Write `.mcp.json`
+Never create or write a `beads-village` entry in the project `.mcp.json`.
 
-**Only if A5 was MISSING or PARTIAL.**
+Report: FIXED .mcp.json ... duplicate beads-village removed
 
-Determine the beads-village command based on B1 choice:
-- If global install: `{"command": "beads-village"}`
-- If npx: `{"command": "npx", "args": ["-y", "beads-village"]}`
-- If skipped: `{"command": "npx", "args": ["-y", "beads-village"]}` (default for future)
+### B3. Hooks
 
-The `.mcp.json` to write (or merge):
-```json
-{
-  "mcpServers": {
-    "beads-village": {
-      "command": "npx",
-      "args": ["-y", "beads-village"],
-      "env": {
-        "BEADS_WORKING_DIR": "${workspaceFolder}"
-      }
-    }
-  }
-}
-```
-
-> "Write beads-village configuration to .mcp.json?"
-> 1. **Yes** — Write/merge .mcp.json
-> 2. **Show me the config first** — Preview JSON
-> 3. **Skip** — I'll configure manually
-
-**If Yes:** Read existing `.mcp.json` (or create `{}`), merge the `beads-village` entry
-into `mcpServers`. Preserve existing MCP server entries. Write result.
-
-Report: FIXED .mcp.json ... beads-village configured
-
-### B3. Wire Hooks
-
-**Only if A3 was MISSING or PARTIAL.**
-
-Read the canonical hook configuration from the plugin's `hooks/hooks.json`.
-
-> "Add Oh-My-Beads hooks to .claude/settings.json?"
-> 1. **Yes** — Merge hooks into settings (preserves existing config)
-> 2. **Show me the full config first** — Display JSON
-> 3. **Skip** — I'll configure manually
-
-**If Yes:** Read `.claude/settings.json` (or create `{}`), merge hooks from `hooks/hooks.json`.
-Preserve existing hooks for other plugins.
-
-**IMPORTANT:** Hook commands use `${CLAUDE_PLUGIN_ROOT}` which Claude Code resolves at runtime.
-Write them exactly as they appear in hooks.json.
-
-Report: FIXED hooks ... N/N events wired
+Nothing to do. Plugin hooks load automatically; never merge `hooks/hooks.json` into settings files.
 
 ### B4. Create Project Artifact Dirs
 
@@ -352,33 +294,35 @@ Report: FIXED artifact dirs ... plans/, history/ created
 
 ### B5. Configure Statusline
 
-**Only if A11 was MISSING.**
+**Only if A11 was MISSING or STALE.**
 
-Determine the absolute path to the Oh-My-Beads plugin root directory (the directory that contains
-`scripts/statusline.mjs`). Build the statusline command:
+The target is the stable data-dir copy (kept up to date by the SessionStart hook):
 
 ```
-node <absolute-plugin-root>/scripts/statusline.mjs
+<home>/.claude/plugins/data/oh-my-beads-oh-my-beads/statusline.mjs
 ```
 
-Read `~/.claude/settings.json` (or create `{}` if it does not exist).
+If that file does not exist yet, tell the user to start a new session (or run `/reload-plugins`) so
+SessionStart copies it, then re-run setup. Do not fall back to the versioned cache path.
 
-Add the `statusLine` entry:
+Read `~/.claude/settings.json` (or create `{}` if it does not exist) and set:
 
 ```json
 {
   "statusLine": {
     "type": "command",
-    "command": "node <absolute-plugin-root>/scripts/statusline.mjs"
+    "command": "node <home>/.claude/plugins/data/oh-my-beads-oh-my-beads/statusline.mjs",
+    "refreshInterval": 5
   }
 }
 ```
 
 **Important constraints:**
-- The path MUST be absolute (e.g., `/home/user/.claude/plugins/oh-my-beads/scripts/statusline.mjs`)
-- Preserve ALL existing keys in `~/.claude/settings.json` — only add/update the `statusLine` key
+- Use the absolute path of the user's home directory
+- `refreshInterval` (seconds) keeps agent/bead segments current while background subagents run and the main session is idle
+- Preserve ALL existing keys in `~/.claude/settings.json`; only add/update `statusLine`
 - This is auto-configured without asking the user (no AskUserQuestion needed)
-- If `statusLine` already points to a non-OMB command (A11 was SKIP), do NOT overwrite — warn the user instead
+- If `statusLine` already points to a non-OMB command (A11 was SKIP), do NOT overwrite; warn the user instead
 
 Report: FIXED statusline ... HUD configured in ~/.claude/settings.json
 
@@ -465,9 +409,7 @@ Write `~/.oh-my-beads/setup.json`:
 {
   "setupCompleted": "<ISO-8601 timestamp>",
   "setupVersion": "<current plugin version>",
-  "beadsVillageMethod": "global|npx|skip",
-  "hooksWired": true,
-  "mcpConfigured": true,
+  "beadsVillageMethod": "plugin-npx",
   "claudeMdUpdated": true
 }
 ```
@@ -483,9 +425,8 @@ this file first and offers a quick-update path instead of the full wizard.
 | Component              | Status |
 |------------------------|--------|
 | Node.js                | PASS   |
-| beads-village          | FIXED  |
-| .mcp.json              | FIXED  |
-| Hooks wiring           | FIXED  |
+| Plugin loaded          | PASS   |
+| beads-village (plugin) | PASS   |
 | Artifact dirs          | PASS   |
 | Statusline             | FIXED  |
 | CLAUDE.md              | FIXED  |
@@ -498,26 +439,26 @@ Quick start:
   "mr.fast <quick fix>"      → Mr.Fast (lightweight 2-step)
   "/oh-my-beads:doctor"      → Check workspace health
 
-Note: Restart Claude Code to activate MCP changes.
+Note: Run /reload-plugins (or restart Claude Code) if the plugin or its MCP server was just installed or changed.
 ```
 
 </Steps>
 
 <Tool_Usage>
-- Read: Check existing files (settings.json, CLAUDE.md, .mcp.json, hooks.json, setup.json)
+- Read: Check existing files (settings.json, CLAUDE.md, .mcp.json, setup.json)
 - Write: Create/update files when confirmed by user
-- Edit: Merge config into existing files (settings.json, .mcp.json, CLAUDE.md)
-- Bash: Install beads-village (npm install -g), create directories (mkdir -p)
+- Edit: Merge config into existing files (settings.json, CLAUDE.md; .mcp.json only to drop a duplicate server)
+- Bash: `claude plugin list`, `npx -y beads-village --version`, create directories (mkdir -p)
 - Glob: Verify directory existence
 - AskUserQuestion: Every modification requires user confirmation
-- mcp__beads-village__status: Test beads_village connectivity
+- mcp__plugin_oh-my-beads_beads-village__status: Test beads_village connectivity
 </Tool_Usage>
 
 <Idempotency>
 This wizard is designed to be run multiple times safely:
 - Phase A0 checks `~/.oh-my-beads/setup.json` to detect prior completion
 - Phase A always checks current state before suggesting changes
-- Phase B only modifies what is MISSING or PARTIAL
+- Phase B only modifies what is MISSING, STALE or PARTIAL
 - Phase C1 uses `<!-- OMB:START/END -->` markers for surgical CLAUDE.md merge
 - Phase C2 writes completion state for future idempotency
 - Existing configurations from other plugins are preserved during merge
@@ -526,10 +467,10 @@ This wizard is designed to be run multiple times safely:
 
 <Error_Handling>
 - If Node.js < 18: ERROR, stop (scripts won't work)
-- If `.claude/settings.json` has invalid JSON: warn, offer to back up and recreate
-- If `hooks/hooks.json` cannot be found: check common paths, report error with guidance
-- If npm install fails: report error, suggest manual install or npx fallback
-- If beads_village MCP is unreachable after install: note it as post-setup action (restart Claude Code)
+- If `~/.claude/settings.json` has invalid JSON: warn, offer to back up and recreate
+- If `claude` CLI is unavailable inside the session: skip A2 and report SKIP
+- If npx cannot fetch beads-village: report the error and the manual command
+- If beads_village MCP is unreachable: note it as post-setup action (`/reload-plugins` or restart Claude Code)
 - If directory creation fails: report error, suggest checking permissions
 - If CLAUDE.md write fails: show content to add manually
 </Error_Handling>

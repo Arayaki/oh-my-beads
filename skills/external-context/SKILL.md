@@ -4,7 +4,7 @@ description: >-
   Fetch SDK/API documentation via parallel web searches. Decomposes a user query
   into search facets, spawns document-specialist subagents, synthesizes results
   into a cohesive reference document saved to .oh-my-beads/context/.
-level: 4
+argument-hint: "[topic or SDK/API question]"
 ---
 
 <Purpose>
@@ -74,12 +74,16 @@ Guidelines for facet decomposition:
 
 ## Step 3: Spawn Parallel Document Specialists
 
-For each facet, spawn a subagent using the **Task** or **Agent** tool:
+For each facet, spawn a read-only subagent with the **Agent** tool (`oh-my-beads:explorer`; model alias `haiku`):
 
 ```
-Task/Agent: Document Specialist — {facet_name}
+Agent(description="Document Specialist — {facet_name}",
+      subagent_type="oh-my-beads:explorer",
+      model="haiku",
+      prompt="<the facet prompt below>")
+```
 
-You are a documentation researcher. Your task:
+Facet prompt (documentation researcher):
 
 1. **Search** for: "{search_query}"
    Use WebSearch to find the most authoritative sources (prefer official docs).
@@ -112,7 +116,7 @@ IMPORTANT: Only include information you found in real web sources.
 Do NOT fabricate or guess. Cite every claim.
 ```
 
-**Spawn all specialists in parallel** (use multiple Task/Agent calls in the same
+**Spawn all specialists in parallel** (use multiple Agent calls in the same
 message) to minimize latency.
 
 ## Step 4: Synthesize Results

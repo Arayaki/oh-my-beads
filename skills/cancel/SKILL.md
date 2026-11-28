@@ -4,7 +4,7 @@ description: >-
   Cancel the active Oh-My-Beads session. Clears session state, stops the
   persistent-mode stop hook from blocking, cleans up subagent tracking,
   and optionally clears beads_village state.
-level: 4
+disable-model-invocation: true
 ---
 
 <Purpose>

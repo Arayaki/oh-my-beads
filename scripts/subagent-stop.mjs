@@ -3,20 +3,24 @@
 /**
  * oh-my-beads consolidated SubagentStop handler.
  *
- * Handles all SubagentStop hook responsibilities:
- *
  * 1. Update subagent-tracking.json (mark agent as stopped)
  * 2. Verify deliverables by role (Scout → CONTEXT.md, Architect → plan, etc.)
- * 3. Report warnings/results as additionalContext
+ * 3. If deliverables are missing: emit {decision:"block", reason} — this keeps the
+ *    subagent running and delivers `reason` as its next instruction.
+ *    On success: print nothing (additionalContext would ALSO keep the subagent running).
  *
- * Input (stdin JSON): SubagentStop hook payload from Claude Code
- * Output (stdout JSON): Standard hook output with verification results
+ * Input (documented SubagentStop fields): stop_hook_active, agent_id, agent_type,
+ * agent_transcript_path, last_assistant_message, plus common fields (cwd, session_id).
+ * Output (stdout JSON): only on missing deliverables.
+ *
+ * Loop guard: when stop_hook_active is true the subagent is already continuing because
+ * of a stop hook, so we never block again.
  */
 
 import { readFileSync, existsSync, readdirSync } from "fs";
 import { join } from "path";
 import { resolveStateDir, getArtifactsDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, simpleOutput } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, stopBlockOutput, stripAgentPrefix } from "./helpers.mjs";
 
 // --- Role deliverables (from subagent-tracker) ---
 const ROLE_DELIVERABLES = {
@@ -98,13 +102,7 @@ const EXPECTATIONS = {
     checks: [
       {
         name: "Analysis summary delivered",
-        check: (dir, _feature, agentId) => {
-          const trackingFile = resolveStateFile(dir, "subagent-tracking.json");
-          const tracking = safeReadJson(trackingFile);
-          if (!tracking?.agents) return true;
-          const agent = tracking.agents.find(a => a.id === agentId);
-          return !agent || (agent.status === "stopped" && (agent.exit_code ?? 0) === 0);
-        },
+        check: (_dir, _feature, _agentId, ctx) => hasFinalMessage(ctx),
       },
     ],
   },
@@ -139,45 +137,27 @@ const EXPECTATIONS = {
     checks: [
       {
         name: "Review verdict delivered",
-        check: (dir, _feature, agentId) => {
-          const trackingFile = resolveStateFile(dir, "subagent-tracking.json");
-          const tracking = safeReadJson(trackingFile);
-          if (!tracking?.agents) return false;
-          const agent = tracking.agents.find(a => a.id === agentId);
-          return agent?.status === "stopped" && (agent.exit_code ?? 0) === 0;
-        },
+        check: (_dir, _feature, _agentId, ctx) => hasFinalMessage(ctx),
       },
     ],
   },
 };
 
-// --- Helpers ---
-function detectRole(data) {
-  const role = data.agent_role ?? data.agentRole ?? data.role ?? null;
-  if (role) return role.toLowerCase();
-
-  const agentType = data.agent_type ?? data.agentType ?? null;
-  if (agentType) {
-    const normalized = agentType.toLowerCase().replace(/_/g, "-");
-    const stripped = normalized.includes(":") ? normalized.split(":").pop() : normalized;
-    for (const r of ["fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier"]) {
-      if (stripped === r || stripped.includes(r)) return r;
-    }
-  }
-
-  const text = [
-    data.description ?? "",
-    data.agent_description ?? "",
-    data.prompt ?? "",
-  ].join(" ").toLowerCase();
-
-  for (const r of ["fast-scout", "scout", "architect", "worker", "reviewer", "master"]) {
-    if (text.includes(r)) return r;
-  }
-  return "unknown";
+/** Subagent produced a closing message (documented `last_assistant_message`). */
+function hasFinalMessage(ctx) {
+  return typeof ctx?.lastMessage === "string" && ctx.lastMessage.trim().length > 0;
 }
 
-function verifyDeliverables(directory, role, agentId, featureSlug) {
+// --- Helpers ---
+const KNOWN_ROLES = new Set(["fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier"]);
+
+/** Role from documented `agent_type` ("oh-my-beads:worker" → "worker"). */
+function detectRole(data) {
+  const name = stripAgentPrefix(data.agent_type);
+  return name && KNOWN_ROLES.has(name) ? name : "unknown";
+}
+
+function verifyDeliverables(directory, role, agentId, featureSlug, ctx) {
   const expectations = EXPECTATIONS[role];
   if (!expectations) {
     return { verified: true, checks: [{ name: "no expectations defined", passed: true, detail: `Role '${role}' has no deliverable checks` }] };
@@ -185,7 +165,7 @@ function verifyDeliverables(directory, role, agentId, featureSlug) {
 
   const results = expectations.checks.map(c => {
     try {
-      const passed = c.check(directory, featureSlug, agentId);
+      const passed = c.check(directory, featureSlug, agentId, ctx);
       return { name: c.name, passed, detail: passed ? "OK" : "NOT FOUND" };
     } catch (err) {
       return { name: c.name, passed: false, detail: `Error: ${err.message}` };
@@ -204,30 +184,34 @@ process.stdin.on("end", () => {
   try {
     data = JSON.parse(input.trim());
   } catch {
-    simpleOutput(null);
-    return;
+    return; // nothing to verify; print nothing → subagent stops normally
   }
 
-  const directory = data.cwd || data.directory || process.cwd();
+  const directory = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(directory, data);
   const trackingFile = join(stateDir, "subagent-tracking.json");
 
   const role = detectRole(data);
-  const agentId = data.agent_id ?? data.agentId ?? data.id ?? `${role}-${Date.now()}`;
-  const featureSlug = data.feature_slug ?? data.featureSlug ?? null;
+  const agentId = data.agent_id ?? `${role}-${Date.now()}`;
 
   // 1. Update subagent tracking state
-  let tracking = readJson(trackingFile) || { agents: [] };
+  const tracking = readJson(trackingFile) || { agents: [] };
   const agent = tracking.agents.find(a => a.id === agentId);
-
   if (agent) {
     agent.status = "stopped";
     agent.stopped_at = new Date().toISOString();
-    agent.exit_code = data.exit_code ?? data.exitCode ?? 0;
     writeJsonAtomic(trackingFile, tracking);
   }
 
-  // 2. Collect warnings from file-based deliverable checks (subagent-tracker style)
+  // Loop guard: already continuing because of a stop hook → never block again.
+  if (data.stop_hook_active === true) return;
+
+  // Deliverables are only enforced for OMB roles inside an active OMB session.
+  const session = readJson(join(stateDir, "session.json"));
+  if (!session?.active || role === "unknown") return;
+  const featureSlug = session.feature_slug ?? null;
+
+  // 2. Collect missing deliverables from file-based checks
   const warnings = [];
   const expected = ROLE_DELIVERABLES[role];
 
@@ -270,28 +254,21 @@ process.stdin.on("end", () => {
     }
   }
 
-  const exitCode = data.exit_code ?? data.exitCode ?? 0;
-  if (exitCode !== 0) {
-    warnings.push(`Agent exited with code ${exitCode}`);
-  }
-
-  // 3. Run detailed deliverable verification
-  const verification = verifyDeliverables(directory, role, agentId, featureSlug);
-  const failedChecks = verification.checks.filter(c => !c.passed);
-  for (const check of failedChecks) {
+  // 3. Detailed deliverable verification
+  const verification = verifyDeliverables(directory, role, agentId, featureSlug, {
+    lastMessage: data.last_assistant_message,
+    transcriptPath: data.agent_transcript_path,
+  });
+  for (const check of verification.checks.filter(c => !c.passed)) {
     warnings.push(`Deliverable check failed: ${check.name} (${check.detail})`);
   }
 
-  // 4. Report results
+  // 4. Block only when something is missing; print nothing on success.
   if (warnings.length > 0) {
-    simpleOutput(
-      `[oh-my-beads] Subagent stopped: ${role} (${agentId})\n` +
-      `WARNINGS:\n${warnings.map(w => `  - ${w}`).join("\n")}\n` +
-      `Verify deliverables before proceeding.`
-    );
-  } else {
-    simpleOutput(
-      `[oh-my-beads] Subagent completed: ${role} (${agentId}). Deliverables verified.`
+    stopBlockOutput(
+      `[oh-my-beads] Subagent ${role} (${agentId}) is not done yet:\n` +
+      `${warnings.map(w => `  - ${w}`).join("\n")}\n` +
+      `Produce the missing deliverables before finishing.`
     );
   }
 });

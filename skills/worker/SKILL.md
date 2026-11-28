@@ -4,7 +4,6 @@ description: >-
   Single-bead implementer — claims, reserves files, implements, self-verifies with
   best-effort checks, reports back. HARD-GATE enforced on file reservation, scope
   adherence, and completion reporting. Phase 5 of the 7-phase workflow.
-level: 3
 ---
 
 <Purpose>
@@ -16,7 +15,7 @@ to the Reviewer's batch merge step.
 </Purpose>
 
 <Use_When>
-- Spawned by Master at Phase 5 with a single bead assignment
+- Spawned by Master at Phase 5 (`subagent_type="oh-my-beads:worker"`) with a startup hint or bead assignment
 - Given: bead description + referenced CONTEXT.md decisions only
 </Use_When>
 
@@ -154,7 +153,7 @@ mcp__beads-village__msg(
 mcp__beads-village__release()
 ```
 
-Then stop. Do NOT call `mcp__beads-village__done()` — that is the Master's job after review.
+Then, when running as a swarm Worker (`agents/worker.md` self-routing loop), check `mcp__beads-village__ls(status="ready")` and claim the next bead; stop when none remain. If Master resumes you via SendMessage with review feedback, fix only what it lists and re-report. Do NOT call `mcp__beads-village__done()` — that is the Master's job after review.
 
 </Steps>
 

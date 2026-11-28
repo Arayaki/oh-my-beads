@@ -87,7 +87,20 @@ Two steps, zero gates. Designed for bug fixes, small changes, and root cause ana
 
 ## Installation
 
-### Marketplace (recommended)
+Requires Claude Code 2.1.323 or later.
+
+### One-step install
+
+In Claude Code:
+
+```
+/plugin install oh-my-beads --marketplace Arayaki/oh-my-beads
+```
+
+From a shell: `claude plugin install oh-my-beads --marketplace Arayaki/oh-my-beads`.
+Then run `/reload-plugins` and `setup omb` to initialize the workspace.
+
+### Settings-based install
 
 Add to your `~/.claude/settings.json`:
 
@@ -98,7 +111,8 @@ Add to your `~/.claude/settings.json`:
       "source": {
         "source": "github",
         "repo": "Arayaki/oh-my-beads"
-      }
+      },
+      "autoUpdate": true
     }
   },
   "enabledPlugins": {
@@ -107,13 +121,31 @@ Add to your `~/.claude/settings.json`:
 }
 ```
 
-Then run `setup omb` in Claude Code to initialize the workspace.
+`autoUpdate` is off by default for third-party marketplaces; this turns on background updates
+([docs](https://code.claude.com/docs/en/plugins/loading.md#which-marketplaces-and-plugins-auto-update)).
+Then run `setup omb` in Claude Code.
+
+### Updating
+
+Run `update omb`, or by hand: `claude plugin marketplace update oh-my-beads` then
+`claude plugin update oh-my-beads@oh-my-beads`, then `/reload-plugins` in your session.
 
 ### Local Development
 
 1. Clone the repository
-2. Claude Code auto-discovers `.claude-plugin/plugin.json` in the working directory
+2. Start Claude Code with `claude --plugin-dir /path/to/OhMyBeads`. Claude Code does not scan a project directory for plugins, so the flag is required
 3. Skills become available as `/oh-my-beads:<skill-name>`
+4. A `--plugin-dir` plugin replaces an installed copy with the same name for that session
+5. Run `npm run validate` (`claude plugin validate --strict .`) before committing
+
+## What OMB runs on your machine
+
+OMB is not a prompt-only plugin. When enabled it executes code with your user permissions
+(not sandboxed; see [plugin security](https://code.claude.com/docs/en/plugins/security.md)):
+
+- **Hooks (10 events)**, Node scripts in `scripts/` started from `hooks/hooks.json`: `UserPromptSubmit`, `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `PreCompact`, `SubagentStart`, `SubagentStop`, `SessionEnd`. They detect keywords, enforce per-role tool limits, track subagents and write session state under `~/.oh-my-beads/`.
+- **MCP server**: `npx -y beads-village` (from `.mcp.json`), which downloads the `beads-village` package from the npm registry and runs it with `BEADS_WORKING_DIR` set to your project directory. It provides task tracking and file locks.
+- **Statusline copy** (optional): `SessionStart` copies `statusline.mjs` into the plugin data directory `~/.claude/plugins/data/oh-my-beads-oh-my-beads/`.
 
 ## Configuration
 
@@ -160,12 +192,14 @@ Session state is stored in `.oh-my-beads/state/session.json` (runtime only, not 
 | `cancel` | Cancel active session |
 | `doctor` | Diagnose workspace health |
 | `setup` | Initialize workspace and prerequisites |
+| `update-plugin` | Update OMB through the Claude Code plugin CLI |
+| `statusline` | Configure the OMB status line HUD |
 
 ## Prerequisites
 
 - **Node.js 18+** -- all scripts are zero-dependency
 - **beads_village MCP server** -- task tracking and concurrency management
-- **Claude Code** -- the plugin host environment
+- **Claude Code 2.1.323+** -- the plugin host environment (`engines` in `plugin.json`)
 
 ## Troubleshooting
 
@@ -175,7 +209,7 @@ Run the doctor skill to diagnose workspace issues:
 /oh-my-beads:doctor
 ```
 
-This checks beads_village connectivity, state file integrity, hook configuration, and agent definitions.
+This checks plugin load state, beads_village connectivity, state file integrity, environment switches, and agent definitions.
 
 ## Testing
 
@@ -187,4 +221,4 @@ node test/run-tests.mjs
 
 ## License
 
-MIT
+MIT (see [LICENSE](LICENSE))

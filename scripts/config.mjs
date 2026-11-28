@@ -19,6 +19,7 @@ import { homedir } from "os";
 /**
  * Default model assignments for all agent roles.
  * Values are model aliases (opus, sonnet, haiku) matching the agent .md frontmatter.
+ * Alias-only: the Agent tool `model` parameter does not accept full model IDs.
  */
 export const DEFAULT_MODELS = {
   "master": "opus",
@@ -76,10 +77,12 @@ export function loadConfig() {
 /**
  * Get the configured model for a given agent role.
  * Returns the user-configured value if present, otherwise the default.
- * Values can be model aliases (opus, sonnet, haiku) or full model names.
+ * Values are model aliases (opus, sonnet, haiku). The Agent tool's `model`
+ * parameter accepts aliases only, not full model IDs or "inherit"
+ * (https://code.claude.com/docs/en/sub-agents.md#choose-a-model).
  *
  * @param {string} role — Agent role name (e.g., "master", "worker", "fast-scout").
- * @returns {string} Model alias or full model name.
+ * @returns {string} Model alias (a user-configured value is returned as-is, unvalidated).
  */
 export function getModelForRole(role) {
   const config = loadConfig();

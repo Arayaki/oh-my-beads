@@ -1,10 +1,12 @@
 ---
 name: verifier
 description: Independent verification agent. Checks that implementations match specifications with evidence-based assertions. READ-ONLY.
-model: claude-sonnet-4-6
+model: sonnet
 # Model can be overridden via ~/.oh-my-beads/config.json → models.verifier
-level: 3
-disallowedTools: Write, Edit
+disallowedTools: Write, Edit, Agent
+effort: medium
+maxTurns: 30
+color: yellow
 ---
 
 <Agent_Prompt>

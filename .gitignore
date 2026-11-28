@@ -29,7 +29,8 @@ skills-ref/
 .gitnexus
 
 # Claude Code local config
-.claude/
+.claude/*
+!.claude/CLAUDE.md
 claude-code-main-ref/
 
 # Runtime data (beads-village, mail)

@@ -34,7 +34,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|AskUserQuestion|mcp__.*beads.*",
         "hooks": [
           {
             "type": "command",
@@ -75,12 +75,6 @@
       {
         "matcher": "",
         "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/run.cjs\" \"${CLAUDE_PLUGIN_ROOT}/scripts/context-guard-stop.mjs\"",
-            "timeout": 3,
-            "statusMessage": "Checking context pressure..."
-          },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/persistent-mode.cjs\"",
@@ -135,8 +129,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/run.cjs\" \"${CLAUDE_PLUGIN_ROOT}/scripts/session-end.mjs\"",
-            "timeout": 30,
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-end.mjs\"",
+            "timeout": 2,
             "statusMessage": "Cleaning up session..."
           }
         ]

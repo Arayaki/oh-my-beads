@@ -404,20 +404,29 @@ detects the interrupted session and offers to resume on next startup.
 
 Agent definitions live in `agents/*.md`. Each file defines the agent's role, model, constraints, and protocol.
 
-| Agent | Agent File | Skill | Writes Code? | beads_village Tools | Model |
-|-------|-----------|-------|-------------|-------------------|-------|
-| **Master** | `agents/master.md` | `oh-my-beads:master` | NO | init, ls, show, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox | opus |
-| **Scout** | `agents/scout.md` | `oh-my-beads:scout` | NO | (none) | opus |
-| **Fast Scout** | `agents/fast-scout.md` | `oh-my-beads:fast-scout` | NO | (none) | sonnet |
-| **Architect** | `agents/architect.md` | `oh-my-beads:architect` | NO | add (via Master) | opus |
-| **Worker** | `agents/worker.md` | `oh-my-beads:worker` | YES | init, claim, show, reserve, release, msg | sonnet |
-| **Reviewer** | `agents/reviewer.md` | `oh-my-beads:reviewer` | NO | ls, show, search, add, msg | sonnet |
-| **Explorer** | `agents/explorer.md` | — | NO | (none) | haiku |
-| **Executor** | `agents/executor.md` | — | YES | reserve, release | sonnet/opus |
-| **Verifier** | `agents/verifier.md` | — | NO | (none) | sonnet |
-| **Code Reviewer** | `agents/code-reviewer.md` | — | NO | (none) | opus |
-| **Security Reviewer** | `agents/security-reviewer.md` | — | NO | (none) | sonnet |
-| **Test Engineer** | `agents/test-engineer.md` | — | Test files only | (none) | sonnet |
+| Agent | Agent File | Skill | Writes Code? | beads_village Tools | Model (alias) | Effort / maxTurns |
+|-------|-----------|-------|-------------|-------------------|-------|-------------------|
+| **Master** | `agents/master.md` | `oh-my-beads:master` | NO | init, ls, show, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox | opus | high / — |
+| **Scout** | `agents/scout.md` | `oh-my-beads:scout` | NO | (none) | opus | high / 40 |
+| **Fast Scout** | `agents/fast-scout.md` | `oh-my-beads:fast-scout` | NO | (none) | sonnet | medium / 20 |
+| **Architect** | `agents/architect.md` | `oh-my-beads:architect` | NO | add (via Master) | opus | high / 60 |
+| **Worker** | `agents/worker.md` | `oh-my-beads:worker` | YES | init, ls (ready), claim, show, reserve, release, msg | sonnet | medium / 100 |
+| **Reviewer** | `agents/reviewer.md` | `oh-my-beads:reviewer` | NO | ls, show, search, add, msg | sonnet | medium / 40 |
+| **Explorer** | `agents/explorer.md` | — | NO | (none) | haiku | low / 25 |
+| **Executor** | `agents/executor.md` | — | YES | reserve, release | sonnet | medium / 80 |
+| **Verifier** | `agents/verifier.md` | — | NO | (none) | sonnet | medium / 30 |
+| **Code Reviewer** | `agents/code-reviewer.md` | — | NO | (none) | opus | high / 40 |
+| **Security Reviewer** | `agents/security-reviewer.md` | — | NO | (none) | sonnet | medium / 40 |
+| **Test Engineer** | `agents/test-engineer.md` | — | Test files only | (none) | sonnet | medium / 60 |
+
+**Spawning and enforcement (Claude Code subagent docs, https://code.claude.com/docs/en/sub-agents.md):**
+
+- Every `Agent(...)` call passes `subagent_type="oh-my-beads:<role>"` so the agent file's `tools`/`disallowedTools`, `model`, `effort` and `maxTurns` apply, and the agent body is the system prompt. The call's `prompt` carries only the per-spawn task context.
+- The per-call `model` parameter takes aliases only (`opus`, `sonnet`, `haiku`), never full model IDs or `inherit`.
+- `disallowedTools: Agent` is set on roles that must not spawn (worker, executor, verifier, code-reviewer, security-reviewer, test-engineer, explorer, fast-scout). Scout and Architect keep `Agent` to spawn Explorers; Reviewer keeps it for full-review mode.
+- Role-based hook enforcement reads the role from the hook input `agent_type` (for plugin agents the scoped name, e.g. `oh-my-beads:worker`), not from an environment variable.
+- Review FAIL: Master resumes the existing Worker with `SendMessage` to its agent ID (reviewer feedback as the message), and re-spawns a Worker only if the ID is unavailable.
+- beads-village tool names depend on where the server is registered: a plugin-bundled server exposes `mcp__plugin_oh-my-beads_beads-village__*`; a project `.mcp.json` entry exposes `mcp__beads-village__*`. Prose in this repo uses the short `mcp__beads-village__*` form.
 
 **Skills (not agents, but invoked as skills):**
 
@@ -566,10 +575,9 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── skill-injector.mjs             # UserPromptSubmit: auto-discover and inject learned skills
 │   ├── keyword-detector.mjs            # UserPromptSubmit: keyword detection + intent classification + directive detection
 │   ├── session-start.mjs              # SessionStart: bootstrap + resume + project memory + priority context
-│   ├── pre-tool-enforcer.mjs          # PreToolUse: role-based access control (early-returns for inactive sessions)
+│   ├── pre-tool-enforcer.mjs          # PreToolUse: role-based access control; role comes from hook input agent_type (early-returns for inactive sessions)
 │   ├── post-tool-verifier.mjs         # PostToolUse: failure detection, tracking, hot paths, <remember> tags
 │   ├── post-tool-use-failure.mjs      # PostToolUseFailure: retry tracking & escalation
-│   ├── context-guard-stop.mjs         # Stop: context pressure detection (runs before persistent-mode)
 │   ├── persistent-mode.cjs            # Stop: autonomy engine (blocks premature stops)
 │   ├── pre-compact.mjs                # PreCompact: checkpoint + handoff + project memory summary
 │   ├── session-end.mjs                # SessionEnd: cleanup state, deactivate sessions
@@ -745,13 +753,17 @@ Users can override which model each agent role uses via `~/.oh-my-beads/config.j
     "worker": "sonnet",
     "reviewer": "sonnet",
     "explorer": "haiku",
-    "executor": "sonnet"
+    "executor": "sonnet",
+    "verifier": "sonnet",
+    "code-reviewer": "opus",
+    "security-reviewer": "sonnet",
+    "test-engineer": "sonnet"
   }
 }
 ```
 
 - Module: `scripts/config.mjs` — exports `loadConfig()`, `getModelForRole(role)`, `DEFAULT_MODELS`
-- Values can be model aliases (opus, sonnet, haiku) or full model names
+- Values must be model aliases (`opus`, `sonnet`, `haiku`): the Agent tool `model` parameter does not accept full model IDs. Agent frontmatter uses the same aliases
 - Missing config returns defaults; invalid JSON returns defaults
 - Each agent .md file documents that its model can be overridden via config
 

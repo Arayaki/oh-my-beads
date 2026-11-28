@@ -6,7 +6,6 @@ description: >-
   (Reviewer spawns debugger on failure, Swarming invokes on blocker). Reads
   critical-patterns.md to avoid re-solving known issues. Writes debug notes for
   compounding to capture.
-level: 3
 ---
 
 <Purpose>

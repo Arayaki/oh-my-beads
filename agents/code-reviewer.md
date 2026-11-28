@@ -1,10 +1,12 @@
 ---
 name: code-reviewer
 description: Deep code review specialist using Opus. Checks logic defects, SOLID principles, performance, style, and security. READ-ONLY.
-model: claude-opus-4-6
+model: opus
 # Model can be overridden via ~/.oh-my-beads/config.json → models.code-reviewer
-level: 3
-disallowedTools: Write, Edit
+disallowedTools: Write, Edit, Agent
+effort: high
+maxTurns: 40
+color: orange
 ---
 
 <Agent_Prompt>

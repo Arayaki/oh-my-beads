@@ -1,10 +1,12 @@
 ---
 name: architect
 description: Implementation planner and bead decomposer — researches codebase, produces plan.md, creates beads with dependencies
-model: claude-opus-4-6
+model: opus
 # Model can be overridden via ~/.oh-my-beads/config.json → models.architect
-level: 3
 disallowedTools: Edit
+effort: high
+maxTurns: 60
+color: blue
 ---
 
 <Agent_Prompt>
@@ -41,7 +43,7 @@ that Workers can implement independently without file conflicts.
 <Investigation_Protocol>
 ### Planning Mode
 1. Load CONTEXT.md + Phase 1 handoff
-2. Spawn 2-4 Explorer subagents (model="haiku") in parallel for different research areas:
+2. Spawn 2-4 Explorer subagents (subagent_type="oh-my-beads:explorer", model="haiku") in parallel for different research areas:
    - Each Explorer gets a focused query (e.g., architecture patterns, dependencies, file structure for a domain)
    - Explorers report back with patterns, dependencies, file structures
    - Synthesize Explorer findings into the plan

@@ -7,7 +7,6 @@ description: >-
   Full-review mode (Phase 6.5) runs 3 consolidated specialist agents for feature-level
   quality gate: Code+Architecture, Security+Tests, Learnings Synthesizer.
   Includes batch merge verification and 3-level artifact verification (EXISTS/SUBSTANTIVE/WIRED).
-level: 3
 ---
 
 <Purpose>
@@ -76,7 +75,7 @@ Verify a single bead's implementation across 4 dimensions:
 |---------|---------------|
 | **PASS** | `mcp__beads-village__done(id)` |
 | **MINOR** | `done(id)` with advisory notes |
-| **FAIL** | Re-spawn Worker with review feedback |
+| **FAIL** | Master resumes the Worker (SendMessage to its agent ID) with review feedback; re-spawns only if the ID is unavailable |
 
 **Output format:**
 ```markdown
@@ -188,12 +187,14 @@ review beads via `mcp__beads-village__add()` for each finding.
 ```
 Agent(
   description="Code + Architecture review",
+  subagent_type="oh-my-beads:code-reviewer",
   prompt="<shared-context-block>\n\n<agent-1-code-architecture-prompt>",
   model="sonnet",
   run_in_background=true
 )
 Agent(
   description="Security + Tests review",
+  subagent_type="oh-my-beads:security-reviewer",
   prompt="<shared-context-block>\n\n<agent-2-security-tests-prompt>",
   model="sonnet",
   run_in_background=true
@@ -207,6 +208,7 @@ Runs after agents 1-2 finish. Cross-references findings with learnings history.
 ```
 Agent(
   description="Learnings synthesis",
+  subagent_type="oh-my-beads:reviewer",
   prompt="<shared-context-block>\n\n<agent-3-learnings-prompt>",
   model="sonnet"
 )

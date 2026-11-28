@@ -1,9 +1,9 @@
 ---
 name: statusline
-description: Configure Claude Code status line to show Oh-My-Beads HUD (mode, phase, context %, agents, beads, session duration)
-level: 3
+description: Configure the Claude Code status line to show the Oh-My-Beads HUD (mode, phase, context %, agents, beads, session duration). Triggers - "omb status", "omb statusline", "omb hud".
+when_to_use: User says "omb status", "omb statusline" or "omb hud", or wants persistent OMB session visibility in the status line.
+disable-model-invocation: true
 model: claude-sonnet-4-6
-trigger: "omb status|omb statusline|omb hud"
 ---
 
 <Purpose>
@@ -30,24 +30,24 @@ It reads stdin JSON from Claude Code (context_window, model info) plus `.oh-my-b
 
 Active session (Mr.Beads):
 ```
-[OMB#1.1.0] Mr.Beads | Phase 6: Execution | ctx:[████████░░]80% COMPRESS? | session:12m | agents:WSR | beads:3/8 | files:5 | R:3 F:0
+[OMB#1.3.0] Mr.Beads | Phase 6: Execution | ctx:[████████░░]80% COMPRESS? | session:12m | agents:WSR | beads:3/8 | files:5 | R:3 F:0
 ```
 
 Active session (Mr.Fast):
 ```
-[OMB#1.1.0] Mr.Fast | Implementing | ctx:42% | session:2m | agents:x | F:0
+[OMB#1.3.0] Mr.Fast | Implementing | ctx:42% | session:2m | agents:x | F:0
 ```
 
 Idle / no session:
 ```
-[OMB#1.1.0] idle | ctx:15%
+[OMB#1.3.0] idle | ctx:15%
 ```
 
 ## Display Elements
 
 | Element | Format | Source |
 |---------|--------|--------|
-| Label | `[OMB#1.1.0]` | plugin.json version |
+| Label | `[OMB#1.3.0]` | plugin.json version |
 | Mode | `Mr.Beads` / `Mr.Fast` | session.json mode |
 | Phase | `Phase 6: Execution` | session.json current_phase |
 | Context | `ctx:[████░░░░░░]42%` | stdin context_window.used_percentage |
@@ -88,23 +88,24 @@ Context window thresholds:
 | Security Reviewer | K | Yellow (Sonnet) |
 | Test Engineer | T | Yellow (Sonnet) |
 
-Phase display mapping (22 phases):
+Phase display mapping (mirrors `PHASE_DISPLAY` in `scripts/statusline.mjs`; unknown phases are shown as-is):
 | Internal Phase | Display |
 |---------------|---------|
 | bootstrap | Bootstrapping |
 | phase_1_exploration | Phase 1: Exploration |
 | phase_2_planning | Phase 2: Planning |
-| phase_3_persistence | Phase 3: Persistence |
-| phase_4_decomposition | Phase 4: Decomposition |
-| phase_5_validation | Phase 5: Validation |
-| phase_6_execution | Phase 6: Execution |
-| phase_7_review | Phase 7: Review |
-| phase_8_summary | Phase 8: Summary |
+| phase_3_decomposition | Phase 3: Decomposition |
+| phase_4_validation | Phase 4: Validation |
+| phase_5_execution | Phase 5: Execution |
+| phase_6_review | Phase 6: Review |
+| phase_6_5_full_review | Phase 6.5: Full Review |
+| phase_7_summary | Phase 7: Summary |
 | gate_1_pending | Gate 1: Awaiting User |
 | gate_2_pending | Gate 2: Awaiting User |
 | gate_3_pending | Gate 3: Awaiting User |
 | fast_bootstrap | Bootstrapping |
 | fast_scout | Analyzing |
+| fast_turbo | Turbo ⚡ |
 | fast_execution | Implementing |
 | fast_complete | Complete |
 | complete | Complete |
@@ -114,15 +115,24 @@ Phase display mapping (22 phases):
 </Status_Script>
 
 <Setup_Instructions>
-Follow these steps to enable the OMB HUD:
+Follow these steps to enable the OMB HUD. Claude Code has no plugin-level `statusLine` component,
+so the entry lives in a settings file (https://code.claude.com/docs/en/statusline.md).
 
-### Step 1: Locate the plugin path
+### Step 1: Locate the stable script path
 
-Find the Oh-My-Beads plugin directory. It is either:
-- The current project if it contains `scripts/statusline.mjs`
-- The installed plugin path under `~/.claude/plugins/oh-my-beads/`
+Do NOT point at the plugin's versioned cache directory: `${CLAUDE_PLUGIN_ROOT}` changes on every
+plugin update and old versions are deleted after 14 days. The SessionStart hook copies
+`statusline.mjs` into the plugin's persistent data directory, which survives updates:
 
-Store the absolute path to `scripts/statusline.mjs` as SCRIPT_PATH.
+```
+~/.claude/plugins/data/oh-my-beads-oh-my-beads/statusline.mjs
+```
+
+`oh-my-beads-oh-my-beads` is `${CLAUDE_PLUGIN_DATA}` for `oh-my-beads@oh-my-beads` (every character
+other than a letter, digit, `_` or `-` becomes `-`).
+If the file is missing (first session after install, hook not yet run), start a new session or
+run `/reload-plugins`, then check again. Plugin developers using `claude --plugin-dir` can
+point at `<repo>/scripts/statusline.mjs` instead.
 
 ### Step 2: Configure settings.json
 
@@ -132,48 +142,45 @@ Add the `statusLine` key to `~/.claude/settings.json`:
 {
   "statusLine": {
     "type": "command",
-    "command": "node SCRIPT_PATH"
+    "command": "node /home/<user>/.claude/plugins/data/oh-my-beads-oh-my-beads/statusline.mjs",
+    "padding": 0,
+    "refreshInterval": 5
   }
 }
 ```
 
-Replace SCRIPT_PATH with the absolute path found in Step 1.
+Use the absolute path of the user's home directory. Preserve all other keys.
 
-For example, if the plugin lives at `/home/user/Code/OhMyBeads`:
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "node /home/user/Code/OhMyBeads/scripts/statusline.mjs"
-  }
-}
-```
+- `refreshInterval` (seconds, minimum 1) re-runs the script on a timer in addition to event updates.
+  Set it for OMB: while Workers run as background subagents the main session can sit idle, and without
+  a timer the `agents:` and `beads:` segments go stale. Omit it to update only on events.
+- `padding` adds horizontal spacing; the script reads `COLUMNS` and drops trailing segments to fit
+  `COLUMNS - 4`. If you set `padding`, the script does not subtract it, so keep the default `0`.
 
 ### Step 3: Project-scoped alternative
 
-If you only want the HUD for a specific project, add it to the project's
-`.claude/settings.json` instead of the global one.
+For a single project, put the same `statusLine` object in the project's `.claude/settings.json`.
 
 ### Step 4: Verify
 
-After saving settings.json, the HUD should appear in Claude Code.
-- If no OMB session is active, it shows: `[OMB#1.1.0] idle`
-- Start an OMB session ("omb build me X") and the HUD updates with mode, phase, context, etc.
-- Context window % updates in real-time from Claude Code's stdin
+- With no OMB session the HUD shows `[OMB#<version>] | idle` (`[OMB] | idle` when run from the data dir copy, which has no `plugin.json` beside it).
+- Start an OMB session ("omb build me X") and the HUD shows mode, phase, context, etc.
 
 ### Troubleshooting
 
 If the HUD does not appear:
-1. Verify the script path: `echo '{}' | node /path/to/scripts/statusline.mjs` should print `[OMB#1.1.0] idle`
+1. `echo '{}' | node ~/.claude/plugins/data/oh-my-beads-oh-my-beads/statusline.mjs` should print one line and exit 0
 2. Ensure `~/.claude/settings.json` is valid JSON
 3. Check that Node.js 18+ is available
-4. The script reads stdin JSON from Claude Code — when run manually, pipe `{}` as input
+4. The script reads stdin JSON from Claude Code; when run manually, pipe `{}` as input
 </Setup_Instructions>
 
 <Implementation_Notes>
 - Zero-dependency (only Node.js builtins)
-- Never writes to stderr, never throws — always exits cleanly with status 0
-- Reads stdin JSON from Claude Code (context_window, model, cwd)
+- Never writes to stderr, never throws; always prints exactly one line ending in a newline and exits 0
+- Self-contained (no sibling imports), so a lone copy in `${CLAUDE_PLUGIN_DATA}` runs
+- Honors `COLUMNS`: trailing segments are dropped until the line fits `COLUMNS - 4`
+- Reads stdin JSON from Claude Code (context_window, model, workspace.current_dir / cwd)
 - Falls back to argv directory or cwd when no stdin is provided
 - Uses non-breaking spaces for terminal alignment (same as OMC)
 - Context bar uses block characters (█/░) with color thresholds

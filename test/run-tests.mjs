@@ -147,6 +147,12 @@ function assertNotContains(text, substring, label) {
   assert(!text.includes(substring), `${label}: should not contain "${substring}"`);
 }
 
+/** Text of a PreToolUse deny (hookSpecificOutput.permissionDecisionReason), "" if not denied. */
+function blockedText(parsed) {
+  const h = parsed?.hookSpecificOutput;
+  return h?.permissionDecision === "deny" ? `BLOCKED ${h.permissionDecisionReason || ""}` : "";
+}
+
 function parseOutput(raw) {
   try { return JSON.parse(raw); } catch { return null; }
 }
@@ -431,7 +437,7 @@ console.log("\n=== post-tool-verifier.mjs ===\n");
 
 test("passes through when no active session", () => {
   resetState();
-  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_output: "all good" });
+  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_response: "all good" });
   const parsed = parseOutput(output);
   assert(parsed?.continue === true, "should pass through without session");
 });
@@ -440,7 +446,7 @@ test("detects TypeScript errors", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const { output } = runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Bash",
-    tool_output: "error TS2345: Argument of type string is not assignable...",
+    tool_response: "error TS2345: Argument of type string is not assignable...",
   });
   const parsed = parseOutput(output);
   assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "Tool failure detected", "TS error");
@@ -449,7 +455,7 @@ test("detects TypeScript errors", () => {
 test("detects npm errors", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const { output } = runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Bash", tool_output: "npm ERR! code ERESOLVE\nnpm ERR! ERESOLVE unable to resolve dependency tree",
+    cwd: TEMP_DIR, tool_name: "Bash", tool_response: "npm ERR! code ERESOLVE\nnpm ERR! ERESOLVE unable to resolve dependency tree",
   });
   const parsed = parseOutput(output);
   assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "Tool failure detected", "npm error");
@@ -458,7 +464,7 @@ test("detects npm errors", () => {
 test("detects build failures", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const { output } = runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Bash", tool_output: "Build failed with 3 errors",
+    cwd: TEMP_DIR, tool_name: "Bash", tool_response: "Build failed with 3 errors",
   });
   const parsed = parseOutput(output);
   assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "Tool failure detected", "build fail");
@@ -467,7 +473,7 @@ test("detects build failures", () => {
 test("passes through successful Bash output", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const { output } = runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Bash", tool_output: "Tests passed: 42\nAll good!",
+    cwd: TEMP_DIR, tool_name: "Bash", tool_response: "Tests passed: 42\nAll good!",
   });
   const parsed = parseOutput(output);
   assert(!parsed?.hookSpecificOutput?.additionalContext, "should pass through success");
@@ -477,7 +483,7 @@ test("tracks file modifications from Write tool", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   rmSync(join(STATE_DIR, "tool-tracking.json"), { force: true });
   runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Write", tool_input: { file_path: "/tmp/test.ts" }, tool_output: "File written",
+    cwd: TEMP_DIR, tool_name: "Write", tool_input: { file_path: "/tmp/test.ts" }, tool_response: "File written",
   });
   const tracking = JSON.parse(readFileSync(join(STATE_DIR, "tool-tracking.json"), "utf8"));
   assert(tracking.files_modified.includes("/tmp/test.ts"), "should track written file");
@@ -487,7 +493,7 @@ test("tracks file modifications from Edit tool", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   rmSync(join(STATE_DIR, "tool-tracking.json"), { force: true });
   runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Edit", tool_input: { file_path: "/tmp/edit.ts" }, tool_output: "Edited",
+    cwd: TEMP_DIR, tool_name: "Edit", tool_input: { file_path: "/tmp/edit.ts" }, tool_response: "Edited",
   });
   const tracking = JSON.parse(readFileSync(join(STATE_DIR, "tool-tracking.json"), "utf8"));
   assert(tracking.files_modified.includes("/tmp/edit.ts"), "should track edited file");
@@ -496,7 +502,7 @@ test("tracks file modifications from Edit tool", () => {
 test("increments failure counter in session state", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString(), failure_count: 2 });
   runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Bash", tool_output: "SyntaxError: Unexpected token",
+    cwd: TEMP_DIR, tool_name: "Bash", tool_response: "SyntaxError: Unexpected token",
   });
   const state = readState();
   assert(state.failure_count === 3, `failure_count should be 3, got ${state.failure_count}`);
@@ -515,14 +521,14 @@ test("allows tools for unknown roles", () => {
 test("blocks Write for reviewer", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Write" }, { OMB_AGENT_ROLE: "reviewer" });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "reviewer Write");
-  assert(parsed?.decision === "block", "should use native engine-level decision: block");
+  assertContains(blockedText(parsed), "BLOCKED", "reviewer Write");
+  assert(parsed?.decision === undefined && parsed?.reason === undefined, "must not emit deprecated top-level decision/reason");
   assert(parsed?.hookSpecificOutput?.permissionDecision === "deny", "should use permissionDecision: deny for engine enforcement");
 });
 
 test("blocks Edit for master (engine-level deny)", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Edit" }, { OMB_AGENT_ROLE: "master" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "master Edit blocked");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "master Edit blocked");
 });
 
 test("allows Read for reviewer", () => {
@@ -532,32 +538,32 @@ test("allows Read for reviewer", () => {
 
 test("blocks Agent for worker", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Agent" }, { OMB_AGENT_ROLE: "worker" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "worker Agent");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "worker Agent");
 });
 
 test("blocks done for worker", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "mcp__beads-village__done" }, { OMB_AGENT_ROLE: "worker" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "worker done");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "worker done");
 });
 
 test("blocks Write for explorer", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Write" }, { OMB_AGENT_ROLE: "explorer" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "explorer Write");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "explorer Write");
 });
 
 test("blocks Edit for verifier", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Edit" }, { OMB_AGENT_ROLE: "verifier" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "verifier Edit");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "verifier Edit");
 });
 
 test("blocks Write for code-reviewer", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Write" }, { OMB_AGENT_ROLE: "code-reviewer" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "code-reviewer Write");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "code-reviewer Write");
 });
 
 test("blocks Write for security-reviewer", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Write" }, { OMB_AGENT_ROLE: "security-reviewer" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "security-reviewer Write");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "security-reviewer Write");
 });
 
 test("allows Write for executor", () => {
@@ -567,7 +573,7 @@ test("allows Write for executor", () => {
 
 test("blocks Agent for executor", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Agent" }, { OMB_AGENT_ROLE: "executor" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "executor Agent");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "executor Agent");
 });
 
 test("allows Agent for scout (Explorer delegation)", () => {
@@ -582,7 +588,7 @@ test("allows Agent for architect (Explorer delegation)", () => {
 
 test("still blocks Agent for explorer (read-only)", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Agent" }, { OMB_AGENT_ROLE: "explorer" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "explorer Agent should remain blocked");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "explorer Agent should remain blocked");
 });
 
 test("blocks dangerous rm -rf /", () => {
@@ -590,15 +596,15 @@ test("blocks dangerous rm -rf /", () => {
     tool_name: "Bash", tool_input: { command: "rm -rf / " },
   });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "rm -rf /");
-  assert(parsed?.decision === "block", "rm -rf should use native engine-level blocking");
+  assertContains(blockedText(parsed), "BLOCKED", "rm -rf /");
+  assert(parsed?.hookSpecificOutput?.permissionDecision === "deny", "rm -rf should deny via hookSpecificOutput");
 });
 
 test("blocks DROP DATABASE", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", {
     tool_name: "Bash", tool_input: { command: "psql -c 'DROP DATABASE production'" },
   });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "DROP DATABASE");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "DROP DATABASE");
 });
 
 test("warns on git push --force", () => {
@@ -670,7 +676,7 @@ test("records subagent start", () => {
   resetState();
   const { output } = runScript("subagent-tracker.mjs", {
     cwd: TEMP_DIR, hook_event: "SubagentStart",
-    agent_id: "scout-001", role: "scout",
+    agent_id: "scout-001", agent_type: "oh-my-beads:scout",
   });
   const parsed = parseOutput(output);
   assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "Subagent started", "start message");
@@ -692,7 +698,7 @@ test("writes checkpoint on active session", () => {
   });
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "Pre-compaction checkpoint", "checkpoint msg");
+  assertContains(output, "preserve these facts", "checkpoint msg");
   assert(existsSync(join(STATE_DIR, "checkpoint.json")), "checkpoint.json exists");
   const checkpoint = JSON.parse(readFileSync(join(STATE_DIR, "checkpoint.json"), "utf8"));
   assert(checkpoint.reason === "pre_compaction", "checkpoint reason");
@@ -702,8 +708,7 @@ test("writes checkpoint on active session", () => {
 test("skips checkpoint when no active session", () => {
   resetState();
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(!parsed?.hookSpecificOutput?.additionalContext, "no context when inactive");
+  assert(output.trim() === "", "no output when inactive");
 });
 
 test("writes handoff markdown", () => {
@@ -716,18 +721,17 @@ test("writes handoff markdown", () => {
   assertContains(content, "phase_3_decomposition", "handoff contains phase");
 });
 
-test("includes systemMessage for post-compaction re-injection", () => {
+test("prints plain-text compaction instructions (systemMessage is discarded by Claude Code)", () => {
   resetState();
   writeState({
     active: true, current_phase: "phase_5_execution", mode: "mr.beads",
     started_at: new Date().toISOString(), feature_slug: "sysmsg-test",
   });
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.systemMessage, "should include systemMessage");
-  assertContains(parsed.systemMessage, "POST-COMPACTION CONTEXT", "systemMessage header");
-  assertContains(parsed.systemMessage, "Mr.Beads", "systemMessage includes mode");
-  assertContains(parsed.systemMessage, "sysmsg-test", "systemMessage includes feature");
+  assert(parseOutput(output) === null, "stdout should be plain text, not JSON");
+  assertContains(output, "Mr.Beads", "includes mode");
+  assertContains(output, "sysmsg-test", "includes feature");
+  assertContains(output, "phase_5_execution", "includes phase");
 });
 
 // ---- SESSION START: POST-COMPACTION RESUME ----
@@ -944,7 +948,7 @@ test("allows Write BRIEF.md for fast-scout", () => {
 
 test("blocks Write non-BRIEF for fast-scout", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Write", tool_input: { file_path: "/project/src/app.ts" } }, { OMB_AGENT_ROLE: "fast-scout" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "fast-scout Write src/app.ts");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "fast-scout Write src/app.ts");
 });
 
 test("allows Read for fast-scout", () => {
@@ -954,7 +958,7 @@ test("allows Read for fast-scout", () => {
 
 test("blocks Agent for fast-scout", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Agent" }, { OMB_AGENT_ROLE: "fast-scout" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "fast-scout Agent");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "fast-scout Agent");
 });
 
 // ---- AUDIT FIXES: PRE-TOOL ENFORCER HARDENING ----
@@ -974,7 +978,7 @@ test("test-engineer blocked from writing non-test file", () => {
     tool_name: "Write",
     tool_input: { file_path: "/home/user/project/src/main.js" },
   }, { OMB_AGENT_ROLE: "test-engineer" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "test-engineer non-test");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "test-engineer non-test");
 });
 
 test("test-engineer can Write to __tests__ directory", () => {
@@ -998,7 +1002,7 @@ test("master blocked from writing source code (must delegate to Workers)", () =>
     tool_name: "Write",
     tool_input: { file_path: "/project/src/app.ts" },
   }, { OMB_AGENT_ROLE: "master" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "master source code blocked");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "master source code blocked");
 });
 
 test("scout can Write CONTEXT.md", () => {
@@ -1014,7 +1018,7 @@ test("scout blocked from writing other files", () => {
     tool_name: "Write",
     tool_input: { file_path: "/project/src/auth.ts" },
   }, { OMB_AGENT_ROLE: "scout" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "scout source code");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "scout source code");
 });
 
 test("architect can Write to plans directory", () => {
@@ -1030,7 +1034,7 @@ test("architect blocked from writing source code", () => {
     tool_name: "Write",
     tool_input: { file_path: "/project/src/router.ts" },
   }, { OMB_AGENT_ROLE: "architect" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "architect source code");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "architect source code");
 });
 
 test("blocks rm -rf /*", () => {
@@ -1038,7 +1042,7 @@ test("blocks rm -rf /*", () => {
     tool_name: "Bash",
     tool_input: { command: "rm -rf /*" },
   });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "rm -rf /*");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "rm -rf /*");
 });
 
 test("blocks --no-preserve-root", () => {
@@ -1046,7 +1050,7 @@ test("blocks --no-preserve-root", () => {
     tool_name: "Bash",
     tool_input: { command: "rm -rf --no-preserve-root /" },
   });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "--no-preserve-root");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "--no-preserve-root");
 });
 
 test("blocks find / -delete", () => {
@@ -1054,7 +1058,7 @@ test("blocks find / -delete", () => {
     tool_name: "Bash",
     tool_input: { command: "find / -name '*.tmp' -delete" },
   });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "find / -delete");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "find / -delete");
 });
 
 test("exact match prevents over-blocking (WriteFile not blocked by Write deny)", () => {
@@ -1114,7 +1118,7 @@ test("env var OMB_AGENT_ROLE takes priority over all heuristics", () => {
     subagent_type: "master",  // even if subagent_type says master
   }, { OMB_AGENT_ROLE: "reviewer" });
   // env says reviewer → blocked (reviewer can't Write)
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "env priority over heuristic");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "env priority over heuristic");
 });
 
 // ---- PROMPT LEVERAGE: UNIT TESTS ----
@@ -1322,7 +1326,7 @@ test("deactivates non-critical active session on end", () => {
   });
   const { output } = runScript("session-end.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
+  assert(output.trim() === "", "SessionEnd prints nothing");
   const state = readState();
   assert(state.active === false, "should deactivate on session end");
   assert(state.deactivated_reason === "session_ended", "should note reason");
@@ -1345,8 +1349,7 @@ test("does nothing when no active session", () => {
   resetState();
   const { output } = runScript("session-end.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assert(!parsed?.hookSpecificOutput?.additionalContext, "no context for inactive session");
+  assert(output.trim() === "", "SessionEnd prints nothing");
 });
 
 test("cleans up last-tool-error.json", () => {
@@ -1363,35 +1366,10 @@ test("cleans up last-tool-error.json", () => {
 
 // ---- CONTEXT GUARD STOP ----
 
-console.log("\n=== context-guard-stop.mjs ===\n");
+console.log("\n=== (context-guard-stop.mjs merged into persistent-mode.cjs) ===\n");
 
-test("passes through when no active session", () => {
-  resetState();
-  const { output } = runScript("context-guard-stop.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assert(parsed?.suppressOutput === true, "should suppress output");
-});
 
-test("passes through for normal stop (no context pressure)", () => {
-  resetState();
-  writeState({
-    active: true, current_phase: "phase_5_execution",
-    started_at: new Date().toISOString(),
-  });
-  const { output } = runScript("context-guard-stop.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should pass through");
-  assert(parsed?.suppressOutput === true, "should suppress output");
-});
 
-test("allows stop on inactive session", () => {
-  resetState();
-  writeState({ active: false, current_phase: "complete" });
-  const { output } = runScript("context-guard-stop.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should allow stop");
-});
 
 // ---- UPDATE PLUGIN: KEYWORD DETECTOR ----
 
@@ -1473,14 +1451,14 @@ console.log("\n=== post-tool-verifier.mjs (Output Clipping) ===\n");
 test("clips output exceeding MAX_OUTPUT_CHARS", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const bigOutput = "x".repeat(15000);
-  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_output: bigOutput });
+  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_response: bigOutput });
   const parsed = parseOutput(output);
   assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "clipped", "should clip large output");
 });
 
 test("passes through output under MAX_OUTPUT_CHARS", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
-  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_output: "All tests passed" });
+  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_response: "All tests passed" });
   const parsed = parseOutput(output);
   assert(!parsed?.hookSpecificOutput?.additionalContext, "should not clip small output");
 });
@@ -1488,7 +1466,7 @@ test("passes through output under MAX_OUTPUT_CHARS", () => {
 test("respects OMB_MAX_OUTPUT_CHARS env override", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const mediumOutput = "y".repeat(600);
-  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_output: mediumOutput }, { OMB_MAX_OUTPUT_CHARS: "500" });
+  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_response: mediumOutput }, { OMB_MAX_OUTPUT_CHARS: "500" });
   const parsed = parseOutput(output);
   assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "clipped", "should clip with custom threshold");
 });
@@ -1508,7 +1486,7 @@ test("writes tracking to session-scoped path when session_id provided", () => {
   );
   runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, session_id: "test-session-123",
-    tool_name: "Write", tool_input: { file_path: "/tmp/scoped-test.ts" }, tool_output: "Written",
+    tool_name: "Write", tool_input: { file_path: "/tmp/scoped-test.ts" }, tool_response: "Written",
   });
   const trackingPath = join(scopedDir, "tool-tracking.json");
   assert(existsSync(trackingPath), "session-scoped tool-tracking.json should exist");
@@ -1520,7 +1498,7 @@ test("falls back to legacy path without session_id", () => {
   resetState();
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Write", tool_input: { file_path: "/tmp/legacy-test.ts" }, tool_output: "Written",
+    cwd: TEMP_DIR, tool_name: "Write", tool_input: { file_path: "/tmp/legacy-test.ts" }, tool_response: "Written",
   });
   // Without session_id, writes to STATE_DIR (system-level root for this project)
   const trackingPath = join(STATE_DIR, "tool-tracking.json");
@@ -2005,7 +1983,7 @@ test("post-tool-verifier early-returns for inactive session (no tracking)", () =
   rmSync(join(STATE_DIR, "tool-tracking.json"), { force: true });
   const { output } = runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Write",
-    tool_input: { file_path: "/tmp/test.ts" }, tool_output: "Written",
+    tool_input: { file_path: "/tmp/test.ts" }, tool_response: "Written",
   });
   const parsed = parseOutput(output);
   assert(parsed?.continue === true, "should continue");
@@ -2025,11 +2003,9 @@ test("consolidated SubagentStop updates tracking on stop", () => {
   }, null, 2));
   const { output } = runScript("subagent-stop.mjs", {
     cwd: TEMP_DIR, hook_event_name: "SubagentStop",
-    agent_id: "worker-001", role: "worker", exit_code: 0,
+    agent_id: "worker-001", agent_type: "oh-my-beads:worker",
   });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assertContains(parsed?.additionalContext || "", "Subagent", "should have subagent message");
+  assert(output.trim() === "", "SubagentStop prints nothing outside an active session / on success");
   // Verify tracking was updated
   const tracking = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
   const agent = tracking.agents.find(a => a.id === "worker-001");
@@ -2037,28 +2013,26 @@ test("consolidated SubagentStop updates tracking on stop", () => {
   assert(agent.stopped_at, "should have stopped_at timestamp");
 });
 
-test("consolidated SubagentStop verifies scout deliverables", () => {
+test("consolidated SubagentStop blocks scout without CONTEXT.md", () => {
   resetState();
-  // Scout without CONTEXT.md should trigger a warning
+  writeState({ active: true, current_phase: "phase_1_exploration", started_at: new Date().toISOString() });
   const { output } = runScript("subagent-stop.mjs", {
     cwd: TEMP_DIR, hook_event_name: "SubagentStop",
-    agent_id: "scout-001", role: "scout", exit_code: 0,
+    agent_id: "scout-001", agent_type: "oh-my-beads:scout", stop_hook_active: false,
   });
   const parsed = parseOutput(output);
-  assertContains(parsed?.additionalContext || "", "WARNINGS", "should warn about missing deliverables");
-  assertContains(parsed?.additionalContext || "", "CONTEXT.md", "should mention CONTEXT.md");
+  assert(parsed?.decision === "block", "should block when deliverable missing");
+  assertContains(parsed?.reason || "", "CONTEXT.md", "reason should mention CONTEXT.md");
+  assert(!parsed.hookSpecificOutput && !parsed.additionalContext, "no additionalContext (it would keep the subagent running)");
 });
 
 test("consolidated SubagentStop passes for unknown role", () => {
   resetState();
   const { output } = runScript("subagent-stop.mjs", {
     cwd: TEMP_DIR, hook_event_name: "SubagentStop",
-    agent_id: "custom-001", role: "custom-agent", exit_code: 0,
+    agent_id: "custom-001", agent_type: "custom-agent",
   });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assertContains(parsed?.additionalContext || "", "completed", "should report completion for unknown role");
-  assertNotContains(parsed?.additionalContext || "", "WARNINGS", "should not warn for unknown role");
+  assert(output.trim() === "", "unknown role: nothing printed");
 });
 
 // ---- OMB_QUIET LEVELS ----
@@ -2069,7 +2043,7 @@ test("OMB_QUIET=0 (default) includes informational output in post-tool-verifier"
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const bigOutput = "x".repeat(15000);
   const { output } = runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Bash", tool_output: bigOutput,
+    cwd: TEMP_DIR, tool_name: "Bash", tool_response: bigOutput,
   }, { OMB_QUIET: "0" });
   const parsed = parseOutput(output);
   // At quiet=0, clipping message should be present
@@ -2080,7 +2054,7 @@ test("OMB_QUIET=1 suppresses informational output in post-tool-verifier", () => 
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const bigOutput = "x".repeat(15000);
   const { output } = runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Bash", tool_output: bigOutput,
+    cwd: TEMP_DIR, tool_name: "Bash", tool_response: bigOutput,
   }, { OMB_QUIET: "1" });
   const parsed = parseOutput(output);
   // At quiet=1, informational clipping message should be suppressed
@@ -2108,8 +2082,8 @@ test("OMB_QUIET=2 still emits blocks in pre-tool-enforcer (critical)", () => {
   }, { OMB_QUIET: "2" });
   const parsed = parseOutput(output);
   // Blocks are critical — never suppressed
-  assert(parsed?.decision === "block", "should still block dangerous commands at quiet=2");
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "should still show BLOCKED at quiet=2");
+  assert(parsed?.hookSpecificOutput?.permissionDecision === "deny", "should still block dangerous commands at quiet=2");
+  assertContains(blockedText(parsed), "BLOCKED", "should still show BLOCKED at quiet=2");
 });
 
 // ---- MR.FAST INTENT CLASSIFICATION ----
@@ -2461,19 +2435,8 @@ test("stop mrfast works during fast_turbo phase", () => {
 
 // ---- CONTEXT GUARD: FAST TURBO ----
 
-console.log("\n=== context-guard-stop.mjs (Fast Turbo) ===\n");
+console.log("\n=== (context-guard-stop.mjs merged into persistent-mode.cjs; see Stop hook suite) ===\n");
 
-test("context-guard passes through for active fast_turbo session (no context pressure)", () => {
-  resetState();
-  writeState({
-    active: true, current_phase: "fast_turbo", mode: "mr.fast",
-    started_at: new Date().toISOString(),
-  });
-  const { output } = runScript("context-guard-stop.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should pass through (let persistent-mode handle it)");
-  assert(parsed?.suppressOutput === true, "should suppress output");
-});
 
 // ---- SESSION END: FAST TURBO ----
 
@@ -2504,7 +2467,7 @@ test("pre-compact writes checkpoint for mr.fast standard session", () => {
   });
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "Pre-compaction checkpoint", "checkpoint msg for mr.fast");
+  assertContains(output, "preserve these facts", "checkpoint msg for mr.fast");
   assert(existsSync(join(STATE_DIR, "checkpoint.json")), "checkpoint.json exists for mr.fast");
   const checkpoint = JSON.parse(readFileSync(join(STATE_DIR, "checkpoint.json"), "utf8"));
   assert(checkpoint.reason === "pre_compaction", "checkpoint reason");
@@ -2522,23 +2485,21 @@ test("pre-compact writes checkpoint for mr.fast turbo session", () => {
   });
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "Pre-compaction checkpoint", "checkpoint msg for turbo");
+  assertContains(output, "preserve these facts", "checkpoint msg for turbo");
   const checkpoint = JSON.parse(readFileSync(join(STATE_DIR, "checkpoint.json"), "utf8"));
   assert(checkpoint.session.current_phase === "fast_turbo", "turbo phase in checkpoint");
   assert(checkpoint.session.mode === "mr.fast", "mr.fast mode in checkpoint");
 });
 
-test("pre-compact systemMessage mentions Mr.Fast for mr.fast sessions", () => {
+test("pre-compact instructions mention Mr.Fast for mr.fast sessions", () => {
   resetState();
   writeState({
     active: true, current_phase: "fast_execution", mode: "mr.fast",
     started_at: new Date().toISOString(), feature_slug: "fast-sysmsg",
   });
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.systemMessage, "should include systemMessage");
-  assertContains(parsed.systemMessage, "Mr.Fast", "systemMessage should mention Mr.Fast mode");
-  assertContains(parsed.systemMessage, "Continue the Mr.Fast workflow", "systemMessage should have Mr.Fast resume instruction");
+  assertContains(output, "Mr.Fast", "should mention Mr.Fast mode");
+  assertContains(output, "continue the Mr.Fast workflow", "should have Mr.Fast resume instruction");
 });
 
 test("pre-compact writes handoff for mr.fast session", () => {
@@ -2565,11 +2526,9 @@ test("SubagentStop handles fast-scout agent correctly", () => {
   }, null, 2));
   const { output } = runScript("subagent-stop.mjs", {
     cwd: TEMP_DIR, hook_event_name: "SubagentStop",
-    agent_id: "fast-scout-001", role: "fast-scout", exit_code: 0,
+    agent_id: "fast-scout-001", agent_type: "oh-my-beads:fast-scout", last_assistant_message: "Root cause: X in src/a.ts",
   });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assertContains(parsed?.additionalContext || "", "fast-scout", "should mention fast-scout role");
+  assert(output.trim() === "", "success prints nothing");
   // Verify tracking was updated
   const tracking = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
   const agent = tracking.agents.find(a => a.id === "fast-scout-001");
@@ -2583,11 +2542,9 @@ test("SubagentStop handles executor agent correctly", () => {
   }, null, 2));
   const { output } = runScript("subagent-stop.mjs", {
     cwd: TEMP_DIR, hook_event_name: "SubagentStop",
-    agent_id: "executor-001", role: "executor", exit_code: 0,
+    agent_id: "executor-001", agent_type: "oh-my-beads:executor",
   });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assertContains(parsed?.additionalContext || "", "executor", "should mention executor role");
+  assert(output.trim() === "", "executor has no deliverable checks: nothing printed");
   const tracking = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
   const agent = tracking.agents.find(a => a.id === "executor-001");
   assert(agent.status === "stopped", "executor agent status should be stopped");
@@ -2595,24 +2552,23 @@ test("SubagentStop handles executor agent correctly", () => {
 
 test("SubagentStop detects fast-scout role from agent_type", () => {
   resetState();
+  writeState({ active: true, current_phase: "fast_scout", mode: "mr.fast", started_at: new Date().toISOString() });
   const { output } = runScript("subagent-stop.mjs", {
     cwd: TEMP_DIR, hook_event_name: "SubagentStop",
-    agent_id: "fs-auto-001", agent_type: "oh-my-beads:fast-scout", exit_code: 0,
+    agent_id: "fs-auto-001", agent_type: "oh-my-beads:fast-scout", last_assistant_message: "",
   });
   const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assertContains(parsed?.additionalContext || "", "fast-scout", "should detect fast-scout from agent_type");
+  assert(parsed?.decision === "block", "fast-scout with empty final message should be blocked");
+  assertContains(parsed?.reason || "", "fast-scout", "should detect fast-scout from agent_type");
 });
 
 test("SubagentStop detects executor role from agent_type", () => {
   resetState();
   const { output } = runScript("subagent-stop.mjs", {
     cwd: TEMP_DIR, hook_event_name: "SubagentStop",
-    agent_id: "exec-auto-001", agent_type: "oh-my-beads:executor", exit_code: 0,
+    agent_id: "exec-auto-001", agent_type: "oh-my-beads:executor",
   });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assertContains(parsed?.additionalContext || "", "executor", "should detect executor from agent_type");
+  assert(output.trim() === "", "executor: nothing printed");
 });
 
 // ---- PHASE RENUMBERING: PERSISTENT-MODE ----
@@ -2882,22 +2838,11 @@ test("session-end handles session without intent field", () => {
   });
   const { output } = runScript("session-end.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue without crashing on missing intent");
+  assert(output.trim() === "", "SessionEnd prints nothing");
   const state = readState();
   assert(state.active === false, "should deactivate non-critical phase without intent");
 });
 
-test("context-guard-stop handles session without intent field", () => {
-  resetState();
-  writeState({
-    active: true, current_phase: "phase_5_execution",
-    started_at: new Date().toISOString(),
-    // no intent field
-  });
-  const { output } = runScript("context-guard-stop.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should pass through without crashing on missing intent");
-});
 
 test("statusline handles session without intent field", () => {
   resetState();
@@ -3003,7 +2948,7 @@ test("session-end handles cancelled phase-at-a-time session gracefully", () => {
   });
   const { output } = runScript("session-end.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "session-end should continue for cancelled session");
+  assert(output.trim() === "", "SessionEnd prints nothing");
   const state = readState();
   assert(state.active === false, "cancelled session should remain inactive after session-end");
 });
@@ -3020,8 +2965,7 @@ test("session-end.mjs output has no hookSpecificOutput", () => {
   });
   const { output } = runScript("session-end.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assert(!parsed.hookSpecificOutput, "session-end output should NOT have hookSpecificOutput");
+  assert(output.trim() === "", "SessionEnd prints nothing");
 });
 
 test("session-end.mjs inactive session output has no hookSpecificOutput", () => {
@@ -3029,40 +2973,27 @@ test("session-end.mjs inactive session output has no hookSpecificOutput", () => 
   // No active session
   const { output } = runScript("session-end.mjs", { cwd: TEMP_DIR });
   const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assert(!parsed.hookSpecificOutput, "session-end inactive output should NOT have hookSpecificOutput");
+  assert(output.trim() === "", "SessionEnd prints nothing");
 });
 
-test("subagent-stop.mjs output has no hookSpecificOutput", () => {
+test("subagent-stop.mjs success output is empty", () => {
   resetState();
   writeFileSync(join(STATE_DIR, "subagent-tracking.json"), JSON.stringify({
     agents: [{ id: "worker-schema-001", role: "worker", started_at: new Date().toISOString(), status: "running" }],
   }, null, 2));
   const { output } = runScript("subagent-stop.mjs", {
     cwd: TEMP_DIR, hook_event_name: "SubagentStop",
-    agent_id: "worker-schema-001", role: "worker", exit_code: 0,
+    agent_id: "worker-schema-001", agent_type: "oh-my-beads:worker",
   });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assert(!parsed.hookSpecificOutput, "subagent-stop output should NOT have hookSpecificOutput");
-  assert(typeof parsed.additionalContext === "string", "additionalContext should be at top level");
+  assert(output.trim() === "", "subagent-stop prints nothing on success (additionalContext would keep the subagent running)");
 });
 
-test("subagent-stop.mjs error-path output has no hookSpecificOutput", () => {
+test("subagent-stop.mjs error-path output is empty", () => {
   resetState();
   const { output } = runScript("subagent-stop.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue on parse error");
-  assert(!parsed.hookSpecificOutput, "subagent-stop error-path output should NOT have hookSpecificOutput");
+  assert(output.trim() === "", "subagent-stop prints nothing on parse error");
 });
 
-test("context-guard-stop.mjs output has no hookSpecificOutput", () => {
-  resetState();
-  const { output } = runScript("context-guard-stop.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assert(!parsed.hookSpecificOutput, "context-guard-stop output should NOT have hookSpecificOutput");
-});
 
 test("persistent-mode.cjs block output has no hookSpecificOutput", () => {
   resetState();
@@ -3087,7 +3018,7 @@ test("persistent-mode.cjs allow output has no hookSpecificOutput", () => {
   assert(!parsed.hookSpecificOutput, "persistent-mode allow output should NOT have hookSpecificOutput");
 });
 
-test("simpleOutput helper produces correct structure", () => {
+test("session-end prints nothing for active session", () => {
   resetState();
   // Test that session-end with active session has additionalContext=null at top level (not nested)
   writeState({
@@ -3095,11 +3026,7 @@ test("simpleOutput helper produces correct structure", () => {
     started_at: new Date().toISOString(),
   });
   const { output } = runScript("session-end.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed?.continue === true, "should continue");
-  assert(!parsed.hookSpecificOutput, "simpleOutput should not produce hookSpecificOutput");
-  // The session-end calls simpleOutput(null) so additionalContext should be absent
-  assert(!parsed.additionalContext, "additionalContext should be absent when null");
+  assert(output.trim() === "", "SessionEnd prints nothing (Claude Code discards its JSON)");
 });
 
 // ---- SETUP & DOCTOR KEYWORD ROUTING ----
@@ -3560,7 +3487,7 @@ test("post-tool-verifier tracks hot paths on Read tool", () => {
       cwd: TEMP_DIR,
       tool_name: "Read",
       tool_input: { file_path: "src/app.ts" },
-      tool_output: "file contents...",
+      tool_response: "file contents...",
     });
   }
 
@@ -3589,7 +3516,7 @@ test("post-tool-verifier tracks hot paths on Edit/Write/MultiEdit tools", () => 
       cwd: TEMP_DIR,
       tool_name: tools[i],
       tool_input: { file_path: `src/file-${i % 3}.ts` },
-      tool_output: "ok",
+      tool_response: "ok",
     });
   }
 
@@ -3599,7 +3526,7 @@ test("post-tool-verifier tracks hot paths on Edit/Write/MultiEdit tools", () => 
 
 console.log("\n=== Project Memory — pre-compact includes memory ===\n");
 
-test("pre-compact adds project memory summary to systemMessage", () => {
+test("pre-compact compaction recovery injects project memory via SessionStart compact", () => {
   resetState();
   writeState({ active: true, mode: "mr.beads", current_phase: "phase_5_execution", feature_slug: "test-feature", started_at: new Date().toISOString(), reinforcement_count: 2, failure_count: 0 });
   // Write project memory with useful content
@@ -3615,11 +3542,12 @@ test("pre-compact adds project memory summary to systemMessage", () => {
   writeFileSync(join(STATE_DIR, "project-memory.json"), JSON.stringify(memoryData, null, 2));
 
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed, "output should be valid JSON");
-  assert(parsed.systemMessage, "should have systemMessage");
-  assertContains(parsed.systemMessage, "Project Memory (Post-Compaction Recovery)", "systemMessage should contain project memory");
-  assertContains(parsed.systemMessage, "[Environment]", "systemMessage should contain environment info");
+  // Memory is re-injected by SessionStart (source: "compact"); PreCompact stdout is summary instructions only.
+  assertContains(output, "preserve these facts", "plain-text instructions");
+  const ss = runScript("session-start.mjs", { cwd: TEMP_DIR, source: "compact" });
+  const ctx = parseOutput(ss.output)?.hookSpecificOutput?.additionalContext || "";
+  assertContains(ctx, "[Project Memory]", "SessionStart compact branch injects project memory");
+  assertContains(ctx, "POST-COMPACTION RESUME", "SessionStart compact branch injects checkpoint");
 });
 
 console.log("\n=== Project Memory — directive detection ===\n");
@@ -3691,8 +3619,6 @@ test("pre-compact includes worker_prompt_file in checkpoint during phase_5_execu
   writeFileSync(join(plansDir, "worker-bd-3.md"), "# Bead bd-3 Assignment\n## Accept Criteria\n- Fix bug");
 
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed, "output should be valid JSON");
   // Read checkpoint directly
   const checkpoint = JSON.parse(readFileSync(join(STATE_DIR, "checkpoint.json"), "utf8"));
   assert(checkpoint.worker_prompt_file === ".oh-my-beads/plans/worker-bd-3.md", `checkpoint should include worker_prompt_file, got: ${checkpoint.worker_prompt_file}`);
@@ -3716,8 +3642,6 @@ test("pre-compact includes worker_prompt_file from plans scan when no active wor
   writeFileSync(join(plansDir, "worker-bd-5.md"), "# Bead bd-5 Assignment\n## Accept Criteria\n- Add feature");
 
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed, "output should be valid JSON");
   const checkpoint = JSON.parse(readFileSync(join(STATE_DIR, "checkpoint.json"), "utf8"));
   assert(checkpoint.worker_prompt_file === ".oh-my-beads/plans/worker-bd-5.md", `checkpoint should include worker_prompt_file from scan, got: ${checkpoint.worker_prompt_file}`);
 });
@@ -3738,13 +3662,11 @@ test("pre-compact does NOT include worker_prompt_file for non-execution phases",
   writeFileSync(join(plansDir, "worker-bd-1.md"), "# Bead bd-1");
 
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed, "output should be valid JSON");
   const checkpoint = JSON.parse(readFileSync(join(STATE_DIR, "checkpoint.json"), "utf8"));
   assert(!checkpoint.worker_prompt_file, "checkpoint should NOT include worker_prompt_file for non-execution phase");
 });
 
-test("pre-compact systemMessage includes worker prompt file path during execution", () => {
+test("pre-compact instructions include worker prompt file path during execution", () => {
   resetState();
   writeState({
     active: true,
@@ -3766,11 +3688,7 @@ test("pre-compact systemMessage includes worker prompt file path during executio
   writeFileSync(join(plansDir, "worker-bd-7.md"), "# Bead bd-7 Assignment");
 
   const { output } = runScript("pre-compact.mjs", { cwd: TEMP_DIR });
-  const parsed = parseOutput(output);
-  assert(parsed, "output should be valid JSON");
-  assert(parsed.systemMessage, "should have systemMessage");
-  assertContains(parsed.systemMessage, "worker-bd-7.md", "systemMessage should mention worker prompt file");
-  assertContains(parsed.systemMessage, "re-read this to recover", "systemMessage should include recovery instruction");
+  assertContains(output, "worker-bd-7.md", "instructions should mention worker prompt file");
 });
 
 console.log("\n=== Worker Prompt Recovery — session-start resume ===\n");
@@ -3919,7 +3837,7 @@ test("<remember priority> appends to priority-context.md instead of replacing", 
   writeFileSync(join(TEMP_DIR, ".oh-my-beads", "priority-context.md"), "[2025-01-01T00:00] old important context");
   runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Bash",
-    tool_output: "Some output <remember priority>Critical: Always run migrations before deploy</remember> more output",
+    tool_response: "Some output <remember priority>Critical: Always run migrations before deploy</remember> more output",
   });
   const pcPath = join(TEMP_DIR, ".oh-my-beads", "priority-context.md");
   assert(existsSync(pcPath), "priority-context.md should exist");
@@ -3937,7 +3855,7 @@ test("<remember priority> deduplicates identical entries", () => {
   // Try to add the same content again
   runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Bash",
-    tool_output: "<remember priority>Always use snake_case</remember>",
+    tool_response: "<remember priority>Always use snake_case</remember>",
   });
   const content = readFileSync(join(TEMP_DIR, ".oh-my-beads", "priority-context.md"), "utf8");
   // Count occurrences of the content — should be exactly 1
@@ -3956,7 +3874,7 @@ test("<remember priority> enforces 500 char budget (oldest entry removed)", () =
   // Add another entry that would exceed 500 chars
   runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Bash",
-    tool_output: "<remember priority>" + "C".repeat(150) + "</remember>",
+    tool_response: "<remember priority>" + "C".repeat(150) + "</remember>",
   });
   const content = readFileSync(join(TEMP_DIR, ".oh-my-beads", "priority-context.md"), "utf8");
   assert(content.length <= 500, `should be <= 500 chars, got ${content.length}`);
@@ -3974,7 +3892,7 @@ test("<remember> appends to working-memory.md with timestamp", () => {
   rmSync(join(TEMP_DIR, ".oh-my-beads", "history", "working-memory.md"), { force: true });
   runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Bash",
-    tool_output: "Result: <remember>Found that the auth module uses JWT tokens with 24h expiry</remember>",
+    tool_response: "Result: <remember>Found that the auth module uses JWT tokens with 24h expiry</remember>",
   });
   const wmPath = join(TEMP_DIR, ".oh-my-beads", "history", "working-memory.md");
   assert(existsSync(wmPath), "working-memory.md should exist");
@@ -3993,12 +3911,12 @@ test("<remember> appends multiple entries", () => {
   // First entry
   runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Bash",
-    tool_output: "<remember>First finding: config uses port 3000</remember>",
+    tool_response: "<remember>First finding: config uses port 3000</remember>",
   });
   // Second entry
   runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Bash",
-    tool_output: "<remember>Second finding: database is PostgreSQL</remember>",
+    tool_response: "<remember>Second finding: database is PostgreSQL</remember>",
   });
   const wmPath = join(TEMP_DIR, ".oh-my-beads", "history", "working-memory.md");
   const content = readFileSync(wmPath, "utf8");
@@ -4434,7 +4352,7 @@ test("skill-feedback tag is detected and stored in skill-feedback.json", () => {
   writeState({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
   const feedbackOutput = 'Some analysis done. <skill-feedback name="auth-fix" useful="false">outdated info</skill-feedback> Moving on.';
   runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Bash", tool_output: feedbackOutput,
+    cwd: TEMP_DIR, tool_name: "Bash", tool_response: feedbackOutput,
   });
   const feedbackPath = join(STATE_DIR, "skill-feedback.json");
   assert(existsSync(feedbackPath), "skill-feedback.json should exist");
@@ -4455,7 +4373,7 @@ test("skill-feedback increments negativeCount on repeated feedback", () => {
   );
   const feedbackOutput = '<skill-feedback name="db-fix" useful="false">still outdated</skill-feedback>';
   runScript("post-tool-verifier.mjs", {
-    cwd: TEMP_DIR, tool_name: "Bash", tool_output: feedbackOutput,
+    cwd: TEMP_DIR, tool_name: "Bash", tool_response: feedbackOutput,
   });
   const feedback = JSON.parse(readFileSync(join(STATE_DIR, "skill-feedback.json"), "utf8"));
   assert(feedback["db-fix"].negativeCount === 3, `negativeCount should be 3, got ${feedback["db-fix"].negativeCount}`);
@@ -4678,8 +4596,7 @@ test("master blocked from Edit (engine-level deny)", () => {
     tool_input: { file_path: "/project/src/app.ts" },
   }, { OMB_AGENT_ROLE: "master" });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "master Edit denied");
-  assert(parsed?.decision === "block", "should use engine-level block for Edit");
+  assertContains(blockedText(parsed), "BLOCKED", "master Edit denied");
 });
 
 test("master blocked from MultiEdit (engine-level deny)", () => {
@@ -4688,8 +4605,7 @@ test("master blocked from MultiEdit (engine-level deny)", () => {
     tool_input: { file_path: "/project/src/app.ts" },
   }, { OMB_AGENT_ROLE: "master" });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "master MultiEdit denied");
-  assert(parsed?.decision === "block", "should use engine-level block for MultiEdit");
+  assertContains(blockedText(parsed), "BLOCKED", "master MultiEdit denied");
 });
 
 test("master can Write to .oh-my-beads/ plans (fileRestriction)", () => {
@@ -4705,7 +4621,7 @@ test("master blocked from Write to source code", () => {
     tool_name: "Write",
     tool_input: { file_path: "/project/src/main.ts" },
   }, { OMB_AGENT_ROLE: "master" });
-  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "master source code Write blocked");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "master source code Write blocked");
 });
 
 // ---- SKILL FEEDBACK DECAY ----
@@ -5127,7 +5043,7 @@ test("post-tool-verifier saves project memory after single hot path mutation (no
     cwd: TEMP_DIR,
     tool_name: "Read",
     tool_input: { file_path: "src/single-mutation-test.ts" },
-    tool_output: "file contents...",
+    tool_response: "file contents...",
   });
 
   // Memory should already be saved with the hot path
@@ -5135,6 +5051,306 @@ test("post-tool-verifier saves project memory after single hot path mutation (no
   const hotPath = updatedMemory.hotPaths.find(p => p.path === "src/single-mutation-test.ts");
   assert(hotPath, "should save hot path after a single tool call (no throttle)");
   assert(hotPath.accessCount === 1, `accessCount should be 1, got ${hotPath.accessCount}`);
+});
+
+
+// ============================================================
+// CLAUDE CODE 2.1.x HOOK ALIGNMENT (agent_type, tool_response, Stop, etc.)
+// ============================================================
+
+console.log("\n=== pre-tool-enforcer.mjs (agent_type roles) ===\n");
+
+const ACTIVE = () => ({ active: true, current_phase: "phase_5_execution", started_at: new Date().toISOString() });
+
+test("agent_type oh-my-beads:reviewer denies Write without OMB_AGENT_ROLE", () => {
+  resetState();
+  const { output } = runScript("pre-tool-enforcer.mjs", {
+    tool_name: "Write", tool_input: { file_path: "/p/src/a.ts" }, agent_id: "a1", agent_type: "oh-my-beads:reviewer",
+  }, { OMB_AGENT_ROLE: "" });
+  const parsed = parseOutput(output);
+  assert(parsed?.hookSpecificOutput?.permissionDecision === "deny", "should deny");
+  assert(parsed.decision === undefined && parsed.reason === undefined && parsed.continue === undefined, "only hookSpecificOutput, no deprecated top-level fields");
+  assertContains(parsed.hookSpecificOutput.permissionDecisionReason, "reviewer", "reason names the role");
+});
+
+test("main thread (no agent_type, no env) is unrestricted for Edit", () => {
+  resetState();
+  writeState(ACTIVE());
+  const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Edit", tool_input: { file_path: "/p/src/a.ts" } }, { OMB_AGENT_ROLE: "" });
+  assert(parseOutput(output)?.hookSpecificOutput?.permissionDecision !== "deny", "main thread must not be denied");
+});
+
+test("agent_type wins over OMB_AGENT_ROLE env (env is fallback only)", () => {
+  resetState();
+  const { output } = runScript("pre-tool-enforcer.mjs", {
+    tool_name: "Write", tool_input: { file_path: "/p/src/a.ts" }, agent_type: "oh-my-beads:reviewer",
+  }, { OMB_AGENT_ROLE: "worker" });
+  assert(parseOutput(output)?.hookSpecificOutput?.permissionDecision === "deny", "reviewer (agent_type) must be enforced, not worker (env)");
+});
+
+test("bare (unprefixed) agent_type is enforced only in an active OMB session", () => {
+  resetState();
+  const input = { tool_name: "Agent", agent_type: "worker" };
+  let r = parseOutput(runScript("pre-tool-enforcer.mjs", input, { OMB_AGENT_ROLE: "" }).output);
+  assert(r?.hookSpecificOutput?.permissionDecision !== "deny", "no session → allow user's own 'worker' agent");
+  writeState(ACTIVE());
+  r = parseOutput(runScript("pre-tool-enforcer.mjs", input, { OMB_AGENT_ROLE: "" }).output);
+  assert(r?.hookSpecificOutput?.permissionDecision === "deny", "active session → enforce");
+});
+
+test("beads-village matched by suffix for plugin-scoped MCP tool name", () => {
+  resetState();
+  for (const tool of ["mcp__beads-village__done", "mcp__plugin_oh-my-beads_beads-village__done"]) {
+    const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: tool, agent_type: "oh-my-beads:worker" }, { OMB_AGENT_ROLE: "" });
+    assert(parseOutput(output)?.hookSpecificOutput?.permissionDecision === "deny", `${tool} should be denied for worker`);
+  }
+  const ok = runScript("pre-tool-enforcer.mjs", { tool_name: "mcp__plugin_oh-my-beads_beads-village__claim", agent_type: "oh-my-beads:worker" }, { OMB_AGENT_ROLE: "" });
+  assert(parseOutput(ok.output)?.hookSpecificOutput?.permissionDecision !== "deny", "claim is allowed for worker");
+});
+
+test("fileRestriction applies to NotebookEdit via notebook_path", () => {
+  resetState();
+  const { output } = runScript("pre-tool-enforcer.mjs", {
+    tool_name: "NotebookEdit", tool_input: { notebook_path: "/p/src/nb.ipynb" }, agent_type: "oh-my-beads:test-engineer",
+  }, { OMB_AGENT_ROLE: "" });
+  assert(parseOutput(output)?.hookSpecificOutput?.permissionDecision === "deny", "test-engineer cannot edit non-test notebook");
+});
+
+console.log("\n=== keyword-detector.mjs (subagent detection via agent_type) ===\n");
+
+test("keyword-detector ignores prompts when hook input has agent_id/agent_type", () => {
+  resetState();
+  const { output } = runScript("keyword-detector.mjs", { prompt: "omb build feature X", agent_id: "a1", agent_type: "oh-my-beads:worker" }, { OMB_AGENT_ROLE: "" });
+  assertNotContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "MAGIC KEYWORD", "no keyword in subagent");
+  assert(readState() === null, "no session created from subagent prompt");
+});
+
+console.log("\n=== post-tool-verifier.mjs (tool_response object shape) ===\n");
+
+test("Bash tool_response object {stdout, stderr} is scanned for failures", () => {
+  resetState();
+  writeState(ACTIVE());
+  const { output } = runScript("post-tool-verifier.mjs", {
+    cwd: TEMP_DIR, tool_name: "Bash", tool_input: { command: "npx tsc" },
+    tool_response: { stdout: "", stderr: "src/a.ts: error TS2304: Cannot find name", interrupted: false, isImage: false },
+  });
+  assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "Tool failure detected", "object response");
+});
+
+test("<remember> tag is read from object tool_response", () => {
+  resetState();
+  writeState(ACTIVE());
+  rmSync(join(TEMP_DIR, ".oh-my-beads", "history", "working-memory.md"), { force: true });
+  runScript("post-tool-verifier.mjs", {
+    cwd: TEMP_DIR, tool_name: "Bash", tool_input: { command: "echo" },
+    tool_response: { stdout: "<remember>object-response-note</remember>", stderr: "" },
+  });
+  assertContains(readFileSync(join(TEMP_DIR, ".oh-my-beads", "history", "working-memory.md"), "utf8"), "object-response-note", "working memory");
+});
+
+test("legacy tool_output field is ignored", () => {
+  resetState();
+  writeState(ACTIVE());
+  const { output } = runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, tool_name: "Bash", tool_output: "error TS2345: bad" });
+  assertNotContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "Tool failure detected", "tool_output is undocumented");
+});
+
+console.log("\n=== post-tool-use-failure.mjs (is_interrupt, error, suffix match) ===\n");
+
+test("is_interrupt failures are not counted", () => {
+  resetState();
+  runScript("post-tool-use-failure.mjs", { cwd: TEMP_DIR, tool_name: "Bash", error: "Exit code 1\nboom", is_interrupt: true });
+  assert(!existsSync(join(STATE_DIR, "last-tool-error.json")), "interrupt must not write failure state");
+  runScript("post-tool-use-failure.mjs", { cwd: TEMP_DIR, tool_name: "Bash", error: "Exit code 1\nboom", is_interrupt: false });
+  const st = JSON.parse(readFileSync(join(STATE_DIR, "last-tool-error.json"), "utf8"));
+  assert(st.retry_count === 1, "real failure is counted");
+  assertContains(st.error_snippet, "Exit code 1", "reads documented `error` field");
+});
+
+test("plugin-scoped beads-village tool escalates at 2 failures", () => {
+  resetState();
+  writeState(ACTIVE());
+  for (let i = 0; i < 2; i++) {
+    runScript("post-tool-use-failure.mjs", { cwd: TEMP_DIR, tool_name: "mcp__plugin_oh-my-beads_beads-village__ls", error: "MCP server not connected" });
+  }
+  assert(readState().bv_server_down === true, "bv_server_down flag set for plugin-scoped tool name");
+});
+
+console.log("\n=== subagent-stop.mjs (block shape, stop_hook_active) ===\n");
+
+test("worker with no file modifications is blocked with decision/reason only", () => {
+  resetState();
+  writeState(ACTIVE());
+  const { output } = runScript("subagent-stop.mjs", { cwd: TEMP_DIR, agent_id: "w1", agent_type: "oh-my-beads:worker", last_assistant_message: "done" });
+  const parsed = parseOutput(output);
+  assert(parsed?.decision === "block", "block when deliverable missing");
+  assert(typeof parsed.reason === "string" && parsed.reason.length > 0, "reason present");
+  assert(!("additionalContext" in parsed) && !parsed.hookSpecificOutput, "no additionalContext");
+});
+
+test("stop_hook_active=true never blocks (loop guard)", () => {
+  resetState();
+  writeState(ACTIVE());
+  const { output } = runScript("subagent-stop.mjs", { cwd: TEMP_DIR, agent_id: "w1", agent_type: "oh-my-beads:worker", stop_hook_active: true });
+  assert(output.trim() === "", "no output when already continuing");
+});
+
+test("worker with tracked file modifications passes silently", () => {
+  resetState();
+  writeState(ACTIVE());
+  writeFileSync(join(STATE_DIR, "tool-tracking.json"), JSON.stringify({ files_modified: ["/p/a.ts"], tool_count: 3 }));
+  const { output } = runScript("subagent-stop.mjs", { cwd: TEMP_DIR, agent_id: "w1", agent_type: "oh-my-beads:worker" });
+  assert(output.trim() === "", "silent on success");
+});
+
+test("subagent-stop ignores undocumented role/exit_code fields", () => {
+  resetState();
+  writeState(ACTIVE());
+  const { output } = runScript("subagent-stop.mjs", { cwd: TEMP_DIR, agent_id: "x1", role: "scout", exit_code: 3 });
+  assert(output.trim() === "", "role/exit_code are not documented input; unknown role → nothing");
+});
+
+test("subagent-tracker derives role from agent_type only", () => {
+  resetState();
+  runScript("subagent-tracker.mjs", { cwd: TEMP_DIR, agent_id: "t1", agent_type: "oh-my-beads:fast-scout", prompt: "worker reviewer" });
+  const tr = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
+  assert(tr.agents[0].role === "fast-scout", `role from agent_type, got ${tr.agents[0].role}`);
+  resetState();
+  runScript("subagent-tracker.mjs", { cwd: TEMP_DIR, agent_id: "t2", prompt: "Spawn a worker" });
+  const tr2 = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
+  assert(tr2.agents[0].role === "unknown", "no prompt heuristics");
+});
+
+console.log("\n=== persistent-mode.cjs (single Stop hook: stop_hook_active, background_tasks, context pressure) ===\n");
+
+test("stop_hook_active with no tool progress since last block allows stop", () => {
+  resetState();
+  writeState({ ...ACTIVE(), last_checked_at: new Date().toISOString() });
+  const first = parseOutput(runScript("persistent-mode.cjs", { cwd: TEMP_DIR, stop_hook_active: false }).output);
+  assert(first?.decision === "block", "first stop is blocked");
+  const second = parseOutput(runScript("persistent-mode.cjs", { cwd: TEMP_DIR, stop_hook_active: true }).output);
+  assert(second?.decision !== "block", "no progress + stop_hook_active → allow");
+  assert(readState().stop_allowed_reason === "stop_hook_active_no_progress", "reason recorded");
+});
+
+test("stop_hook_active with tool progress since last block keeps blocking", () => {
+  resetState();
+  writeState({ ...ACTIVE(), last_checked_at: new Date().toISOString() });
+  runScript("persistent-mode.cjs", { cwd: TEMP_DIR });
+  writeFileSync(join(STATE_DIR, "tool-tracking.json"), JSON.stringify({ tool_count: 5, files_modified: [] }));
+  const r = parseOutput(runScript("persistent-mode.cjs", { cwd: TEMP_DIR, stop_hook_active: true }).output);
+  assert(r?.decision === "block", "progress was made → still block");
+});
+
+test("running oh-my-beads subagent in background_tasks allows stop", () => {
+  resetState();
+  writeState({ ...ACTIVE(), last_checked_at: new Date().toISOString() });
+  const r = parseOutput(runScript("persistent-mode.cjs", {
+    cwd: TEMP_DIR, background_tasks: [{ id: "t1", type: "subagent", status: "running", agent_type: "oh-my-beads:worker", description: "bd-1" }],
+  }).output);
+  assert(r?.decision !== "block", "waiting on OMB background work");
+  const other = parseOutput(runScript("persistent-mode.cjs", {
+    cwd: TEMP_DIR, background_tasks: [{ id: "t2", type: "shell", status: "running", description: "tail logs", command: "tail -f x" }],
+  }).output);
+  assert(other?.decision === "block", "unrelated shell task does not allow stop");
+});
+
+test("context pressure in transcript tail allows stop, checkpoints, sets context_limit_stop", () => {
+  resetState();
+  writeState({ ...ACTIVE(), last_checked_at: new Date().toISOString() });
+  const tp = join(TEMP_DIR, "transcript.jsonl");
+  writeFileSync(tp, '{"context_window":1000,"input_tokens":900}\n');
+  const r = parseOutput(runScript("persistent-mode.cjs", { cwd: TEMP_DIR, transcript_path: tp }).output);
+  assert(r?.decision !== "block", "allow stop under context pressure");
+  assert(readState().context_limit_stop === true, "context_limit_stop recorded");
+  assert(existsSync(join(STATE_DIR, "checkpoint.json")), "checkpoint written");
+});
+
+console.log("\n=== hooks.json wiring ===\n");
+
+const HOOKS_JSON = JSON.parse(readFileSync(join(__dirname, "..", "hooks", "hooks.json"), "utf8"));
+
+test("exactly one Stop hook is wired (persistent-mode only)", () => {
+  const stop = HOOKS_JSON.hooks.Stop.flatMap(g => g.hooks);
+  assert(stop.length === 1, `expected 1 Stop hook, got ${stop.length}`);
+  assertContains(stop[0].command, "persistent-mode.cjs", "Stop hook");
+  assert(!existsSync(join(SCRIPTS_DIR, "context-guard-stop.mjs")), "context-guard-stop.mjs removed");
+});
+
+test("PreToolUse matcher is narrowed but covers every tool the enforcer inspects", () => {
+  const m = new RegExp(`^(?:${HOOKS_JSON.hooks.PreToolUse[0].matcher})$`);
+  for (const t of ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "Agent", "AskUserQuestion", "mcp__beads-village__done", "mcp__plugin_oh-my-beads_beads-village__done"]) {
+    assert(m.test(t), `${t} must match`);
+  }
+  for (const t of ["Read", "Grep", "Glob"]) assert(!m.test(t), `${t} should not spawn the enforcer`);
+});
+
+test("SessionEnd: honest timeout (<=2s), run directly without run.cjs", () => {
+  const h = HOOKS_JSON.hooks.SessionEnd[0].hooks[0];
+  assert(h.timeout <= 2, `timeout ${h.timeout}`);
+  assert(!h.command.includes("run.cjs"), "no wrapper double-spawn");
+});
+
+console.log("\n=== helpers (agent prefix, beads-village suffix, stop block) ===\n");
+
+test("stripAgentPrefix / beadsVillageCommand", () => {
+  assert(helpers.stripAgentPrefix("oh-my-beads:Fast_Scout") === "fast-scout", "strip + normalise");
+  assert(helpers.stripAgentPrefix("") === null && helpers.stripAgentPrefix(undefined) === null, "empty → null");
+  assert(helpers.beadsVillageCommand("mcp__beads-village__ls") === "ls", "plain");
+  assert(helpers.beadsVillageCommand("mcp__plugin_oh-my-beads_beads-village__claim") === "claim", "plugin-scoped");
+  assert(helpers.beadsVillageCommand("mcp__other__ls") === null && helpers.beadsVillageCommand("Bash") === null, "non-bv");
+});
+
+test("simpleOutput never emits top-level additionalContext; stopBlockOutput emits decision/reason", () => {
+  let captured = "";
+  const orig = process.stdout.write;
+  process.stdout.write = (d) => { captured += d; };
+  helpers.simpleOutput("ignored-context-arg-is-systemMessage");
+  helpers.stopBlockOutput("keep going");
+  process.stdout.write = orig;
+  const [a, b] = captured.split("}{").map((x, i) => JSON.parse(i === 0 ? x + "}" : "{" + x));
+  assert(!("additionalContext" in a), "no top-level additionalContext");
+  assert(b.decision === "block" && b.reason === "keep going", "block shape");
+});
+
+console.log("\n=== session-start.mjs (statusline sync, compact re-injection) ===\n");
+
+test("copies statusline.mjs into CLAUDE_PLUGIN_DATA when missing or different, silently", () => {
+  resetState();
+  const dataDir = join(TEMP_DIR, "plugin-data");
+  rmSync(dataDir, { recursive: true, force: true });
+  const dest = join(dataDir, "statusline.mjs");
+  const src = readFileSync(join(SCRIPTS_DIR, "statusline.mjs"), "utf8");
+  const { output } = runScript("session-start.mjs", { cwd: TEMP_DIR, source: "startup" }, { CLAUDE_PLUGIN_DATA: dataDir });
+  assert(existsSync(dest) && readFileSync(dest, "utf8") === src, "copied");
+  assertNotContains(output, "statusline", "prints nothing about it");
+  writeFileSync(dest, "// stale");
+  runScript("session-start.mjs", { cwd: TEMP_DIR, source: "resume" }, { CLAUDE_PLUGIN_DATA: dataDir });
+  assert(readFileSync(dest, "utf8") === src, "refreshed when different");
+});
+
+test("no CLAUDE_PLUGIN_DATA → no copy attempted", () => {
+  resetState();
+  const { exitCode } = runScript("session-start.mjs", { cwd: TEMP_DIR, source: "startup" }, { CLAUDE_PLUGIN_DATA: "" });
+  assert(exitCode === 0, "runs fine");
+});
+
+test("SessionStart source=compact re-injects checkpoint, project memory and priority context", () => {
+  resetState();
+  writeState(ACTIVE());
+  writeFileSync(join(STATE_DIR, "checkpoint.json"), JSON.stringify({ checkpointed_at: new Date().toISOString(), phase: "phase_5_execution", feature: "cmp-feat", session: {} }));
+  writeFileSync(join(STATE_DIR, "project-memory.json"), JSON.stringify({
+    version: 1, lastScanned: Date.now(),
+    techStack: { languages: ["TypeScript"], frameworks: [], pkgManager: "npm", runtime: "node" },
+    build: { test: "npm test", build: "", lint: "", dev: "", scripts: {} }, customNotes: [], hotPaths: [], userDirectives: [],
+  }));
+  writeFileSync(join(TEMP_DIR, ".oh-my-beads", "priority-context.md"), "PRIORITY-MARKER-XYZ");
+  const ctx = parseOutput(runScript("session-start.mjs", { cwd: TEMP_DIR, source: "compact" }).output)?.hookSpecificOutput?.additionalContext || "";
+  assertContains(ctx, "POST-COMPACTION RESUME", "checkpoint");
+  assertContains(ctx, "cmp-feat", "checkpoint feature");
+  assertContains(ctx, "[Project Memory]", "project memory");
+  assertContains(ctx, "PRIORITY-MARKER-XYZ", "priority context");
+  rmSync(join(TEMP_DIR, ".oh-my-beads", "priority-context.md"), { force: true });
 });
 
 // ============================================================

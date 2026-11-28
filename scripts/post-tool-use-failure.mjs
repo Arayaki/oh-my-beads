@@ -18,7 +18,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "fs";
 import { join, dirname, resolve, relative } from "path";
 import { resolveStateDir, getSystemRoot } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, hookOutput as _hookOutput } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, hookOutput as _hookOutput, beadsVillageCommand } from "./helpers.mjs";
 
 // --- Constants ---
 const RETRY_WINDOW_MS = 60_000; // 60 seconds
@@ -38,16 +38,13 @@ const hookOutput = (additionalContext) => {
 };
 
 /**
- * Check if a tool name belongs to beads_village MCP tools.
- * Claude Code tool names use format: mcp__beads-village__<command>
- * or could include beads_village in other formats.
+ * Check if a tool name belongs to beads-village MCP tools.
+ * Matches `mcp__beads-village__X` and `mcp__plugin_oh-my-beads_beads-village__X`.
  * @param {string} toolName
  * @returns {boolean}
  */
 function isBeadsVillageTool(toolName) {
-  if (!toolName) return false;
-  const lower = toolName.toLowerCase();
-  return lower.includes("beads-village") || lower.includes("beads_village");
+  return beadsVillageCommand(toolName) !== null;
 }
 
 function calculateRetryCount(existingState, toolName, now) {
@@ -79,7 +76,13 @@ process.stdin.on("end", () => {
     return;
   }
 
-  const directory = data.cwd || data.directory || process.cwd();
+  // User interrupts (Esc) are not tool failures — don't count them toward escalation.
+  if (data.is_interrupt === true) {
+    hookOutput(null);
+    return;
+  }
+
+  const directory = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(directory, data);
   const errorFile = join(stateDir, "last-tool-error.json");
 
@@ -90,8 +93,9 @@ process.stdin.on("end", () => {
     return;
   }
 
-  const toolName = data.tool_name ?? data.toolName ?? "unknown";
-  const toolError = data.tool_error ?? data.error ?? data.tool_output ?? "";
+  const toolName = data.tool_name ?? "unknown";
+  // Documented field is `error` (string; first line "Exit code N" for Bash, rest is display text).
+  const toolError = data.error ?? "";
   const errorStr = typeof toolError === "string" ? toolError : JSON.stringify(toolError);
   const now = Date.now();
 

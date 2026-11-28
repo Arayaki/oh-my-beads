@@ -1,243 +1,111 @@
 ---
 name: update-plugin
-description: >-
-  Check for and apply Oh-My-Beads plugin updates from the marketplace.
-  Compares installed version against remote, pulls latest, and re-runs setup.
-level: 4
+description: Check for and apply Oh-My-Beads plugin updates with the Claude Code plugin CLI, then reload and refresh setup. Triggers - "update omb", "omb update", "update oh-my-beads", "upgrade omb", "omb upgrade".
+when_to_use: User says "update omb", "omb update", "upgrade omb" or "/oh-my-beads:update-plugin", sees an [UPDATE] banner at session start, or wants to know whether a newer version exists.
+disable-model-invocation: true
 model: claude-sonnet-4-6
-trigger: "update omb|omb update|update oh-my-beads|upgrade omb|omb upgrade"
 ---
 
 <Purpose>
-Check for Oh-My-Beads plugin updates from the configured marketplace, apply the update
-if available, and re-run the setup wizard to ensure hooks, config, and CLAUDE.md are current.
-Designed to be safe — shows what will change before applying.
+Update Oh-My-Beads through Claude Code's own plugin commands, reload the running session, and refresh
+OMB's setup state. This skill never edits `installed_plugins.json`, `known_marketplaces.json` or the plugin
+cache: Claude Code owns those files.
 </Purpose>
 
 <Use_When>
 - User says "update omb", "omb update", "upgrade omb", or "/oh-my-beads:update-plugin"
-- Session-start showed an `[UPDATE]` banner indicating version mismatch
+- Session-start showed an `[UPDATE]` banner
 - User wants to check if a newer version is available
-- After a known plugin release
 </Use_When>
 
 <Do_Not_Use_When>
-- User wants to configure OMB from scratch (use `/oh-my-beads:setup` instead)
-- User wants to diagnose issues (use `/oh-my-beads:doctor` instead)
+- User wants to configure OMB from scratch (use `/oh-my-beads:setup`)
+- User wants to diagnose issues (use `/oh-my-beads:doctor`)
 - An active Mr.Beads or Mr.Fast session is running (update after cancelling)
 </Do_Not_Use_When>
 
-<Why_This_Exists>
-Plugin updates require pulling from the marketplace git repo, updating the cache,
-and re-wiring hooks/config. Without a dedicated command, users must manually manage
-git pulls, version checks, and re-running setup. This skill automates the full cycle.
-</Why_This_Exists>
-
 <Execution_Policy>
-- Always show current vs available versions before applying
+- Show installed vs available version before applying
 - Never update during an active OMB session (check session.json first)
-- After update, automatically invoke setup wizard for config refresh
-- Idempotent — running when already up-to-date reports "No update available"
+- Use only `claude plugin ...` commands for install state; no manual file edits, no `git`/`cp` into the plugin cache
+- The version Claude Code compares is `plugin.json` `version`; a commit without a version bump is not an update
+- Idempotent: when already current, report "No update available"
 </Execution_Policy>
 
 <Steps>
 
 ## Step 1: Check for Active Session
 
-Read session state (system-level or legacy) to ensure no active workflow:
-
-```
-Read: ~/.oh-my-beads/projects/{hash}/session.json
-```
+Read `~/.oh-my-beads/projects/{hash}/session.json` (`{hash}` is the first 8 hex chars of SHA-256 of the project cwd; legacy fallback `{cwd}/.oh-my-beads/state/session.json`).
 
 If `active: true` and phase is not `complete`/`cancelled`/`failed`:
 > "An active Oh-My-Beads session is running (phase: {phase}). Cancel it first with 'cancel omb', then retry the update."
 > STOP.
 
-## Step 2: Detect Current Installation
+## Step 2: Detect Installation
 
-Read the installed plugin metadata:
-
-```
-Read: ~/.claude/plugins/installed_plugins.json
+```bash
+claude plugin list --json
 ```
 
-Find the `oh-my-beads@oh-my-beads` entry (or matching marketplace key).
-Extract:
-- `version` — currently installed version
-- `installPath` — where the plugin is cached
-- `gitCommitSha` — current commit (if available)
-- `lastUpdated` — when it was last updated
+Find the entry `oh-my-beads@oh-my-beads` and note its `version` and whether it is enabled.
 
-Also read the marketplace source:
-
-```
-Read: ~/.claude/plugins/known_marketplaces.json
-```
-
-Find the `oh-my-beads` marketplace entry. Extract:
-- `source.repo` or `source.url` — git remote
-- `installLocation` — local marketplace clone path
-
-If no oh-my-beads entry found in either file:
-> "Oh-My-Beads is not installed via marketplace. Install it first:
-> `/install oh-my-beads from github:Arayaki/oh-my-beads`"
+**If not installed:**
+> "Oh-My-Beads is not installed. Install it with:
+> `/plugin install oh-my-beads --marketplace Arayaki/oh-my-beads`
+> (or from a shell: `claude plugin install oh-my-beads --marketplace Arayaki/oh-my-beads`), then run `/reload-plugins` and `/oh-my-beads:setup`."
 > STOP.
 
-Report:
-```
-Current installation:
-  Version: {version}
-  Installed: {lastUpdated}
-  Cache: {installPath}
-  Marketplace: {source.repo}
-```
+**If installed but the marketplace `oh-my-beads` is unknown** (not in `claude plugin marketplace list`):
+add it with `claude plugin marketplace add Arayaki/oh-my-beads`, then continue.
 
-## Step 3: Check for Updates
-
-Fetch the latest version from the marketplace git repo:
+## Step 3: Refresh the Marketplace and Update
 
 ```bash
-cd {installLocation} && git fetch origin main --quiet 2>&1
+claude plugin marketplace update oh-my-beads
+claude plugin update oh-my-beads@oh-my-beads --json
 ```
 
-Compare local HEAD with remote:
+Interpret the result:
+- Output says it is already at the latest version: report "No update available (v{version})" and STOP.
+- Update succeeded: report `v{old} → v{new}`.
+- Failure: show the error text verbatim and STOP. Do not retry by editing files.
 
-```bash
-cd {installLocation} && git log HEAD..origin/main --oneline 2>&1
-```
+Optional pre-check (read-only): compare the installed version with `version` in the marketplace
+clone's `.claude-plugin/plugin.json` (path is the `installLocation` from `claude plugin marketplace list --json`).
 
-Also read the remote plugin.json version:
+## Step 4: Reload
 
-```bash
-cd {installLocation} && git show origin/main:.claude-plugin/plugin.json 2>/dev/null | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{console.log(JSON.parse(d).version)}catch{console.log('unknown')}})"
-```
+Tell the user:
+> "Updated to v{new}. Run `/reload-plugins` now to load it in this session (a new session also loads it).
+> Hooks, skills and the beads-village MCP server switch to the new version on reload."
 
-**If no new commits:**
-> "Oh-My-Beads is up to date (v{version}). No update available."
-> STOP.
-
-**If new commits exist:**
-Show the changelog:
-```
-Update available: v{current} → v{remote}
-
-New commits:
-{git log output}
-```
-
-> "Apply this update?"
-> 1. **Yes — update now** (Recommended)
-> 2. **Show full changelog** — see all changes before deciding
-> 3. **Skip** — update later
-
-## Step 4: Apply Update
-
-Pull the latest from the marketplace:
-
-```bash
-cd {installLocation} && git pull origin main --quiet 2>&1
-```
-
-Read the new version from plugin.json:
-
-```
-Read: {installLocation}/.claude-plugin/plugin.json
-```
-
-Update the plugin cache. Claude Code uses `installPath` from `installed_plugins.json`:
-
-```bash
-# Copy new version to cache
-NEW_VERSION=$(node -e "console.log(require('{installLocation}/.claude-plugin/plugin.json').version)")
-CACHE_DIR=~/.claude/plugins/cache/oh-my-beads/oh-my-beads/${NEW_VERSION}
-mkdir -p "${CACHE_DIR}"
-cp -r {installLocation}/. "${CACHE_DIR}/"
-```
-
-Update `installed_plugins.json` — edit the `oh-my-beads@oh-my-beads` entry:
-- Set `version` to the new version
-- Set `installPath` to the new cache path
-- Set `lastUpdated` to current ISO timestamp
-- Set `gitCommitSha` to the new HEAD sha
-
-```bash
-cd {installLocation} && git rev-parse HEAD
-```
+Claude Code cannot be reloaded from inside a skill; the user must run the slash command.
 
 ## Step 5: Post-Update Setup
 
-After applying the update, run the setup wizard to refresh config:
-
-> "Update applied (v{old} → v{new}). Running setup wizard to refresh configuration..."
-
-Invoke setup:
-```
-Skill: oh-my-beads:setup
-```
-
-The setup wizard (with `--update` mode awareness) will:
-- Re-check hooks wiring against the new hooks.json
-- Update CLAUDE.md OMB section if content changed
-- Update `~/.oh-my-beads/setup.json` with new `setupVersion`
-- Report any new prerequisites
+After the reload, run `/oh-my-beads:setup --update` so the global CLAUDE.md block, statusline path and
+`~/.oh-my-beads/setup.json` match the new version. The statusline script is refreshed from the
+SessionStart hook into `~/.claude/plugins/data/oh-my-beads-oh-my-beads/`, so no path edits are needed.
 
 ## Step 6: Final Report
 
 ```
-=== Oh-My-Beads Update Complete ===
-
-  Previous: v{old}
-  Updated:  v{new}
-  Changes:  {N} commits applied
-
-Post-update actions:
-  - Hooks: {refreshed|unchanged}
-  - CLAUDE.md: {updated|unchanged}
-  - setup.json: updated to v{new}
-
-NOTE: Restart Claude Code to fully activate plugin changes.
-      MCP server configuration may require a restart.
+=== Oh-My-Beads Update ===
+Version:  v{old} → v{new}
+Reload:   run /reload-plugins
+Setup:    run /oh-my-beads:setup --update
 ```
+
+## Rollback
+
+Not automated by this skill. Never roll back by editing `installed_plugins.json` or the plugin cache.
+If an update misbehaves, run `/oh-my-beads:doctor` and report the issue at https://github.com/Arayaki/oh-my-beads/issues.
 
 </Steps>
 
 <Tool_Usage>
-- Read: installed_plugins.json, known_marketplaces.json, plugin.json, session.json, setup.json
-- Bash: git fetch, git log, git pull, cp, mkdir, git rev-parse
-- Edit: Update installed_plugins.json with new version info
-- Skill: Invoke oh-my-beads:setup for post-update config refresh
-- AskUserQuestion: Confirm update before applying
+- Read: session.json
+- Bash: `claude plugin list --json`, `claude plugin marketplace update`, `claude plugin update`
+- AskUserQuestion: confirm before running the update
 </Tool_Usage>
-
-<Error_Handling>
-- Git fetch fails (network): Report error, suggest manual `git pull` in marketplace dir
-- Git pull conflicts: Report conflict, suggest resolving manually or re-cloning
-- Plugin.json parse error: Report, suggest checking marketplace repo integrity
-- Cache directory write fails: Report permission error, suggest manual copy
-- installed_plugins.json not writable: Report, suggest checking permissions
-- Setup wizard fails post-update: Report but mark update as successful (config can be fixed later)
-</Error_Handling>
-
-<Rollback>
-If the update causes issues, the user can rollback:
-
-1. The previous version remains in the cache at `~/.claude/plugins/cache/oh-my-beads/oh-my-beads/{old_version}/`
-2. Edit `~/.claude/plugins/installed_plugins.json` to point `installPath` back to the old version dir
-3. Restart Claude Code
-
-Include this guidance if the update reports errors.
-</Rollback>
-
-<Final_Checklist>
-- [ ] Active session check passed (no running workflows)
-- [ ] Current version detected from installed_plugins.json
-- [ ] Remote version fetched from marketplace git repo
-- [ ] User confirmed update (or no update available)
-- [ ] Marketplace pulled to latest
-- [ ] Cache directory created with new version
-- [ ] installed_plugins.json updated
-- [ ] Setup wizard invoked for config refresh
-- [ ] setup.json updated with new version
-- [ ] Final report presented with restart reminder
-</Final_Checklist>

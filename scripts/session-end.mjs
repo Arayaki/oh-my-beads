@@ -8,6 +8,9 @@
  * 2. Mark stale active sessions as "session_ended"
  * 3. Clean up dangling state (but NOT source files)
  *
+ * SessionEnd has a 1.5s default budget (plugin timeouts cannot raise it) and Claude Code
+ * discards its JSON output, so this hook writes state first and prints nothing.
+ *
  * Safety:
  * - Never modifies source code
  * - Atomic writes to prevent corruption
@@ -17,12 +20,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "fs";
 import { join, dirname } from "path";
 import { resolveStateDir } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, simpleOutput } from "./helpers.mjs";
-
-// --- Helpers ---
-const hookOutput = (additionalContext) => {
-  simpleOutput(additionalContext);
-};
+import { readJson, writeJsonAtomic } from "./helpers.mjs";
 
 // --- Main ---
 let input = "";
@@ -33,11 +31,10 @@ process.stdin.on("end", () => {
   try {
     data = JSON.parse(input.trim());
   } catch {
-    hookOutput(null);
     return;
   }
 
-  const directory = data.cwd || data.directory || process.cwd();
+  const directory = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(directory, data);
   const sessionFile = join(stateDir, "session.json");
 
@@ -46,7 +43,6 @@ process.stdin.on("end", () => {
 
   // No session or already inactive — nothing to clean up
   if (!session || !session.active) {
-    hookOutput(null);
     return;
   }
 
@@ -86,5 +82,4 @@ process.stdin.on("end", () => {
     } catch { /* best effort */ }
   }
 
-  hookOutput(null);
 });

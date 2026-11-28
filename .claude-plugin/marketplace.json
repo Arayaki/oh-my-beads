@@ -1,5 +1,6 @@
 {
   "name": "oh-my-beads",
+  "description": "Marketplace for Oh-My-Beads, a multi-agent orchestration plugin for Claude Code built on beads_village.",
   "owner": {
     "name": "sangnhat",
     "url": "https://github.com/Arayaki"
@@ -8,14 +9,19 @@
     {
       "name": "oh-my-beads",
       "description": "Multi-agent orchestration plugin for Claude Code with 8-step workflow, 3 HITL gates, and beads_village concurrency management",
-      "version": "1.3.0",
       "author": {
         "name": "sangnhat"
       },
       "source": "./",
       "category": "productivity",
       "homepage": "https://github.com/Arayaki/oh-my-beads",
-      "tags": ["multi-agent", "orchestration", "beads-village", "task-tracking", "workflow"]
+      "tags": [
+        "multi-agent",
+        "orchestration",
+        "beads-village",
+        "task-tracking",
+        "workflow"
+      ]
     }
   ]
 }

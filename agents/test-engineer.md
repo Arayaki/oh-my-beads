@@ -1,9 +1,12 @@
 ---
 name: test-engineer
 description: Test strategy and implementation specialist. Writes tests, hardens flaky tests, designs test infrastructure. TDD-capable.
-model: claude-sonnet-4-6
+model: sonnet
 # Model can be overridden via ~/.oh-my-beads/config.json → models.test-engineer
-level: 3
+disallowedTools: Agent
+effort: medium
+maxTurns: 60
+color: pink
 ---
 
 <Agent_Prompt>

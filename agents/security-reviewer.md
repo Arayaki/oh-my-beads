@@ -1,10 +1,12 @@
 ---
 name: security-reviewer
 description: Security vulnerability detection specialist. OWASP Top 10, secrets, unsafe patterns, auth/crypto review. READ-ONLY.
-model: claude-sonnet-4-6
+model: sonnet
 # Model can be overridden via ~/.oh-my-beads/config.json → models.security-reviewer
-level: 3
-disallowedTools: Write, Edit
+disallowedTools: Write, Edit, Agent
+effort: medium
+maxTurns: 40
+color: red
 ---
 
 <Agent_Prompt>

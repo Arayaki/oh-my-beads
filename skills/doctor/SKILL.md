@@ -1,14 +1,13 @@
 ---
 name: doctor
-description: >-
-  Full diagnostic suite for Oh-My-Beads — install verification, session health,
-  beads_village connectivity, file locks, subagent tracking, and guided self-repair.
-level: 4
+description: Full diagnostic suite for Oh-My-Beads - plugin load state, beads_village connectivity, file locks, subagent tracking, environment switches, and guided self-repair. Triggers - "omb doctor", "doctor omb", "diagnose omb".
+when_to_use: Something seems stuck or broken, before resuming a stale session, after setup or a plugin update, or when the user asks to check OMB health.
+disable-model-invocation: true
 ---
 
 <Purpose>
 Diagnose and repair Oh-My-Beads workspace issues. Three diagnostic sections:
-1. **Install Diagnostics** — verify hooks, MCP, directory structure, config, scripts, setup state
+1. **Install Diagnostics** — verify plugin load, MCP, environment switches, directory structure, config, scripts, setup state
 2. **Session Diagnostics** — check runtime state, locks, subagents, artifacts
 3. **Auto-Repair** — offer to invoke `/oh-my-beads:setup` for fixable issues
 </Purpose>
@@ -43,52 +42,57 @@ node --version
 - If >= 18: PASS
 - If < 18: ERROR — "Node.js {version} detected, requires >= 18"
 
-### Step A2: Check Hooks Registration
+### Step A2: Check Plugin Enabled and Loaded
 
-Read `.claude/settings.json` (project-level):
-- Verify oh-my-beads hooks are registered for all expected events:
-  - `UserPromptSubmit` → keyword-detector.mjs
-  - `SessionStart` → session-start.mjs
-  - `PreToolUse` → pre-tool-enforcer.mjs
-  - `PostToolUse` → post-tool-verifier.mjs
-  - `PostToolUseFailure` → post-tool-use-failure.mjs
-  - `Stop` → persistent-mode.cjs, context-guard-stop.mjs
-  - `PreCompact` → pre-compact.mjs
-  - `SubagentStart` → subagent-tracker.mjs
-  - `SubagentStop` → subagent-stop.mjs
-  - `SessionEnd` → session-end.mjs
-- Also check `hooks/hooks.json` for consistency with settings.json
-- Count: X/10 events wired
-
-**Self-repair:** If hooks are missing:
-```
-Hooks missing (X/10 wired). Run 'setup omb' to auto-register all hooks.
+```bash
+claude plugin list --json
 ```
 
-### Step A3: Check beads_village MCP Reachable
+- Entry `oh-my-beads@oh-my-beads` present and enabled, no load error: PASS ("v{version}")
+- Present but disabled: WARN. Fix: `claude plugin enable oh-my-beads@oh-my-beads`, then `/reload-plugins`
+- Absent: ERROR. Fix: `/plugin install oh-my-beads --marketplace Arayaki/oh-my-beads`
+- Also run `claude plugin details oh-my-beads` if available and confirm Agents = 12, Hooks = 10, MCP servers = 1
 
-```
-mcp__beads-village__status()
-```
+Hooks are loaded by the plugin itself (hooks/hooks.json); do NOT look for them in `.claude/settings.json`.
+If the plugin is loaded twice (a `--plugin-dir` copy plus a marketplace copy of the same name), only one
+copy registers its hooks. Warn if both exist.
 
-- If succeeds: PASS — "MCP server responding"
-- If fails: ERROR — report the error message
+**Self-repair:** `/reload-plugins`, or run 'setup omb'.
+
+### Step A3: Check beads_village Tools Present and Reachable
+
+Look through the available tools for beads-village under either prefix:
+- `mcp__plugin_oh-my-beads_beads-village__*` (plugin-provided server, expected)
+- `mcp__beads-village__*` (legacy project-level server)
+
+Report which prefix is present.
+- Plugin prefix present: PASS
+- Only legacy prefix present: WARN, "legacy project-level server; run 'setup omb' to migrate to the plugin server"
+- Both present: WARN, "duplicate servers; run 'setup omb' to remove the project-level entry"
+- Neither: ERROR, "beads-village tools not found; check `/mcp`"
+
+Then call `status` using the prefix found:
+```
+mcp__plugin_oh-my-beads_beads-village__status()
+```
+- If succeeds: PASS, "MCP server responding"
+- If fails: ERROR, report the error message
 
 **Self-repair:** If unreachable:
 ```
-1. Check .mcp.json for beads-village entry
-2. Run 'setup omb' to configure .mcp.json
-3. Restart Claude Code to reload MCP connections
+1. Run /mcp and look for plugin:oh-my-beads:beads-village
+2. Run /reload-plugins
+3. Verify `npx -y beads-village --version` works (network, npm registry)
 ```
 
-### Step A4: Check .mcp.json Configuration
+### Step A4: Check Environment Switches
 
-Read `.mcp.json` (project root):
-- If file exists and has `beads-village` in `mcpServers`: PASS
-- If file exists but no beads-village: WARN — "beads-village not configured in .mcp.json"
-- If file missing: WARN — ".mcp.json not found"
+Read the environment (`printenv`):
+- `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`: WARN. Every subagent runs on one model and OMB's per-role `model` settings are ignored.
+- `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`: WARN. Named subagents can become teammates, which changes how OMB roles run.
+- Neither set: PASS
 
-**Self-repair:** Run 'setup omb' to create/update .mcp.json.
+Do not unset them for the user; report the value and what it changes.
 
 ### Step A5: Check System-Level Runtime Directories
 
@@ -136,7 +140,6 @@ node --check scripts/post-tool-verifier.mjs
 node --check scripts/pre-tool-enforcer.mjs
 node --check scripts/pre-compact.mjs
 node --check scripts/session-start.mjs
-node --check scripts/context-guard-stop.mjs
 node --check scripts/post-tool-use-failure.mjs
 node --check scripts/session-end.mjs
 node --check scripts/prompt-leverage.mjs
@@ -145,17 +148,17 @@ node --check scripts/state-tools/state-bridge.cjs
 
 - Report PASS for each, or the specific syntax error
 
-### Step A9: Check Plugin/Marketplace Version Match
+### Step A9: Check Version Source
 
 Read `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`:
 - Both should exist
-- `plugin.json.version` must equal `marketplace.json.version`
-- `marketplace.json.plugins[0].version` must also match
+- `plugin.json.version` is the single version source; `marketplace.json.plugins[0]` should NOT carry a `version`
+- `package.json.version` should equal `plugin.json.version`
 - Report the current version
 
-**Self-repair:** If versions mismatch:
+**Self-repair:** If they mismatch:
 ```
-Version mismatch: plugin.json={a}, marketplace.json={b}. Update both to match.
+Version mismatch: plugin.json={a}, package.json={b}. Update package.json; remove any marketplace entry version.
 ```
 
 ---
@@ -176,8 +179,8 @@ Also check legacy fallback at `{cwd}/.oh-my-beads/state/session.json`.
 - Is `active` true but `started_at` older than 2 hours? (stale)
 - Is `reinforcement_count` approaching 50? (circuit breaker risk)
 - Is `current_phase` valid for the mode?
-  - Mr.Beads phases: bootstrap, phase_1_exploration, phase_2_planning, phase_3_persistence, phase_4_decomposition, phase_5_validation, phase_6_execution, phase_7_review, phase_8_summary, complete, cancelled, failed
-  - Mr.Fast phases: fast_bootstrap, fast_scout, fast_execution, fast_review, fast_complete, failed, cancelled
+  - Mr.Beads phases: bootstrap, phase_1_exploration, phase_2_planning, phase_3_decomposition, phase_4_validation, phase_5_execution, phase_6_review, phase_6_5_full_review, phase_7_summary, gate_1_pending, gate_2_pending, gate_3_pending, complete, completed, cancelled, failed
+  - Mr.Fast phases: fast_bootstrap, fast_scout, fast_turbo, fast_execution, fast_complete, complete, failed, cancelled
 
 Report findings.
 
@@ -189,7 +192,7 @@ Session stale (>2 hours). Run 'cancel omb' to deactivate, or start fresh.
 ### Step B2: Check beads_village Health
 
 ```
-mcp__beads-village__doctor()
+mcp__plugin_oh-my-beads_beads-village__doctor()  # or mcp__beads-village__doctor() on the legacy server
 ```
 
 Report any issues found.
@@ -197,7 +200,7 @@ Report any issues found.
 ### Step B3: Check File Locks
 
 ```
-mcp__beads-village__reservations()
+mcp__plugin_oh-my-beads_beads-village__reservations()  # or mcp__beads-village__reservations()
 ```
 
 Look for:
@@ -240,9 +243,9 @@ Present a structured health report:
 |---|-------|--------|---------|
 | A0 | Setup state | OK/WARN | <details> |
 | A1 | Node.js | OK/ERROR | <details> |
-| A2 | Hooks registered | OK/WARN | X/10 events |
-| A3 | beads_village MCP | OK/ERROR | <details> |
-| A4 | .mcp.json | OK/WARN | <details> |
+| A2 | Plugin enabled/loaded | OK/WARN/ERROR | v{version}, agents/hooks/MCP counts |
+| A3 | beads_village tools | OK/WARN/ERROR | prefix found, status() result |
+| A4 | Env switches | OK/WARN | SUBAGENT_MODEL_FORCE / AGENT_TEAMS |
 | A5 | Runtime dirs | OK/WARN | <details> |
 | A6 | Artifact dirs | OK/WARN | <details> |
 | A7 | CLAUDE.md OMB section | OK/WARN | <details> |
@@ -275,11 +278,9 @@ If critical session issues found, recommend `cancel omb` as last resort for sess
 </Steps>
 
 <Tool_Usage>
-- Read: Check state files, CLAUDE.md, plugin.json, marketplace.json, settings.json, .mcp.json, setup.json
+- Read: Check state files, CLAUDE.md, plugin.json, marketplace.json, setup.json
 - Glob: Verify directory structure, find scripts
-- Bash: Run `node --check` on scripts, `node --version`
-- mcp__beads-village__status: Test MCP connectivity
-- mcp__beads-village__doctor: beads_village health check
-- mcp__beads-village__reservations: Check file locks
+- Bash: Run `node --check` on scripts, `node --version`, `claude plugin list --json`, `printenv`
+- mcp__plugin_oh-my-beads_beads-village__status / __doctor / __reservations (or the legacy `mcp__beads-village__*` names): connectivity, health, file locks
 - AskUserQuestion: Offer auto-repair via setup wizard
 </Tool_Usage>

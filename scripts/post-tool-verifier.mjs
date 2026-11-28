@@ -58,13 +58,24 @@ function detectFailure(output) {
   return null;
 }
 
+/**
+ * Flatten PostToolUse `tool_response` to text. It is a string for failed calls and
+ * most MCP tools, but an object for built-ins (Bash: {stdout, stderr, interrupted, ...}).
+ */
+function stringifyResponse(resp) {
+  if (resp == null) return "";
+  if (typeof resp === "string") return resp;
+  try {
+    if (typeof resp.stdout === "string" || typeof resp.stderr === "string") {
+      return [resp.stdout, resp.stderr].filter((x) => typeof x === "string" && x).join("\n");
+    }
+    return JSON.stringify(resp) ?? "";
+  } catch { return ""; }
+}
+
 function extractFilePath(data) {
   // Write/Edit tools pass file_path
-  return data.tool_input?.file_path
-    ?? data.toolInput?.file_path
-    ?? data.tool_input?.filePath
-    ?? data.toolInput?.filePath
-    ?? null;
+  return data.tool_input?.file_path ?? null;
 }
 
 // --- Main ---
@@ -80,7 +91,7 @@ process.stdin.on("end", async () => {
     return;
   }
 
-  const directory = data.cwd || data.directory || process.cwd();
+  const directory = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(directory, data);
   const sessionFile = join(stateDir, "session.json");
   const trackingFile = join(stateDir, "tool-tracking.json");
@@ -92,9 +103,9 @@ process.stdin.on("end", async () => {
     return;
   }
 
-  const toolName = data.tool_name ?? data.toolName ?? "";
-  const toolOutput = data.tool_output ?? data.toolOutput ?? data.output ?? "";
-  let toolResult = typeof toolOutput === "string" ? toolOutput : JSON.stringify(toolOutput);
+  const toolName = data.tool_name ?? "";
+  const toolOutput = stringifyResponse(data.tool_response);
+  let toolResult = toolOutput;
 
   // Clip oversized output to reduce analysis surface
   let clipped = false;
@@ -173,7 +184,7 @@ process.stdin.on("end", async () => {
 
     // Track hot paths from Bash tool commands (extract file paths from command string)
     if (toolName === BASH_TOOL) {
-      const bashCmd = data.tool_input?.command ?? data.toolInput?.command ?? "";
+      const bashCmd = data.tool_input?.command ?? "";
       if (bashCmd) {
         // Match file paths with common code extensions (avoid node_modules, /tmp, etc.)
         const filePathPattern = /(?:^|\s)((?:\.\/|\.\.\/|\/)?(?:[\w./-]+\/)*[\w.-]+\.(?:ts|js|mjs|cjs|py|go|rs|md|json|yaml|yml|tsx|jsx|css|scss|html|vue|svelte|rb|java|kt|swift|c|cpp|h|hpp))\b/g;
@@ -190,7 +201,7 @@ process.stdin.on("end", async () => {
 
     // Learn build/test commands from Bash output
     if (toolName === BASH_TOOL && toolResult) {
-      const bashInput = data.tool_input?.command ?? data.toolInput?.command ?? "";
+      const bashInput = data.tool_input?.command ?? "";
       if (!memory.build) memory.build = { test: "", build: "", lint: "", dev: "", scripts: {} };
       // Detect common build/test command patterns running successfully (no failure detected)
       if (bashInput && !failureDetected) {
@@ -220,7 +231,7 @@ process.stdin.on("end", async () => {
   // When output contains <remember>content</remember>,
   // append to .oh-my-beads/history/working-memory.md with timestamp.
   try {
-    const rawOutput = typeof toolOutput === "string" ? toolOutput : JSON.stringify(toolOutput);
+    const rawOutput = toolOutput;
     // Match <remember priority>...</remember> (priority context — append with dedup)
     const priorityMatch = rawOutput.match(/<remember\s+priority>([\s\S]*?)<\/remember>/);
     if (priorityMatch) {
@@ -281,7 +292,7 @@ process.stdin.on("end", async () => {
   // When tool output contains <skill-feedback name="slug" useful="false">reason</skill-feedback>,
   // record negative feedback in skill-feedback.json to suppress unhelpful skills.
   try {
-    const rawForFeedback = typeof toolOutput === "string" ? toolOutput : JSON.stringify(toolOutput);
+    const rawForFeedback = toolOutput;
     const feedbackMatches = rawForFeedback.matchAll(/<skill-feedback\s+name="([^"]+)"\s+useful="false">([\s\S]*?)<\/skill-feedback>/g);
     for (const match of feedbackMatches) {
       const slug = match[1].trim();
@@ -320,7 +331,7 @@ process.stdin.on("end", async () => {
   // Clipping messages are informational — suppressed at quiet level 1+
   if (clipped) {
     if (quiet < 1) {
-      hookOutput(`[oh-my-beads] Output clipped from ${(typeof toolOutput === "string" ? toolOutput : JSON.stringify(toolOutput)).length} to ${MAX_OUTPUT_CHARS} chars.`);
+      hookOutput(`[oh-my-beads] Output clipped from ${(toolOutput).length} to ${MAX_OUTPUT_CHARS} chars.`);
     } else {
       hookOutput(null);
     }

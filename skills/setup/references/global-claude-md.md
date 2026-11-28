@@ -43,7 +43,7 @@ Models configurable via `~/.oh-my-beads/config.json`.
 </delegation_model>
 
 <hooks_summary>
-10 hooks: UserPromptSubmit (keyword-detector + skill-injector), SessionStart (resume + project memory), PreToolUse (role enforcement), PostToolUse (failure detection + file tracking + remember tags), PostToolUseFailure (retry tracking), Stop (context-guard + persistent-mode), PreCompact (checkpoint), SubagentStart/SubagentStop (lifecycle), SessionEnd (cleanup).
+10 hooks: UserPromptSubmit (keyword-detector + skill-injector), SessionStart (resume + project memory), PreToolUse (role enforcement), PostToolUse (failure detection + file tracking + remember tags), PostToolUseFailure (retry tracking), Stop (persistent-mode, includes context-pressure check), PreCompact (checkpoint), SubagentStart/SubagentStop (lifecycle), SessionEnd (cleanup).
 Persistence: `<remember>` (appends to working-memory.md), `<remember priority>` (overwrites priority-context.md).
 Quiet mode: `OMB_QUIET` env var (0=normal, 1=reduced, 2=errors only).
 </hooks_summary>

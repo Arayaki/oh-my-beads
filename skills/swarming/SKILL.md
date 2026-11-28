@@ -7,7 +7,6 @@ description: >-
   completions/blockers/file conflicts, coordinates rescues and course corrections,
   and hands off to Phase 6 review when all beads are closed. The orchestrator
   TENDS — it never implements beads directly.
-level: 4
 ---
 
 <Purpose>
@@ -128,8 +127,9 @@ Spawn Workers in parallel using the Agent tool. Each Worker gets:
 
 ```
 Agent(
-  description="Worker: bead executor",
-  prompt="<oh-my-beads:worker skill content>\n\n## Swarm Context\n- Feature: <name>\n- Execution mode: Parallel (self-routing)\n- Your loop: init → ls(status='ready') → claim → reserve(mode, region) → implement → report(thread='bd-N') → release → loop\n- Report completions via msg(subj='[DONE] <bead-id>', to='master', thread='<bead-id>')\n- Report blockers via msg(subj='[BLOCKED] <bead-id>', to='master', thread='<bead-id>', importance='high')\n\n## Region Hints for Shared Files\nWhen your bead's file scope overlaps with another Worker's, use shared reservation with region hints:\n- reserve(paths=['src/app.py'], mode='shared', region='function handleAuth lines 50-120')\n- region describes WHAT you'll edit: function name, line range, or module section\n- Different regions on the same file = concurrent access allowed\n- Same/overlapping regions = conflict (report BLOCKED)\n\n## Startup Hint (optional)\n<hint about a ready bead if one is obvious, labeled as hint not assignment>",
+  description="Worker <N>: bead executor",
+  subagent_type="oh-my-beads:worker",
+  prompt="## Swarm Context\n- Feature: <name>\n- Worker number: <N>\n- Execution mode: Parallel (self-routing; loop and reporting rules are in your agent definition)\n\n## Startup Hint (optional)\n<hint about a ready bead if one is obvious, labeled as hint not assignment>",
   model="sonnet",
   run_in_background=true
 )
@@ -174,12 +174,16 @@ When a Worker reports `[DONE] <bead-id>`:
    ```
    Agent(
      description="Reviewer: bead <id>",
-     prompt="<oh-my-beads:reviewer skill>\n\nMODE: review\n\n## Bead\n<bead details>\n## Worker Output\n<completion report>",
+     subagent_type="oh-my-beads:reviewer",
+     prompt="MODE: review\n\n## Bead\n<bead details>\n## Worker Output\n<completion report>",
      model="sonnet"
    )
    ```
 4. On PASS verdict: `mcp__beads-village__done(id=<bead-id>, msg="Approved")`
-5. On FAIL verdict: re-spawn Worker with review feedback (max 2 retries per bead)
+5. On FAIL verdict: resume the existing Worker with `SendMessage(to="<worker-agent-id>", message="Review FAIL for <bead-id>: <findings and required fixes>")`
+   using the agent ID from its spawn/completion notification (max 2 retries per bead). A finished
+   subagent resumes with its full history. If the ID is unavailable or the resume is refused,
+   fall back to spawning a new `oh-my-beads:worker` with the bead details plus the review feedback in its prompt.
 
 ### Handling Blocker Alerts
 
@@ -266,7 +270,8 @@ When no beads remain `in_progress` and no `ready` beads exist:
 
 <Tool_Usage>
 - **beads_village:** ls, show, done, reservations, msg, inbox, ack_message, bv_insights, bv_priority, bv_plan
-- **Agent** — Spawn Worker and Reviewer sub-agents
+- **Agent** — Spawn Worker and Reviewer sub-agents (always with `subagent_type="oh-my-beads:<role>"`)
+- **SendMessage** — Resume a Worker by agent ID on review FAIL
 - **Read, Write** — State files and handoffs ONLY (never source code)
 - **AskUserQuestion** — Escalate blockers requiring user decision
 - **NEVER:** Edit/Write source code, reserve, release, claim (Worker's job)

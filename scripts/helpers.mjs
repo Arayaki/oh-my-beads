@@ -7,7 +7,10 @@
  *   readJson(path) — Read and parse JSON file, returns null on error/missing.
  *   writeJsonAtomic(filePath, data) — Atomic JSON write (tmp + rename).
  *   hookOutput(hookEventName, additionalContext?, systemMessage?) — Standard hook output.
- *   simpleOutput(additionalContext?, systemMessage?) — Output without hookSpecificOutput (for SessionEnd, SubagentStop, Stop).
+ *   simpleOutput(systemMessage?) — Plain `{continue:true}` output, for events that discard hookSpecificOutput (SessionEnd).
+ *   stopBlockOutput(reason) — `{decision:"block", reason}` for Stop / SubagentStop.
+ *   stripAgentPrefix(agentType) — "oh-my-beads:worker" → "worker".
+ *   beadsVillageCommand(toolName) — "mcp__[plugin_x_]beads-village__ls" → "ls" (null if not a beads-village tool).
  *
  * All hook scripts import from this module instead of defining inline copies.
  * CJS scripts (persistent-mode.cjs, state-bridge.cjs) use helpers.cjs shim.
@@ -59,7 +62,7 @@ export function getQuietLevel() {
  * Produce standard hook output JSON and write to stdout.
  * @param {string} hookEventName — Hook event name (e.g., "UserPromptSubmit").
  * @param {string|null} [additionalContext] — Advisory context for Claude.
- * @param {string} [systemMessage] — Optional system message for re-injection (used by pre-compact.mjs).
+ * @param {string} [systemMessage] — Optional warning shown to the user (discarded by PreCompact, PostCompact, SessionEnd).
  */
 export function hookOutput(hookEventName, additionalContext, systemMessage) {
   const output = {
@@ -74,21 +77,52 @@ export function hookOutput(hookEventName, additionalContext, systemMessage) {
 }
 
 /**
- * Produce simple hook output JSON without hookSpecificOutput.
+ * Produce plain hook output JSON without hookSpecificOutput.
  *
- * Use this for hook events whose hookEventName is NOT in Claude Code's
- * allowed union (e.g., SessionEnd, SubagentStop, Stop).  These hooks
- * must return `{ continue: true }` (or include a systemMessage) but
- * must NOT include hookSpecificOutput to avoid schema validation errors.
+ * For events with no decision control whose JSON is discarded (SessionEnd).
+ * Stop and SubagentStop DO accept hookSpecificOutput.additionalContext
+ * (REF hooks.md "Stop decision control"), but additionalContext there keeps the
+ * agent running, so OMB emits nothing on success and stopBlockOutput() on failure.
+ * Top-level `additionalContext` is not a documented field and is ignored.
  *
- * @param {string|null} [additionalContext] — Advisory context for Claude (included at top level if provided).
- * @param {string} [systemMessage] — Optional system message for re-injection.
+ * @param {string} [systemMessage] — Optional warning shown to the user.
  */
-export function simpleOutput(additionalContext, systemMessage) {
+export function simpleOutput(systemMessage) {
   const output = {
     continue: true,
     ...(systemMessage ? { systemMessage } : {}),
-    ...(additionalContext ? { additionalContext } : {}),
   };
   process.stdout.write(JSON.stringify(output));
+}
+
+/**
+ * Stop / SubagentStop block: keeps the agent running and delivers `reason` as its next instruction.
+ * @param {string} reason
+ */
+export function stopBlockOutput(reason) {
+  process.stdout.write(JSON.stringify({ decision: "block", reason }));
+}
+
+/**
+ * Strip the plugin prefix and normalise an agent_type ("oh-my-beads:Fast_Scout" → "fast-scout").
+ * @param {string|null|undefined} agentType
+ * @returns {string|null} Normalised name, or null if empty.
+ */
+export function stripAgentPrefix(agentType) {
+  if (typeof agentType !== "string" || !agentType) return null;
+  const normalized = agentType.toLowerCase().replace(/_/g, "-");
+  const stripped = normalized.includes(":") ? normalized.split(":").pop() : normalized;
+  return stripped || null;
+}
+
+/**
+ * Return the beads-village command for an MCP tool name, or null.
+ * Matches both `mcp__beads-village__X` and `mcp__plugin_oh-my-beads_beads-village__X`.
+ * @param {string} toolName
+ * @returns {string|null}
+ */
+export function beadsVillageCommand(toolName) {
+  if (typeof toolName !== "string") return null;
+  const m = /^mcp__(?:.*_)?beads[-_]village__(.+)$/i.exec(toolName);
+  return m ? m[1] : null;
 }

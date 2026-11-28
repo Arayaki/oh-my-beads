@@ -4,7 +4,7 @@ description: >-
   Master Orchestrator — manages the 7-phase workflow with intent classification,
   phase-at-a-time decomposition, 3 HITL gates, and worker prompt persistence.
   Spawns Scout, Architect, Worker, Reviewer. Never writes implementation code.
-level: 4
+argument-hint: "[task description]"
 ---
 
 <Purpose>
@@ -132,7 +132,8 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    ```
    Agent(
      description="Scout exploration",
-     prompt="## Mode: Exploration\n\n<oh-my-beads:scout skill content>\n\n## User Request\n<request>\n\n## Feature Slug\n<slug>\n\n<LEARNINGS_CONTEXT>",
+     subagent_type="oh-my-beads:scout",
+     prompt="## Mode: Exploration\n\n## User Request\n<request>\n\n## Feature Slug\n<slug>\n\n<LEARNINGS_CONTEXT>",
      model="opus"
    )
    ```
@@ -144,43 +145,17 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    For requests that span multiple distinct domains or areas (e.g., backend API + frontend UI + infrastructure),
    Master MAY spawn 2-3 Scout subagents in Exploration Mode in parallel, each with a different focus:
    ```
-   Agent(description="Scout exploration — backend patterns", prompt="## Mode: Exploration\n...\n## Focus Area\nBackend: API design, data models, service layer...", model="opus")
-   Agent(description="Scout exploration — frontend patterns", prompt="## Mode: Exploration\n...\n## Focus Area\nFrontend: components, state management, routing...", model="opus")
-   Agent(description="Scout exploration — infrastructure",    prompt="## Mode: Exploration\n...\n## Focus Area\nInfrastructure: deployment, CI/CD, configuration...", model="opus")
+   Agent(description="Scout exploration — backend patterns", subagent_type="oh-my-beads:scout", prompt="## Mode: Exploration\n...\n## Focus Area\nBackend: API design, data models, service layer...", model="opus")
+   Agent(description="Scout exploration — frontend patterns", subagent_type="oh-my-beads:scout", prompt="## Mode: Exploration\n...\n## Focus Area\nFrontend: components, state management, routing...", model="opus")
+   Agent(description="Scout exploration — infrastructure",    subagent_type="oh-my-beads:scout", prompt="## Mode: Exploration\n...\n## Focus Area\nInfrastructure: deployment, CI/CD, configuration...", model="opus")
    ```
    Each parallel Scout receives the same user request and LEARNINGS_CONTEXT but a different `## Focus Area` section.
    Master merges all exploration outputs (dedup overlaps, combine question lists) before Step 2.
    For single-domain or straightforward requests, one Scout is sufficient — do not force parallelism unnecessarily.
 
-   **Step 2 — Master-Managed Q&A Loop:**
-
-   Master parses the questions from Scout's exploration output, then asks them one at a time
-   at the top level (where interactive dialogue with the user works).
-
-   ```
-   DECISIONS = []
-   decision_counter = 1
-
-   For each question in Scout's output (highest impact first):
-     Present to user via AskUserQuestion:
-       "<Question title>\n<Context>\nOptions:\n<options list>"
-     
-     Record answer as locked decision:
-       D{N}: <decision>. Rejected: <other options>.
-     
-     If user says "proceed", "skip", "that's enough":
-       → Stop asking remaining questions
-       → Note skipped questions as "Deferred to planning"
-   ```
-
-   **Decision format:** `D1: Auth uses JWT (stateless). Rejected: sessions, OAuth2.`
-   Decision IDs (D1, D2...) are permanent — never reuse or renumber.
-
-   **"Just decide" response** — if user delegates a question:
-   Make a reasonable default, note as `D{N}: <decision> (Scout-defaulted: <rationale>)`.
-
-   **Contradiction handling** — if an answer contradicts an earlier decision:
-   Flag explicitly: "This conflicts with D{X}. Which takes priority?" before recording.
+   **Step 2 — Master-Managed Q&A Loop:** Master asks Scout's questions one at a time via AskUserQuestion
+   (highest impact first), recording each answer as a permanent locked decision `D{N}`. Follow the full protocol
+   (decision format, "just decide", contradiction handling) in `skills/master/references/phase1-qa-loop.md`.
 
    **Step 3 — Spawn Scout (Synthesis Mode):**
 
@@ -189,7 +164,8 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    ```
    Agent(
      description="Scout synthesis",
-     prompt="## Mode: Synthesis\n\n<oh-my-beads:scout skill content>\n\n## Exploration Findings\n<exploration output from Step 1>\n\n## Locked Decisions\n<D1, D2, D3...>\n\n## Feature Slug\n<slug>",
+     subagent_type="oh-my-beads:scout",
+     prompt="## Mode: Synthesis\n\n## Exploration Findings\n<exploration output from Step 1>\n\n## Locked Decisions\n<D1, D2, D3...>\n\n## Feature Slug\n<slug>",
      model="opus"
    )
    ```
@@ -216,7 +192,8 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    ```
    Agent(
      description="Architect planning",
-     prompt="<oh-my-beads:architect skill>\n\nMODE: planning\n\n## CONTEXT.md\n<content>\n\n<LEARNINGS_CONTEXT>",
+     subagent_type="oh-my-beads:architect",
+     prompt="MODE: planning\n\n## CONTEXT.md\n<content>\n\n<LEARNINGS_CONTEXT>",
      model="opus"
    )
    ```
@@ -231,33 +208,9 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    Options: [Approve, Revise, Start over]
    ```
 
-   **Structured Revision Protocol:**
-
-   If user says "revise" or provides feedback at HITL Gate 2:
-
-   1. **Capture feedback explicitly** — extract the user's specific revision requests
-      as a structured list of constraints.
-
-   2. **Track revision count** — increment `revision_count` in session.json.
-
-   3. **Re-spawn Architect** with original plan + user feedback as constraints:
-      ```
-      Agent(
-        description="Architect revision (attempt <N>/<max 3>)",
-        prompt="<oh-my-beads:architect skill>\n\nMODE: planning-revision\n\n## CONTEXT.md\n<content>\n\n<LEARNINGS_CONTEXT>\n\n## Original Plan\n<previous plan.md content>\n\n## User Feedback (MUST address all points)\n<structured feedback list>\n\n## Revision Constraints\n- This is revision <N> of max 3\n- Address ALL feedback points explicitly\n- Preserve approved aspects of the original plan\n- Mark changed sections with [REVISED] prefix",
-        model="opus"
-      )
-      ```
-
-   4. **Present revised plan** at HITL Gate 2 again. Show what changed.
-
-   5. **Max 3 revisions** — if `revision_count` reaches 3 and user still wants changes:
-      ```
-      AskUserQuestion: "Maximum revision limit (3) reached. Choose how to proceed:"
-      Options: [Accept plan as-is, Cancel session]
-      ```
-      On "Accept as-is": proceed with current plan.
-      On "Cancel": set session.json → `active: false`, `cancelled_at: <timestamp>`.
+   **Structured Revision Protocol:** if the user revises at Gate 2, follow `skills/master/references/plan-revision.md`
+   (capture feedback, increment `revision_count`, re-spawn `oh-my-beads:architect` with `MODE: planning-revision`,
+   re-present at Gate 2, max 3 revisions then Accept-as-is or Cancel).
 
    **Plan Persistence (final step of Phase 2):**
    After user approves the plan, Master writes it to persistent storage:
@@ -281,7 +234,8 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    ```
    Agent(
      description="Architect decomposition (phase <N>)",
-     prompt="<oh-my-beads:architect skill>\n\nMODE: decomposition\n\n## plan.md\n<content>\n\n## CONTEXT.md\n<content>\n\n## Phase Scope\nDecompose ONLY the current execution phase (<phase_name>).\nCreate beads for this phase's stories only.\nSet is_final_phase: true if this is the last phase, false otherwise.",
+     subagent_type="oh-my-beads:architect",
+     prompt="MODE: decomposition\n\n## plan.md\n<content>\n\n## CONTEXT.md\n<content>\n\n## Phase Scope\nDecompose ONLY the current execution phase (<phase_name>).\nCreate beads for this phase's stories only.\nSet is_final_phase: true if this is the last phase, false otherwise.",
      model="opus"
    )
    ```
@@ -345,11 +299,16 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    Loop until all beads for current phase are closed:
      1. mcp__beads-village__ls(status="ready") → pick first
      2. Write worker prompt to .oh-my-beads/plans/worker-{bead-id}.md
-     3. Spawn Worker with single bead context
-     4. Worker: claim → reserve → implement → report
+     3. Spawn Worker with single bead context and keep its agent ID:
+        Agent(description="Worker: <bead-id>", subagent_type="oh-my-beads:worker",
+              prompt="Startup hint: <bead-id> (read .oh-my-beads/plans/worker-<bead-id>.md)",
+              model="sonnet")
+     4. Worker: claim → reserve → implement → report → release (self-routing loop per
+        agents/worker.md; it keeps going while ready beads exist, so Master reviews each [DONE] as it arrives)
      5. → Phase 6 review for this bead
      6. PASS → mcp__beads-village__done(id, msg="Approved")
-     7. FAIL → re-spawn Worker with feedback (max 2 retries)
+     7. FAIL → resume the same Worker with the Reviewer feedback (see Phase 6 FAIL path;
+        max 2 retries)
    ```
 
    **Parallel Mode (Swarming):**
@@ -376,7 +335,18 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    - Scope adherence (only in-scope files modified)
    - Decision compliance (honors locked decisions D1, D2...)
 
-   Verdicts: PASS → `done()` / MINOR → `done()` with notes / FAIL → re-spawn Worker.
+   Verdicts: PASS → `done()` / MINOR → `done()` with notes / FAIL → resume the Worker (below).
+
+   **FAIL path (max 2 retries per bead):** resume the existing Worker instead of spawning a new
+   one, so it keeps its context. Use `SendMessage` addressed to the Worker's agent ID (the ID
+   from its spawn result / completion notification), with the Reviewer's feedback:
+   ```
+   SendMessage(to="<worker-agent-id>",
+               message="Review FAIL for <bead-id>:\n<reviewer findings, file:line, required fixes>\nFix only these, re-verify, re-report [DONE], release.")
+   ```
+   If the agent ID is unavailable or the resume is refused, fall back to a fresh
+   `Agent(subagent_type="oh-my-beads:worker", ...)` whose prompt includes the original
+   worker-{bead-id}.md plus the Reviewer feedback. After 2 failed retries, escalate to the user.
 
    **Phase 6.5: Feature-Level Full Review**
    After ALL per-bead reviews for the current phase pass, spawn Reviewer in full-review mode.
@@ -391,7 +361,8 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    ```
    Agent(
      description="Full-review: feature-level quality gate",
-     prompt="<oh-my-beads:reviewer skill>\n\nMODE: full-review\n\n## Build Commands\ntest: <cmd from project-memory or 'unknown'>\nbuild: <cmd from project-memory or 'unknown'>\nlint: <cmd from project-memory or 'unknown'>\n\n## CONTEXT.md\n<content>\n\n## plan.md\n<content>\n\n## Git Diff\n<all changes>",
+     subagent_type="oh-my-beads:reviewer",
+     prompt="MODE: full-review\n\n## Build Commands\ntest: <cmd from project-memory or 'unknown'>\nbuild: <cmd from project-memory or 'unknown'>\nlint: <cmd from project-memory or 'unknown'>\n\n## CONTEXT.md\n<content>\n\n## plan.md\n<content>\n\n## Git Diff\n<all changes>",
      model="sonnet"
    )
    ```
@@ -400,7 +371,7 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
    - Security+Tests (OWASP, secrets, unit tests, edge cases, AC verification)
    - Learnings Synthesizer (cross-reference critical-patterns.md, flag compounding candidates)
 
-   P1 findings must be resolved before proceeding. Worker re-spawned to fix.
+   P1 findings must be resolved before proceeding. Resume (or, if unavailable, re-spawn) a Worker to fix.
 
    **Phase-at-a-time loop-back check:**
    After Phase 6/6.5 completes for the current phase:
@@ -451,7 +422,7 @@ Skip Phase 0 and Phase 1 entirely. Jump to Phase 2 with inline planning:
 - **Agent:** Spawn Scout, Architect, Worker, Reviewer sub-agents
 - **AskUserQuestion:** HITL gates (3 mandatory gates)
 - **Read/Write:** State files, handoffs, and worker prompt files ONLY (never source code)
-- **Skill:** Load sub-agent skill content for spawn prompts
+- **SendMessage:** Resume a Worker by agent ID on review FAIL
 
 <HARD-GATE>
 Read/Write: State files (.oh-my-beads/), handoffs, and worker prompt files ONLY.
@@ -462,48 +433,18 @@ NEVER reserve/release/claim — that is the Worker's job.
 
 **Configurable models:** Agent models can be overridden by the user via `~/.oh-my-beads/config.json`.
 See `scripts/config.mjs` for `getModelForRole(role)`. When spawning sub-agents, the configured
-model for each role should be respected if the orchestration layer supports model selection.
+model for each role should be passed as the `model` parameter of the Agent call. The Agent tool accepts
+aliases only (`opus`, `sonnet`, `haiku`), never full model IDs. Always pass `subagent_type="oh-my-beads:<role>"`
+so the agent definition (tools, maxTurns, effort) applies.
 </Tool_Usage>
 
 <Examples>
-<Good>
-Intent classification: User says "omb add a REST API with auth". Master classifies as complex
-(multi-file, architectural decisions), enters full flow starting at Phase 0.
-Why good: Correct classification leads to thorough planning.
-</Good>
-
-<Good>
-Intent classification: User says "omb fix the typo in the README". Master classifies as trivial,
-suggests Mr.Fast, and stops without entering the workflow.
-Why good: Prevents over-engineering a 1-line fix.
-</Good>
-
-<Good>
-Phase-at-a-time: Architect decomposes Phase A (data models), Workers execute, Reviewer approves.
-is_final_phase=false. Master loops back to Phase 3, Architect decomposes Phase B (API endpoints).
-Why good: Focused decomposition per phase keeps bead count manageable.
-</Good>
-
-<Good>
-Phase 5 (Sequential): Master writes worker-bd-3.md, spawns Worker with isolated context,
-waits for completion, spawns Reviewer, gets PASS verdict, calls done().
-Why good: Worker prompt persisted for recovery, strict single-bead-per-Worker pattern.
-</Good>
-
-<Bad>
-Master reads a file and directly edits code to fix a bead.
-Why bad: Master NEVER writes code. Workers implement. Reviewers verify.
-</Bad>
-
-<Bad>
-Master spawns Workers for all phases at once without decomposing phase-by-phase.
-Why bad: Violates phase-at-a-time principle. Only current phase beads should exist.
-</Bad>
+See `skills/master/references/examples.md` for Good/Bad orchestration examples.
 </Examples>
 
 <Escalation_And_Stop_Conditions>
 - Worker fails 2 retries: escalate to user with failure context
-- Reviewer rejects after 2 re-spawns: escalate to user
+- Reviewer rejects after 2 resumes/re-spawns: escalate to user
 - beads_village error after doctor(): pause and report
 - User cancels mid-session: write state, clean up active beads
 - Trivial intent detected: suggest Mr.Fast and stop
@@ -534,65 +475,5 @@ Why bad: Violates phase-at-a-time principle. Only current phase beads should exi
 </Final_Checklist>
 
 <Advanced>
-## State Transitions
-
-On every phase transition, update `state/session.json` and write `handoffs/<phase>.md`:
-
-```markdown
-## Handoff: Phase N -> Phase N+1
-- **Decided**: [key decisions made]
-- **Rejected**: [alternatives considered]
-- **Risks**: [for next phase]
-- **Files**: [artifacts created]
-- **Remaining**: [work for next phase]
-```
-
-Phase state values (session.json `current_phase`):
-- `bootstrap` → `phase_1_exploration` → `gate_1_pending` → `phase_2_planning`
-- → `gate_2_pending` → `phase_3_decomposition` → `phase_4_validation`
-- → `gate_3_pending` → `phase_5_execution` → `phase_6_review`
-- → `phase_6_5_full_review` → (loop back to `phase_3_decomposition` OR `phase_7_summary`)
-- → `complete`
-
-## Sub-Agent Context Isolation
-
-| Phase | Agent | Context Given |
-|-------|-------|--------------|
-| 1 (Step 1) | Scout (Exploration) | User request + slug + LEARNINGS_CONTEXT |
-| 1 (Step 3) | Scout (Synthesis) | Exploration findings + locked decisions + slug |
-| 2 | Architect | CONTEXT.md + handoff + LEARNINGS_CONTEXT |
-| 3 | Architect | plan.md + CONTEXT.md + phase scope |
-| 4 | Validating | Current phase beads + plan + CONTEXT.md |
-| 5 | Worker | Single bead + referenced decisions ONLY (from worker-{bead-id}.md) |
-| 5 | Swarming | Current phase beads + reservations (parallel mode) |
-| 6 | Reviewer | Single bead + worker output |
-
-## Phase-at-a-Time Loop
-
-```
-Phase 3 (decompose current phase)
-  → Phase 4 (validate current phase)
-    → Phase 5 (execute current phase)
-      → Phase 6 (review current phase)
-        → is_final_phase?
-          NO  → back to Phase 3 (next phase)
-          YES → Phase 7 (summary)
-```
-
-This loop ensures:
-- Beads are created incrementally (not all at once)
-- Each phase is validated before execution
-- Completed phase learnings inform next phase decomposition
-- Context budget is preserved by focusing on one phase at a time
-
-## Error Recovery
-
-| Error | Action |
-|-------|--------|
-| Worker fails | Re-spawn (max 2) then escalate |
-| Review rejects | Re-spawn Worker (max 2) then escalate |
-| Validation fails 3x | Escalate to user with failing dimensions |
-| Spike returns NO | Full stop, approach needs replanning |
-| beads_village error | doctor() then retry then report |
-| File conflict (parallel) | Swarming resolves: wait, release, or defer |
+See `skills/master/references/advanced.md` for State Transitions (phase state values and handoff template), Sub-Agent Context Isolation, the Phase-at-a-Time Loop, and Error Recovery. Read it when updating `session.json` at a phase transition or recovering from an error.
 </Advanced>

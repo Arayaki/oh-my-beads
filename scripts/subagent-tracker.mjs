@@ -14,7 +14,7 @@
 
 import { join } from "path";
 import { resolveStateDir } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, hookOutput } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, hookOutput, stripAgentPrefix } from "./helpers.mjs";
 
 // --- Expected deliverable descriptions per role ---
 const ROLE_DESCRIPTIONS = {
@@ -27,30 +27,12 @@ const ROLE_DESCRIPTIONS = {
 
 // --- Helpers ---
 function detectRole(data) {
-  // Check explicit role in spawn config
-  const role = data.agent_role ?? data.agentRole ?? data.role ?? null;
-  if (role) return role.toLowerCase();
-
-  // Claude Code native: agent_type field from SubagentStart hooks
-  const agentType = data.agent_type ?? data.agentType ?? null;
-  if (agentType) {
-    const normalized = agentType.toLowerCase().replace(/_/g, "-");
-    // Strip plugin prefix if present (e.g. "oh-my-beads:scout" → "scout")
-    const stripped = normalized.includes(":") ? normalized.split(":").pop() : normalized;
+  // Documented SubagentStart field: agent_type (plugin agents: "oh-my-beads:scout")
+  const stripped = stripAgentPrefix(data.agent_type);
+  if (stripped) {
     for (const r of ["fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier"]) {
-      if (stripped === r || stripped.includes(r)) return r;
+      if (stripped === r) return r;
     }
-  }
-
-  // Heuristic: scan the agent description/prompt for role hints
-  const text = [
-    data.description ?? "",
-    data.agent_description ?? "",
-    data.prompt ?? "",
-  ].join(" ").toLowerCase();
-
-  for (const r of ["fast-scout", "scout", "architect", "worker", "reviewer", "master"]) {
-    if (text.includes(r)) return r;
   }
   return "unknown";
 }
@@ -68,12 +50,12 @@ process.stdin.on("end", () => {
     return;
   }
 
-  const directory = data.cwd || data.directory || process.cwd();
+  const directory = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(directory, data);
   const trackingFile = join(stateDir, "subagent-tracking.json");
 
   const role = detectRole(data);
-  const agentId = data.agent_id ?? data.agentId ?? data.id ?? `${role}-${Date.now()}`;
+  const agentId = data.agent_id ?? `${role}-${Date.now()}`;
 
   // Load or create tracking state
   let tracking = readJson(trackingFile) || { agents: [] };

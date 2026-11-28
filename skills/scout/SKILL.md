@@ -4,7 +4,6 @@ description: >-
   Two-phase exploration agent — Exploration Mode maps codebase and produces prioritized
   questions with options. Synthesis Mode receives locked decisions and writes CONTEXT.md.
   Spawned twice by Master during Phase 1 of the Mr.Beads workflow.
-level: 3
 ---
 
 <Purpose>
@@ -52,7 +51,7 @@ Route to the corresponding mode below.
    - Score: strong match → read full file; weak → skip
    - Use found learnings to inform question generation (known pitfalls, proven patterns)
 4. **Delegate codebase exploration to Explorer subagents:**
-   - Spawn 1-2 Explorer subagents (model="haiku") to map codebase patterns relevant to the request
+   - Spawn 1-2 Explorer subagents (subagent_type="oh-my-beads:explorer", model="haiku") to map codebase patterns relevant to the request
    - Each Explorer receives a focused query (e.g., "find all auth-related files and patterns", "map the data model structure")
    - Explorers report back with file maps, existing patterns, architecture notes
    - Quick Glob/Grep/Read still allowed for small targeted lookups afterward
@@ -264,7 +263,7 @@ Stop and self-correct if you catch yourself doing any of these:
 ## Synthesis Mode Tools
 - **Read** — read exploration findings and reference templates
 - **Write** — CONTEXT.md output file only
-- **NEVER:** Edit, Agent, AskUserQuestion, reserve, claim, done, ls
+- **NEVER:** Edit, AskUserQuestion, reserve, claim, done, ls (Agent only for Explorer subagents)
 </Tool_Usage>
 
 <Escalation_And_Stop_Conditions>

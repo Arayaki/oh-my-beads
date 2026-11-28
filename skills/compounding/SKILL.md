@@ -4,11 +4,10 @@ description: >-
   Capture learnings from completed features to make future work faster.
   Invoke after Phase 6 review completes and all beads are closed. Runs 4 parallel
   analysis agents (patterns/decisions/failures/exit-audit), synthesizes into
-  .oh-my-beads/history/learnings/YYYYMMDD-<slug>.md, promotes critical items to
+  .oh-my-beads/history/learnings/YYYYMMDD-[slug].md, promotes critical items to
   critical-patterns.md. Trigger: Phase 7 of Master workflow, or manual invocation.
   Key output: critical-patterns.md is read by Scout and Architect at session start —
   this is the flywheel that makes the ecosystem smarter over time.
-level: 3
 ---
 
 <Purpose>
@@ -94,6 +93,7 @@ If ANY gate fails, do NOT create the skill file. Log the skip reason and move on
    ```
    Agent(
      description="Extract reusable patterns",
+     subagent_type="oh-my-beads:executor",
      prompt="Read the feature artifacts. Identify REUSABLE PATTERNS:
 
 - Code patterns: utilities, abstractions worth standardizing
@@ -119,6 +119,7 @@ Write to: /tmp/omb-compounding-{feature-slug}-patterns.md",
    ```
    Agent(
      description="Analyze key decisions",
+     subagent_type="oh-my-beads:executor",
      prompt="Read the feature artifacts. Identify significant DECISIONS:
 
 - Good calls: saved time or prevented problems
@@ -141,6 +142,7 @@ Write to: /tmp/omb-compounding-{feature-slug}-decisions.md",
    ```
    Agent(
      description="Analyze failures and waste",
+     subagent_type="oh-my-beads:executor",
      prompt="Read the feature artifacts. Identify FAILURES, BLOCKERS, WASTE:
 
 - Bugs and root causes
@@ -167,6 +169,7 @@ Write to: /tmp/omb-compounding-{feature-slug}-failures.md",
    ```
    Agent(
      description="Compare planned outcomes vs actual outcomes",
+     subagent_type="oh-my-beads:executor",
      prompt="Read the feature artifacts. Compare what was PLANNED vs what was DELIVERED.
 
 Read these artifacts:

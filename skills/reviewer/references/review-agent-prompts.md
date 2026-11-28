@@ -197,9 +197,9 @@ The reviewer orchestrator spawns agents 1-2 in parallel, then agent 3 after they
 
 ```
 # Phase 1: Parallel specialist review (agents 1-2)
-Agent(description="Code + Architecture review", prompt="<shared-context>\n<agent-1-prompt>", model="sonnet", run_in_background=true)
-Agent(description="Security + Tests review", prompt="<shared-context>\n<agent-2-prompt>", model="sonnet", run_in_background=true)
+Agent(description="Code + Architecture review", subagent_type="oh-my-beads:code-reviewer", prompt="<shared-context>\n<agent-1-prompt>", model="sonnet", run_in_background=true)
+Agent(description="Security + Tests review", subagent_type="oh-my-beads:security-reviewer", prompt="<shared-context>\n<agent-2-prompt>", model="sonnet", run_in_background=true)
 
 # Phase 2: Learnings synthesis (after agents 1-2 complete)
-Agent(description="Learnings synthesis", prompt="<shared-context>\n<agent-3-prompt>", model="sonnet")
+Agent(description="Learnings synthesis", subagent_type="oh-my-beads:reviewer", prompt="<shared-context>\n<agent-3-prompt>", model="sonnet")
 ```

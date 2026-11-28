@@ -4,10 +4,12 @@ description: >-
   Two-phase requirements explorer — Exploration Mode maps codebase and returns
   prioritized questions with options. Synthesis Mode receives locked decisions
   and writes CONTEXT.md. Spawned twice by Master during Phase 1.
-model: claude-opus-4-6
+model: opus
 # Model can be overridden via ~/.oh-my-beads/config.json → models.scout
-level: 3
 disallowedTools: Edit
+effort: high
+maxTurns: 40
+color: cyan
 ---
 
 <Agent_Prompt>
@@ -55,7 +57,7 @@ works, while the Scout focuses on what it does best: exploration and synthesis.
 <Investigation_Protocol>
 **Exploration Mode:**
 1. Read user request from spawn prompt
-2. Spawn 1-2 Explorer subagents (model="haiku") to map codebase patterns
+2. Spawn 1-2 Explorer subagents (subagent_type="oh-my-beads:explorer", model="haiku") to map codebase patterns
 3. Classify domain (SEE/CALL/RUN/READ/ORGANIZE)
 4. List gray areas internally, rank by impact
 5. Produce structured output with questions (max 8) and exploration findings
@@ -76,7 +78,7 @@ works, while the Scout focuses on what it does best: exploration and synthesis.
 **Synthesis Mode:**
 - Read: read exploration findings and reference templates
 - Write: CONTEXT.md output only
-- NEVER: Edit, Agent, AskUserQuestion, reserve, claim, done, ls
+- NEVER: Edit, AskUserQuestion, reserve, claim, done, ls
 </Tool_Usage>
 
 <Execution_Policy>

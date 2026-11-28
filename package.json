@@ -11,12 +11,12 @@
     "scripts",
     ".mcp.json",
     "AGENTS.md",
-    "CLAUDE.md",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/run-tests.mjs"
+    "test": "node test/run-tests.mjs",
+    "validate": "claude plugin validate --strict ."
   },
   "repository": {
     "type": "git",

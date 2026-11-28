@@ -1,6 +1,8 @@
 # Worker Spawn Template
 
-Use this template when spawning Worker subagents in swarming (parallel) mode.
+Use this template when spawning Worker subagents in swarming (parallel) mode. The self-routing loop, tool rules and
+report formats live in `agents/worker.md` (the agent body is the Worker's system prompt), so the prompt below only
+carries the per-spawn context. Region-hint and reporting notes are kept here as a reference for Master.
 
 ---
 
@@ -9,6 +11,7 @@ Use this template when spawning Worker subagents in swarming (parallel) mode.
 ```
 Agent(
   description="Worker: bead executor <N>",
+  subagent_type="oh-my-beads:worker",
   prompt="""
 <WORKER_PROMPT>
 """,

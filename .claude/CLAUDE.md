@@ -161,23 +161,22 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 |------|--------|---------|---------|
 | UserPromptSubmit | keyword-detector.mjs | 5s | Detect "omb"/"mr.fast"/"mr.beads"/"setup"/"doctor"/"learn"/"fetch docs", classify Mr.Fast intent (turbo/standard/complex), route to mode, detect user directives |
 | UserPromptSubmit | skill-injector.mjs | 5s | Auto-discover learned skills from .oh-my-beads/skills/ and ~/.oh-my-beads/skills/, inject matching skills into prompt |
-| SessionStart | session-start.mjs | 5s | Banner, resume detection (both modes), post-compaction auto-resume, project memory injection, priority context loading |
-| PreToolUse | pre-tool-enforcer.mjs | 3s | Role-based tool access (engine-level blocking) + Bash safety. Early-returns for inactive sessions. |
-| PostToolUse | post-tool-verifier.mjs | 5s | Failure detection, file tracking, output clipping, hot path tracking (Project Memory), `<remember>` tag processing. Early-returns for inactive sessions. |
-| PostToolUseFailure | post-tool-use-failure.mjs | 3s | Track tool failures, retry counts, escalation at 5 retries |
-| Stop | context-guard-stop.mjs | 3s | Detect context pressure, allow context-limit stops through |
-| Stop | persistent-mode.cjs | 5s | Block premature stops, write checkpoints |
-| PreCompact | pre-compact.mjs | 5s | Save checkpoint + handoff before compaction, include project memory summary in systemMessage |
+| SessionStart | session-start.mjs | 5s | Banner, resume detection (both modes), post-compaction auto-resume (checkpoint + project memory + priority context), copies statusline.mjs to `${CLAUDE_PLUGIN_DATA}` when set |
+| PreToolUse | pre-tool-enforcer.mjs | 3s | Matcher `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|Agent\|AskUserQuestion\|mcp__.*beads.*`. Role from hook input `agent_type` (`oh-my-beads:` prefix stripped; `OMB_AGENT_ROLE` is a fallback only; main thread = unrestricted) + Bash safety. Deny via `hookSpecificOutput.permissionDecision`. beads-village tools match by suffix (`mcp__beads-village__X` and `mcp__plugin_oh-my-beads_beads-village__X`). |
+| PostToolUse | post-tool-verifier.mjs | 5s | Reads `tool_response` (string or object). Failure detection, file tracking, output clipping, hot path tracking (Project Memory), `<remember>` tag processing. Matches all tools (tags can appear in any output). Early-returns for inactive sessions. |
+| PostToolUseFailure | post-tool-use-failure.mjs | 3s | Track tool failures (`error` field), retry counts, escalation at 5 retries (2 for beads-village). Skips `is_interrupt`. |
+| Stop | persistent-mode.cjs | 5s | Only Stop hook. Block premature stops, write checkpoints, best-effort context-pressure allow. Allows stop when `stop_hook_active` and no tool ran since last block, or when `background_tasks` has a running `oh-my-beads:` subagent. |
+| PreCompact | pre-compact.mjs | 5s | Save checkpoint + handoff; plain stdout = compaction-summary instructions (`systemMessage` is discarded). Re-injection happens in SessionStart `source:"compact"`. |
 | SubagentStart | subagent-tracker.mjs | 3s | Track subagent lifecycle (role, start time) |
-| SubagentStop | subagent-stop.mjs | 5s | Consolidated: verify deliverables + update tracking state |
-| SessionEnd | session-end.mjs | 30s | Clean up state, mark stale sessions, clear transient files |
+| SubagentStop | subagent-stop.mjs | 5s | Update tracking; verify deliverables using `agent_type`, `last_assistant_message`. Emits `{decision:"block",reason}` only when missing; silent on success; honours `stop_hook_active`. |
+| SessionEnd | session-end.mjs | 2s | Clean up state, mark stale sessions, clear transient files. No output (Claude Code allows ~1.5s and discards output). Run directly, not via run.cjs. |
 
 ### Safety Mechanisms
 
 | Mechanism | Implementation | Trigger |
 |-----------|---------------|---------|
 | **Stop blocking** | persistent-mode.cjs | Claude tries to stop during active phase |
-| **Context guard** | context-guard-stop.mjs | Context pressure detected (>85%) → allow stop + checkpoint |
+| **Context guard** | persistent-mode.cjs (best effort) | Context pressure detected (>85%) → allow stop + checkpoint |
 | **Circuit breaker** | 50 max reinforcements | Runaway blocking |
 | **Staleness timeout** | 2-hour threshold | Abandoned sessions |
 | **Context limit bypass** | isContextLimitStop() | Token exhaustion |
@@ -265,7 +264,7 @@ Run tests: `node test/run-tests.mjs`
 - prompt-leverage integration (4 tests): keyword-detector augmented output for both modes
 - post-tool-use-failure (5 tests): retry tracking, escalation at threshold, tool change reset, graceful fallback
 - session-end (4 tests): deactivation, critical phase preservation, inactive passthrough, error cleanup
-- context-guard-stop (3 tests): inactive passthrough, normal stop passthrough, context pressure detection
+- persistent-mode Stop hook absorbs the old context-guard-stop checks (inactive passthrough, normal stop, context pressure)
 - keyword-detector Worker Guard (3 tests): OMB_AGENT_ROLE skip, OMB_TEAM_WORKER skip, normal detection
 - post-tool-verifier Output Clipping (3 tests): clipping >12k, passthrough <12k, env override
 - post-tool-verifier Session-Scoped State (2 tests): session_id scoped path, legacy fallback

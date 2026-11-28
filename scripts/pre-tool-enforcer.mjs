@@ -30,10 +30,17 @@
 import { existsSync } from "fs";
 import { join } from "path";
 import { resolveStateDir } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, getQuietLevel } from "./helpers.mjs";
+import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "./helpers.mjs";
 
 // --- Role Restrictions ---
+// Canonical beads-village tool name. Incoming names are canonicalised with
+// canonicalToolName() so both `mcp__beads-village__X` and
+// `mcp__plugin_oh-my-beads_beads-village__X` hit the same deny list entry.
 const BV = (name) => `mcp__beads-village__${name}`;
+function canonicalToolName(toolName) {
+  const cmd = beadsVillageCommand(toolName);
+  return cmd ? BV(cmd) : toolName;
+}
 
 const ROLE_RESTRICTIONS = {
   master: {
@@ -94,6 +101,8 @@ const ROLE_RESTRICTIONS = {
   },
 };
 
+const FILE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
 // --- Dangerous Bash Commands ---
 const BASH_BLOCKLIST = [
   { pattern: /rm\s+(-[a-zA-Z]*f[a-zA-Z]*\s+)?\/\s*$/,   reason: "Refusing rm on root filesystem" },
@@ -117,34 +126,37 @@ const BASH_WARNINGS = [
 ];
 
 // --- Helpers ---
-function detectRole(input) {
-  // Check env var first (set when spawning sub-agents)
+/**
+ * Role from hook input `agent_type` (present only inside a subagent; plugin
+ * agents report `oh-my-beads:<name>`). OMB_AGENT_ROLE is a fallback only.
+ * Main thread (no agent_type) → null (master/unrestricted).
+ * @returns {{role: string|null, fromAgentType: boolean, omb: boolean}}
+ */
+function detectRole(data) {
+  const agentType = typeof data.agent_type === "string" ? data.agent_type : "";
+  if (agentType) {
+    const name = stripAgentPrefix(agentType);
+    if (name && ROLE_RESTRICTIONS[name]) {
+      return { role: name, fromAgentType: true, omb: agentType.toLowerCase().startsWith("oh-my-beads:") };
+    }
+  }
+
   const envRole = process.env.OMB_AGENT_ROLE;
   if (envRole) {
     const normalized = envRole.toLowerCase().replace(/_/g, "-");
-    if (ROLE_RESTRICTIONS[normalized]) return normalized;
+    if (ROLE_RESTRICTIONS[normalized]) return { role: normalized, fromAgentType: false, omb: true };
   }
 
-  // Priority 2: No env var → no role restriction.
-  // OMB_AGENT_ROLE env var is the ONLY reliable role indicator.
-  // Heuristics (searching prompt text, subagent_type, description) cause
-  // false matches: subagent_type describes the TARGET not the CALLER,
-  // and prompt text naturally mentions other role names.
-  // Spawned agents get their own OMB_AGENT_ROLE via agent frontmatter.
-  return null;
+  return { role: null, fromAgentType: false, omb: false };
 }
 
 function extractBashCommand(data) {
-  return data.tool_input?.command
-    ?? data.toolInput?.command
-    ?? null;
+  return data.tool_input?.command ?? null;
 }
 
 function extractFilePath(data) {
   return data.tool_input?.file_path
-    ?? data.toolInput?.file_path
-    ?? data.tool_input?.filePath
-    ?? data.toolInput?.filePath
+    ?? data.tool_input?.notebook_path
     ?? null;
 }
 
@@ -152,20 +164,14 @@ function emitDecision(decision, reason) {
   const quiet = getQuietLevel();
 
   if (decision === "block") {
-    // Claude Code's PreToolUse engine uses hookSpecificOutput.permissionDecision
-    // to enforce tool blocking. 'deny' prevents the tool from executing.
-    // Top-level decision:'block' is a fallback for older versions.
-    // additionalContext kept so the model sees why it was blocked.
+    // PreToolUse deny: only hookSpecificOutput.permissionDecision/Reason
+    // (top-level decision/reason are deprecated for this event).
     // Blocks are always emitted regardless of quiet level (critical).
     const output = {
-      continue: true,
-      decision: "block",
-      reason: `[oh-my-beads] ${reason}`,
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
         permissionDecisionReason: `[oh-my-beads] ${reason}`,
-        additionalContext: `BLOCKED: ${reason}`,
       },
     };
     process.stdout.write(JSON.stringify(output));
@@ -206,7 +212,8 @@ process.stdin.on("end", () => {
     return;
   }
 
-  const toolName = data.tool_name ?? data.toolName ?? "";
+  const rawToolName = data.tool_name ?? "";
+  const toolName = canonicalToolName(rawToolName);
 
   // --- Bash safety checks (all roles, always active) ---
   if (toolName === "Bash") {
@@ -227,13 +234,22 @@ process.stdin.on("end", () => {
     }
   }
 
-  // --- Inactive session early-return ---
-  // When no OMB_AGENT_ROLE is set (i.e., not a spawned subagent), check if
-  // there's an active OMB session. If not, skip all role enforcement.
-  // This avoids unnecessary work for every tool call outside OMB context.
-  // When OMB_AGENT_ROLE IS set, the agent was spawned by OMB — always enforce.
-  if (!process.env.OMB_AGENT_ROLE) {
-    const directory = data.cwd || data.directory || process.cwd();
+  // --- Role detection ---
+  // Subagent roles come from hook input agent_type (OMB_AGENT_ROLE is a fallback).
+  // Main thread (no agent_type) → no role → unrestricted.
+  const { role, fromAgentType, omb } = detectRole(data);
+
+  // No role detected → allow
+  if (!role) {
+    emitDecision("allow");
+    return;
+  }
+
+  // An OMB-owned agent (plugin prefix or env role) is always enforced. A bare,
+  // unprefixed agent_type (e.g. a user's own "worker" agent) is enforced only
+  // while an OMB session is active.
+  if (fromAgentType && !omb) {
+    const directory = data.cwd || process.cwd();
     const { stateDir } = resolveStateDir(directory, data);
     const session = readJson(join(stateDir, "session.json"));
     if (!session || !session.active) {
@@ -242,29 +258,17 @@ process.stdin.on("end", () => {
     }
   }
 
-  const role = detectRole(data);
-
-  // No role detected → allow
-  if (!role) {
-    emitDecision("allow");
-    return;
-  }
-
   const restrictions = ROLE_RESTRICTIONS[role];
-  if (!restrictions) {
-    emitDecision("allow");
-    return;
-  }
 
   // Check tool deny list
   const blocked = restrictions.deny.find((t) => toolName === t);
   if (blocked) {
-    emitDecision("block", `${restrictions.msg} Tool '${toolName}' is not allowed for ${role} role.`);
+    emitDecision("block", `${restrictions.msg} Tool '${rawToolName}' is not allowed for ${role} role.`);
     return;
   }
 
   // Check file restriction (test-engineer, master, scout, architect)
-  if (restrictions.fileRestriction && (toolName === "Write" || toolName === "Edit")) {
+  if (restrictions.fileRestriction && FILE_WRITE_TOOLS.has(toolName)) {
     const filePath = extractFilePath(data);
     if (filePath && !restrictions.fileRestriction.test(filePath)) {
       emitDecision("block",
