@@ -2,7 +2,7 @@
   "name": "oh-my-beads",
   "owner": {
     "name": "sangnhat",
-    "url": "https://github.com/LNS2905"
+    "url": "https://github.com/Arayaki"
   },
   "plugins": [
     {
@@ -14,7 +14,7 @@
       },
       "source": "./",
       "category": "productivity",
-      "homepage": "https://github.com/LNS2905/oh-my-beads",
+      "homepage": "https://github.com/Arayaki/oh-my-beads",
       "tags": ["multi-agent", "orchestration", "beads-village", "task-tracking", "workflow"]
     }
   ]

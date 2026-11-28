@@ -81,7 +81,7 @@ Find the `oh-my-beads` marketplace entry. Extract:
 
 If no oh-my-beads entry found in either file:
 > "Oh-My-Beads is not installed via marketplace. Install it first:
-> `/install oh-my-beads from github:LNS2905/oh-my-beads`"
+> `/install oh-my-beads from github:Arayaki/oh-my-beads`"
 > STOP.
 
 Report:

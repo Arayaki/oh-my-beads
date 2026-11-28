@@ -97,7 +97,7 @@ Add to your `~/.claude/settings.json`:
     "oh-my-beads": {
       "source": {
         "source": "github",
-        "repo": "LNS2905/oh-my-beads"
+        "repo": "Arayaki/oh-my-beads"
       }
     }
   },
