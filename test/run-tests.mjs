@@ -5587,8 +5587,11 @@ test("hooks: AP-6 after 5 identical read-only beads calls with no mutating call 
   assertNotContains(out, "AP-6", "reset by a mutating call");
 });
 
-test("hooks: a Mr.Fast session writes no review state", () => {
+test("hooks: a Mr.Fast session writes no review state (a Mr.Beads session does)", () => {
   slpReset();
+  doReserve("bd-ctl", ["src/a.txt"]);
+  assert(existsSync(join(STATE_DIR, "reviews", "bd-ctl.json")), "control: Mr.Beads session records the reserve");
+  rmSync(join(STATE_DIR, "reviews"), { recursive: true, force: true });
   writeState({ ...SLP_SESSION(), mode: "mr.fast" });
   doReserve("bd-1", ["src/a.txt"]);
   sendMsg("[REVIEW-PLAN] bd-1", planBody(1, "reviewer"));
@@ -5897,6 +5900,8 @@ test("done gate: enforce.doneGate warn adds context only, off does nothing, deny
 
 test("done gate: Mr.Fast and inactive sessions pass untouched", () => {
   slpReset();
+  sendMsg("[CHECKPOINT] bd-1", "x");
+  assertContains(denyText(pre(BVT("done"), { id: "bd-1" })), "DONE-GATE", "control: Mr.Beads session denies");
   writeState({ ...SLP_SESSION(), mode: "mr.fast" });
   assert(denyText(pre(BVT("done"), { id: "bd-1" })) === "", "mr.fast");
   writeState({ ...SLP_SESSION(), active: false });
@@ -5907,6 +5912,8 @@ test("done gate: Mr.Fast and inactive sessions pass untouched", () => {
 
 test("done gate: a hook error allows (non-string cwd)", () => {
   slpReset();
+  sendMsg("[CHECKPOINT] bd-1", "x");
+  assertContains(denyText(pre(BVT("done"), { id: "bd-1" })), "DONE-GATE", "control: the same call denies with a valid cwd");
   const out = runScript("pre-tool-enforcer.mjs", { cwd: 12345, tool_name: BVT("done"), tool_input: { id: "bd-1" } });
   assert(out.exitCode === 0 && denyText(parseOutput(out.output)) === "", `allowed, got ${out.output}`);
 });
@@ -5986,6 +5993,7 @@ test("review spawn: AP-1 brief is denied on a first review, allowed on a re-revi
 
 test("review spawn: MODE: validate and PHASE-REVIEW are exempt from the plan check", () => {
   slpReset();
+  assertContains(denyText(pre("Agent", spawnIn("oh-my-beads:reviewer", "BEAD: bd-1\nMODE: review"))), "no frozen REVIEW-PLAN", "control: BEAD needs a plan");
   assert(denyText(pre("Agent", spawnIn("oh-my-beads:reviewer", "DISPOSITION: Reviewer\nMODE: validate\nFEATURE: f"))) === "", "validate");
   assert(denyText(pre("Agent", spawnIn("oh-my-beads:verifier", "DISPOSITION: Reviewer\nMODE: batch\nPHASE-REVIEW: feat-x 1"))) === "", "phase review");
 });
@@ -5999,6 +6007,7 @@ test("review spawn: a mismatching ROUND label is recorded as a fact, never denie
 
 test("review spawn: Mr.Fast and inactive sessions pass", () => {
   slpReset();
+  assertContains(denyText(pre("Agent", spawnIn("reviewer", "no labels"))), "REVIEW-SPAWN", "control: Mr.Beads session denies");
   writeState({ ...SLP_SESSION(), mode: "mr.fast" });
   assert(denyText(pre("Agent", spawnIn("reviewer", "no labels"))) === "", "mr.fast");
 });
@@ -6063,6 +6072,7 @@ test("state owner: Write/Edit/MultiEdit under the project state root denied for 
 
 test("state owner: the rest of the system root and project files stay writable; Mr.Fast untouched", () => {
   slpReset();
+  assertContains(denyText(pre("Write", { file_path: join(STATE_DIR, "x.json") })), "STATE-OWNER", "control: state root is denied");
   assert(denyText(pre("Write", { file_path: join(OMB_HOME, "skills", "x.md") })) === "", "global skills");
   assert(denyText(pre("Write", { file_path: join(OMB_HOME, "config.json") })) === "", "config.json");
   assert(denyText(pre("Write", { file_path: join(TEMP_DIR, "src", "a.ts") })) === "", "project file");
@@ -6089,6 +6099,7 @@ test("close bypass: br/bd close, done, update --status closed are denied in a Mr
 
 test("close bypass: other br/bd commands and look-alikes pass; Mr.Fast untouched", () => {
   slpReset();
+  assertContains(denyText(pre("Bash", { command: "br close bd-1" })), "CLOSE-BYPASS", "control: a close is denied");
   for (const cmd of ["br list --json", "br show bd-1", "br update bd-1 --status open", "git commit -m 'tidy'", "brew install jq", "echo abr closed", "npm test"]) {
     assert(denyText(pre("Bash", { command: cmd })) === "", cmd);
   }
@@ -6098,6 +6109,7 @@ test("close bypass: other br/bd commands and look-alikes pass; Mr.Fast untouched
 
 test("existing Bash safety still runs before the Mr.Beads gates", () => {
   slpReset();
+  assertContains(denyText(pre("Bash", { command: "br close bd-1" })), "CLOSE-BYPASS", "control: the new gate is active");
   assertContains(denyText(pre("Bash", { command: "rm -rf /*" })), "Refusing", "blocklist");
 });
 
@@ -6121,6 +6133,7 @@ function slpStopSetup() {
 
 test("W1: valid Reviewer APPROVE and FINDINGS handbacks pass (printing nothing)", () => {
   slpStopSetup();
+  assertContains(stopBlocked(stop("reviewer", "no header")), "HANDBACK", "control: a missing header blocks");
   assert(stop("reviewer", HB_REV("APPROVE")).output.trim() === "", "APPROVE");
   assert(stop("reviewer", HB_REV("FINDINGS", "P1=1 P2=0 P3=2")).output.trim() === "", "FINDINGS");
   assert(stop("code-reviewer", HB_REV("APPROVE")).output.trim() === "", "code-reviewer is a Reviewer disposition");
@@ -6144,6 +6157,7 @@ test("W1: result sets per disposition (Reviewer APPROVE/FINDINGS only; others DO
 
 test("W1: the last matching header line wins", () => {
   slpStopSetup();
+  assertContains(stopBlocked(stop("reviewer", "HANDBACK: Reviewer APPROVE\nCounts: P1=3 P2=0 P3=0")), "APPROVE needs", "control: the first header alone fails");
   const text = `HANDBACK: Reviewer APPROVE\nCounts: P1=3 P2=0 P3=0\n\n${HB_REV("FINDINGS", "P1=3 P2=0 P3=0")}`;
   assert(stopBlocked(stop("reviewer", text)) === "", "last header FINDINGS with Counts passes");
 });
@@ -6175,11 +6189,13 @@ test("W1/R-15: verifier APPROVE or FINDINGS needs at least one `<cmd> => exit <n
 
 test("W1: loop guard: stop_hook_active never blocks again", () => {
   slpStopSetup();
+  assertContains(stopBlocked(stop("reviewer", "no header at all")), "HANDBACK", "control: the first stop blocks");
   assert(stop("reviewer", "no header at all", { stop_hook_active: true }).output.trim() === "", "second stop passes");
 });
 
 test("W1: exempt agents and sessions (explorer, executor, fast-scout, Mr.Fast, no mode)", () => {
   slpStopSetup();
+  assertContains(stopBlocked(stop("reviewer", "no header")), "HANDBACK", "control: a Peer in a Mr.Beads session blocks");
   assert(stop("explorer", "no header").output.trim() === "", "explorer");
   assert(stopBlocked(stop("executor", "no header")) === "", "executor");
   assert(stopBlocked(stop("fast-scout", "Root cause: x")) === "", "fast-scout");
@@ -6289,8 +6305,11 @@ test("gate: P1 findings require SUPERVISOR-P1-RESPONSE lines", () => {
 });
 
 test("gate: supervisor.at without gate (default [round], or []) never denies or launches", () => {
-  slpReset();
+  slpReset(GATE_CFG());
   writeStub();
+  assertContains(denyText(ask("GATE 1\nq")), "GATE-SUPERVISOR", "control: with gate in at the question is denied");
+  waitFor(() => runStatus(1) === "COMPLETE");
+  slpReset();
   assert(denyText(ask("GATE 1\nq")) === "" && !existsSync(join(STATE_DIR, "supervisor.json")), "default config");
   slpReset({ supervisor: { at: [], bin: STUB } });
   assert(denyText(ask("GATE 1\nq")) === "" && !existsSync(join(STATE_DIR, "supervisor.json")), "empty at");
