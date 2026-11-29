@@ -6263,6 +6263,40 @@ test("PR-04: an invalid Round is reported, not silent", () => {
   assertContains(planCtx("bd-1", planBody(3, "reviewer")), "REVIEW-PLAN ignored for bd-1: invalid round 3", "skipped round");
 });
 
+// ---- PR-05: candidate hash ignores build output and caches ----
+
+console.log("\n=== PR-05: candidate hash ignore list ===\n");
+
+test("PR-05: build output, caches and node_modules inside a reserved directory do not change the candidate", () => {
+  slpReset();
+  doReserve("bd-1", ["src/pkg"]);
+  doWrite("src/pkg/a.txt", "v1\n");
+  sendMsg("[REVIEW-PLAN] bd-1", planBody(1, "reviewer"));
+  const cand = rec("bd-1").candidate;
+  sendMsg("[APPROVE] bd-1", verdictBody("reviewer", 1, cand), SEAT("reviewer"));
+  sendMsg("[ACCEPT] bd-1", acceptBody(1, cand));
+  for (const f of ["src/pkg/__pycache__/a.cpython-312.pyc", "src/pkg/build/out.js", "src/pkg/dist/x.js", "src/pkg/node_modules/m/i.js", "src/pkg/.pytest_cache/v", "src/pkg/stale.pyc"]) {
+    mkdirSync(dirname(join(TEMP_DIR, f)), { recursive: true });
+    writeFileSync(join(TEMP_DIR, f), "side effect\n");
+  }
+  assert(rsMod.computeCandidate(TEMP_DIR, rec("bd-1")).candidate === cand, "hash unchanged");
+  assert(denyText(pre(BVT("done"), { id: "bd-1" })) === "", "done passes after a verifier run");
+});
+
+test("PR-05: a real edit still voids it, and the deny text names the changed path", () => {
+  slpReset();
+  doReserve("bd-1", ["src/pkg"]);
+  doWrite("src/pkg/a.txt", "v1\n");
+  sendMsg("[REVIEW-PLAN] bd-1", planBody(1, "reviewer"));
+  const cand = rec("bd-1").candidate;
+  sendMsg("[APPROVE] bd-1", verdictBody("reviewer", 1, cand), SEAT("reviewer"));
+  sendMsg("[ACCEPT] bd-1", acceptBody(1, cand));
+  writeFileSync(join(TEMP_DIR, "src/pkg/a.txt"), "tampered\n"); // a Bash write: no void event, the hash catches it
+  const t = denyText(pre(BVT("done"), { id: "bd-1" }));
+  assertContains(t, "DONE-GATE: candidate changed after review for bd-1 (current candidate sha256:", "prefix");
+  assertContains(t, "[changed paths: src/pkg/a.txt]", "names the path");
+});
+
 // ---- W1 handback (subagent-stop.mjs) ----
 
 console.log("\n=== SLP: handback block (subagent-stop.mjs, W1) ===\n");

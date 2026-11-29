@@ -154,14 +154,19 @@ function agentIds(rec) {
   return new Set((rec.reservations || []).map((r) => r.agent_id).filter(Boolean));
 }
 
+// PR-05: build output and tool caches inside a reserved directory must not move the candidate.
+// shortcut: static list, not .gitignore; upgrade to `git ls-files -co --exclude-standard` if projects need it.
+const HASH_SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", "dist", "build", ".pytest_cache", ".mypy_cache", ".next", "coverage"]);
+const HASH_SKIP_FILE_RE = /\.pyc$/;
+
 function listFiles(abs, out, budget) {
   let entries;
   try { entries = readdirSync(abs, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
     if (budget.over) return;
     const p = join(abs, e.name);
-    if (e.isDirectory()) { listFiles(p, out, budget); continue; }
-    if (!e.isFile()) continue;
+    if (e.isDirectory()) { if (!HASH_SKIP_DIRS.has(e.name)) listFiles(p, out, budget); continue; }
+    if (!e.isFile() || HASH_SKIP_FILE_RE.test(e.name)) continue;
     if (out.length >= HASH_MAX_FILES || Date.now() > budget.deadline) { budget.over = true; return; }
     out.push(p);
   }
@@ -180,6 +185,7 @@ export function computeCandidate(cwd, rec, opts = {}) {
   const facts = [];
   const ids = agentIds(rec);
   const lines = [];
+  const manifest = {}; // rel -> file hash (exclusive paths), for naming what changed
   const seen = new Map(); // rel -> mode (exclusive wins)
   for (const r of rec.reservations || []) {
     for (const p of r.paths || []) {
@@ -205,14 +211,15 @@ export function computeCandidate(cwd, rec, opts = {}) {
     if (isDir) {
       const files = [];
       listFiles(abs, files, budget);
-      for (const f of files) lines.push(`${toRelPath(cwd, f)}\0${fileHash(f)}\n`);
+      for (const f of files) { const h = fileHash(f); manifest[toRelPath(cwd, f)] = h; lines.push(`${toRelPath(cwd, f)}\0${h}\n`); }
     } else {
-      lines.push(`${rel}\0${fileHash(abs)}\n`);
+      const h = fileHash(abs); manifest[rel] = h;
+      lines.push(`${rel}\0${h}\n`);
     }
   }
-  if (budget.over) return { candidate: "unhashed", facts: [...new Set([...facts, "hash-overrun"])] };
+  if (budget.over) return { candidate: "unhashed", facts: [...new Set([...facts, "hash-overrun"])], manifest };
   lines.sort();
-  return { candidate: "sha256:" + sha256Hex(lines.join("")), facts: [...new Set(facts)] };
+  return { candidate: "sha256:" + sha256Hex(lines.join("")), facts: [...new Set(facts)], manifest };
 }
 
 // --- Transition helpers ---
@@ -327,6 +334,7 @@ export function applyPlan(rec, ev) {
   rec.seats = ev.seats || [];
   rec.plan_reason = ev.reason || "";
   rec.candidate = ev.candidate;
+  rec.manifest = ev.manifest || {};
   rec.frozen_at = now;
   rec.seats_returned = {};
   rec.review_voided = false;
@@ -434,7 +442,12 @@ export function evaluateDoneGate(S, cwd, id) {
     const now = computeCandidate(cwd, rec);
     if (now.candidate === "unhashed") unverified = true; // overrun now: cannot compare, warn
     else if (now.candidate !== rec.candidate) {
-      return { ok: false, reason: `DONE-GATE: candidate changed after review for ${id}${cur(rec)}` };
+      // PR-05: name the paths so Master can tell a side effect (build output) from an edit.
+      const was = rec.manifest || {};
+      const changed = [...new Set([...Object.keys(was), ...Object.keys(now.manifest || {})])]
+        .filter((p) => was[p] !== now.manifest?.[p]).sort();
+      const named = changed.length ? ` [changed paths: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", ..." : ""}]` : "";
+      return { ok: false, reason: `DONE-GATE: candidate changed after review for ${id}${cur(rec)}${named}` };
     }
   }
   const bad = (rec.seats || []).find((s) => {

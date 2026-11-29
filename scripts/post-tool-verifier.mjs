@@ -201,7 +201,7 @@ function handleReviewState(data, S, directory, toolName) {
         const ok = applyPlan(rec, {
           round, bead_risk: bodyField(body, "Bead-Risk"), risk: bodyField(body, "Risk"),
           downgrade_reason: downgrade === "none" ? "" : downgrade, seats, reason: bodyField(body, "Reason"),
-          candidate: cand.candidate, facts: cand.facts, now,
+          candidate: cand.candidate, manifest: cand.manifest, facts: cand.facts, now,
         });
         return ok ? { round: rec.round, candidate: rec.candidate } : { rejected: rec.ignored[rec.ignored.length - 1]?.reason };
       });
