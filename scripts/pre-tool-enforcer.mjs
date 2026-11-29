@@ -238,6 +238,8 @@ function emitDecision(decision, reason) {
 // --- Mr.Beads gates (spec W7) ---
 
 const CLOSE_BYPASS_RE = /\b(?:br|bd)\s+(?:close|done)\b|\b(?:br|bd)\s+update\b[^\n]*--status[ =]closed/;
+const STATE_BRIDGE_WRITE_RE = /state-bridge\.cjs["']?\s+(?:write|clear)\b/;
+const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
 const AP1_RE = /expected verdict|should (?:pass|approve)|prior findings:/i;
 
 /** Session context for the gates; `beads` is true only for an active mr.beads session. */
@@ -262,6 +264,16 @@ function runGates(data, rawToolName, toolName) {
   if (toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit") {
     const fp = extractFilePath(data);
     if (fp && inside(resolve(cwd, fp), getProjectStateRoot(cwd))) {
+      return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
+    }
+  }
+
+  // 1b. State owner through Bash (PR-07): a subagent may not write or clear hook-owned state.
+  //     Reads stay allowed (the Supervisor reads state). A guard for an honest model, not a boundary.
+  if (toolName === "Bash" && data.agent_id) {
+    const command = extractBashCommand(data) || "";
+    const root = getProjectStateRoot(cwd);
+    if (STATE_BRIDGE_WRITE_RE.test(command) || (command.includes(root) && BASH_WRITE_RE.test(command))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
     }
   }
@@ -301,6 +313,22 @@ function runGates(data, rawToolName, toolName) {
     const seat = stripAgentPrefix(input.subagent_type);
     if (!seat || seat === "general-purpose") {
       return { type: "deny", reason: "SPAWN-RULE: subagent_type required (oh-my-beads:<role>)" };
+    }
+    // PR-03: a subagent of an unknown type (no role table) cannot spawn; the known roles
+    // are handled by their own tables below.
+    const caller = stripAgentPrefix(data.agent_type);
+    if (data.agent_id && !ROLE_RESTRICTIONS[caller]) {
+      return { type: "deny", reason: `SPAWN-RULE: only Master spawns Peers (role ${caller || "unknown"})` };
+    }
+    // PR-03: Master spawns only OMB Peers: `oh-my-beads:<role>` or a bare role name; never
+    // the Supervisor or Master itself, never another plugin's agent.
+    const rawType = String(input.subagent_type).toLowerCase();
+    const prefixOk = !rawType.includes(":") || rawType.startsWith("oh-my-beads:");
+    if (!prefixOk || !ROLE_RESTRICTIONS[seat] || seat === "master") {
+      return { type: "deny", reason: `SPAWN-RULE: unknown subagent_type ${input.subagent_type} (use oh-my-beads:<role>)` };
+    }
+    if (seat === "supervisor") {
+      return { type: "deny", reason: "SPAWN-RULE: Master never spawns the Supervisor" };
     }
     if (REVIEW_SEATS.has(seat)) {
       const prompt = typeof input.prompt === "string" ? input.prompt : "";
@@ -370,8 +398,9 @@ process.stdin.on("end", () => {
       }
       for (const { pattern, warning } of BASH_WARNINGS) {
         if (pattern.test(command)) {
-          emitDecision("warn", warning);
-          return;
+          // PR-02: a warning must not skip the Mr.Beads gates (e.g. a chained `br close`).
+          pendingWarn = warning;
+          break;
         }
       }
     }
@@ -387,7 +416,7 @@ process.stdin.on("end", () => {
       emitDecision("block", gate.reason);
       return;
     }
-    if (gate) pendingWarn = gate.reason; // a warning still lets the role table deny
+    if (gate) pendingWarn = pendingWarn ? `${pendingWarn} ${gate.reason}` : gate.reason; // a warning still lets the role table deny
   }
   const allow = () => (pendingWarn ? emitDecision("warn", pendingWarn) : emitDecision("allow"));
 

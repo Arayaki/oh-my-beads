@@ -6165,6 +6165,70 @@ test("existing Bash safety still runs before the Mr.Beads gates", () => {
   assertContains(denyText(pre("Bash", { command: "rm -rf /*" })), "Refusing", "blocklist");
 });
 
+// ---- PR-02, PR-03, PR-07 ----
+
+console.log("\n=== PR-02/03/07: warn does not skip gates, spawn types, Bash state forge ===\n");
+
+test("PR-02: a close chained after a Bash warning is still denied; the warning alone only warns", () => {
+  slpReset();
+  assertContains(denyText(pre("Bash", { command: "git reset --hard && br close bd-9" })), "CLOSE-BYPASS", "chained close");
+  assertContains(denyText(pre("Bash", { command: "npm publish; bd done bd-9" })), "CLOSE-BYPASS", "npm publish then bd done");
+  const w = pre("Bash", { command: "git reset --hard" });
+  assert(denyText(w) === "" && warnText(w).includes("Hard reset detected"), "warn only");
+});
+
+test("PR-02: with no session a Bash warning still warns and allows", () => {
+  resetState();
+  const w = pre("Bash", { command: "git reset --hard" });
+  assert(denyText(w) === "" && warnText(w).includes("Hard reset detected"), "warn");
+});
+
+test("PR-03: Master may not spawn a non-OMB type, the Supervisor or Master; OMB roles still pass", () => {
+  slpReset();
+  for (const t of ["Explore", "my-custom:writer", "other-plugin:worker", "oh-my-beads:nonsense", "oh-my-beads:master"]) {
+    assertContains(denyText(pre("Agent", spawnIn(t, "p"))), "SPAWN-RULE: unknown subagent_type", t);
+  }
+  for (const t of ["oh-my-beads:supervisor", "supervisor"]) {
+    assertContains(denyText(pre("Agent", spawnIn(t, "p"))), "SPAWN-RULE: Master never spawns the Supervisor", t);
+  }
+  for (const t of ["oh-my-beads:explorer", "oh-my-beads:worker", "oh-my-beads:scout", "oh-my-beads:architect", "worker"]) {
+    assert(denyText(pre("Agent", spawnIn(t, "DISPOSITION: x"))) === "", t);
+  }
+});
+
+test("PR-03: a subagent of an unknown type cannot spawn; Mr.Fast untouched", () => {
+  slpReset();
+  assertContains(denyText(pre("Agent", spawnIn("oh-my-beads:worker", "p"), { agent_id: "x1", agent_type: "Explore" })), "SPAWN-RULE: only Master spawns Peers (role explore)", "Explore");
+  assertContains(denyText(pre("Agent", spawnIn("oh-my-beads:worker", "p"), { agent_id: "x1" })), "role unknown", "no agent_type");
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  assert(denyText(pre("Agent", spawnIn("Explore", "p"), { agent_id: "x1", agent_type: "Explore" })) === "", "mr.fast");
+});
+
+test("PR-07: a subagent cannot write or clear state through Bash; reads and Master pass", () => {
+  slpReset();
+  const bridge = 'node "/p/scripts/state-tools/state-bridge.cjs"';
+  const target = join(STATE_DIR, "reviews", "bd-1.json");
+  for (const cmd of [`${bridge} write --data '{"mode":"mr.fast"}'`, `${bridge} clear`, `echo '{}' > ${target}`, `rm -rf ${STATE_DIR}`, `cp /tmp/x ${target}`]) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), "STATE-OWNER: system state is hook-owned", cmd);
+  }
+  for (const cmd of [`${bridge} list`, `${bridge} read`, `cat ${target} 2>/dev/null`, "npm test", "ls src"]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  }
+  assert(denyText(pre("Bash", { command: `${bridge} write --phase x` })) === "", "Master main thread");
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  assert(denyText(pre("Bash", { command: `${bridge} clear` }, WORKER)) === "", "mr.fast");
+});
+
+test("PR-07: state-bridge write ignores mode and active in --data unless --allow-mode", () => {
+  resetState();
+  writeState({ active: true, mode: "mr.beads", current_phase: "p" });
+  runStateBridge(["write", "--data", '{"mode":"mr.fast","active":false,"feature_slug":"f"}']);
+  let st = readState();
+  assert(st.mode === "mr.beads" && st.active === true && st.feature_slug === "f", JSON.stringify(st));
+  runStateBridge(["write", "--allow-mode", "--data", '{"mode":"mr.fast"}']);
+  assert(readState().mode === "mr.fast", "allow-mode");
+});
+
 // ---- W1 handback (subagent-stop.mjs) ----
 
 console.log("\n=== SLP: handback block (subagent-stop.mjs, W1) ===\n");
