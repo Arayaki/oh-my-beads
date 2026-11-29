@@ -21,8 +21,12 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "
 import { join, dirname } from "path";
 import { resolveStateDir } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic } from "./helpers.mjs";
+import { killRuns } from "./supervisor-launch.mjs";
 
 // --- Main ---
+// SessionEnd is not wrapped by run.cjs, so the Supervisor-child guard lives here (W13).
+if (process.env.OMB_SUPERVISOR_RUN === "1") process.exit(0);
+
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (input += chunk));
@@ -37,6 +41,11 @@ process.stdin.on("end", () => {
   const directory = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(directory, data);
   const sessionFile = join(stateDir, "session.json");
+
+  // Kill a still-running Supervisor child and mark its run FAILED (spec 2.2 "Cancel").
+  try {
+    if (existsSync(join(stateDir, "supervisor.json"))) killRuns(directory, stateDir, "session-end");
+  } catch { /* best effort */ }
 
   // Read session state
   const session = readJson(sessionFile);
