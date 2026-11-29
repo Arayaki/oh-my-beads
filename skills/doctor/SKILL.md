@@ -51,7 +51,7 @@ claude plugin list --json
 - Entry `oh-my-beads@oh-my-beads` present and enabled, no load error: PASS ("v{version}")
 - Present but disabled: WARN. Fix: `claude plugin enable oh-my-beads@oh-my-beads`, then `/reload-plugins`
 - Absent: ERROR. Fix: `/plugin install oh-my-beads --marketplace Arayaki/oh-my-beads`
-- Also run `claude plugin details oh-my-beads` if available and confirm Agents = 12, Hooks = 10, MCP servers = 1
+- Also run `claude plugin details oh-my-beads` if available and confirm Agents = 13, Hooks = 10, MCP servers = 1
 
 Hooks are loaded by the plugin itself (hooks/hooks.json); do NOT look for them in `.claude/settings.json`.
 If the plugin is loaded twice (a `--plugin-dir` copy plus a marketplace copy of the same name), only one
@@ -161,6 +161,21 @@ Read `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`:
 Version mismatch: plugin.json={a}, package.json={b}. Update package.json; remove any marketplace entry version.
 ```
 
+### Step A10: Check Supervisor Pre-flight
+
+The Supervisor runs a detached headless `claude -p --agent oh-my-beads:supervisor` at round close (and at gates when
+`supervisor.at` has `gate`). It needs the `claude` binary and a login. This check is WARN only, never ERROR: the
+Supervisor is optional and a failed pre-flight only turns its report into a `Status: FAILED` stub.
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/supervisor-launch.mjs" --preflight
+```
+
+The command prints one JSON line: `{"ok":true|false,"bin":"...","test":"auth-status|env:ANTHROPIC_API_KEY|env:CLAUDE_CODE_OAUTH_TOKEN","reason":"...","at":["round"]}`.
+- `ok: true`: PASS. Show which test passed (`test`): `auth-status` means `<bin> auth status` reported a login, `env:<NAME>` means that variable is set.
+- `ok: false`: WARN with `reason` (binary not found, or not logged in). Fix: install or log in to `claude`, or set `supervisor.bin` in `~/.oh-my-beads/config.json`, or turn the Supervisor off with `supervisor.at = []`.
+- Also report `supervisor.at` (default `["round"]`; `[]` is off; `gate` is opt-in) from the same JSON (`at`).
+
 ---
 
 ## Section B: Session Diagnostics
@@ -251,6 +266,7 @@ Present a structured health report:
 | A7 | CLAUDE.md OMB section | OK/WARN | <details> |
 | A8 | Scripts syntax | OK/ERROR | <details> |
 | A9 | Version consistency | OK/WARN | v{version} |
+| A10 | Supervisor pre-flight | OK/WARN | which test passed, `supervisor.at` |
 
 ### Session Diagnostics
 | # | Check | Status | Details |
