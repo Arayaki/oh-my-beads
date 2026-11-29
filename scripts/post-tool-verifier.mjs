@@ -18,7 +18,13 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "fs";
 import { join, dirname } from "path";
 import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, hookOutput as _hookOutput, getQuietLevel } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, hookOutput as _hookOutput, getQuietLevel, beadsVillageCommand, stripAgentPrefix } from "./helpers.mjs";
+import {
+  updateReview, readAllReviews, updateHealth, computeCandidate, toRelPath, writeDigest, writeAffectsBead, normSeat,
+  applyReserve, applyWrite, applyPlan, applyVerdict, applyAccept, applyChangesRequested, applyBlock,
+} from "./review-state.mjs";
+import { getSupervisorConfig } from "./config.mjs";
+import { startRun, readSupervisor, findRun } from "./supervisor-launch.mjs";
 import { loadMemory, saveMemory, addHotPath } from "./project-memory.mjs";
 
 // --- Constants ---
@@ -43,9 +49,181 @@ const BASH_TOOL = "Bash";
 // Memory is now saved on every mutation (dirty flag). writeJsonAtomic is fast (tmp + rename).
 
 // --- Helpers ---
+// SLP context (candidate hash, AP warnings) is appended to every output; it is critical, not quiet-able.
+let slpContext = null;
 const hookOutput = (additionalContext) => {
-  _hookOutput("PostToolUse", additionalContext);
+  _hookOutput("PostToolUse", [additionalContext, slpContext].filter(Boolean).join("\n") || null);
 };
+
+// --- Mr.Beads review state (spec W2, W3, W4) ---
+
+/** tool_response of an MCP call as an object, or null (shape unverified, U13). */
+function parseResponse(resp) {
+  try {
+    if (resp && typeof resp === "object") {
+      if (Array.isArray(resp.content)) {
+        const t = resp.content.find((c) => c && c.type === "text")?.text;
+        if (typeof t === "string") { try { return JSON.parse(t); } catch { return null; } }
+      }
+      return resp;
+    }
+    if (typeof resp === "string") return JSON.parse(resp);
+  } catch { /* not JSON */ }
+  return null;
+}
+
+/** Granted paths of a reserve call; falls back to the requested ones, flagged unverified. */
+function grantedPaths(resp, requested) {
+  const o = parseResponse(resp);
+  if (o && typeof o === "object") {
+    for (const k of ["granted", "reserved", "acquired", "ok_paths", "paths"]) {
+      if (Array.isArray(o[k])) return { paths: o[k].map((x) => (typeof x === "string" ? x : x?.path)).filter(Boolean), unverified: false };
+    }
+    if (o.error || o.err || o.ok === 0 || o.ok === false) return { paths: [], unverified: false };
+  }
+  return { paths: requested, unverified: true };
+}
+
+const bodyField = (body, key) => {
+  const m = new RegExp(`^${key}:[ \\t]*(.*)$`, "m").exec(body || "");
+  return m ? m[1].trim() : null;
+};
+
+function parseCounts(text) {
+  const m = /P1=(\d+)\s+P2=(\d+)\s+P3=(\d+)/.exec(text || "");
+  return m ? { p1: +m[1], p2: +m[2], p3: +m[3] } : { p1: 0, p2: 0, p3: 0 };
+}
+
+const MUTATING_BV = new Set(["msg", "reserve", "release", "claim", "done", "add", "assign"]);
+const POLL_BV = new Set(["ls", "inbox", "reservations"]);
+
+/** Handle one PostToolUse event for a Mr.Beads session. Returns nothing; sets slpContext. */
+function handleReviewState(data, S, directory, toolName) {
+  const bv = beadsVillageCommand(toolName);
+  const input = data.tool_input || {};
+  const agentId = data.agent_id || "";
+  const agentType = data.agent_type || "";
+  const now = new Date().toISOString();
+
+  // AP-6: the same read-only beads call repeated with no mutating call in between.
+  if (bv && POLL_BV.has(bv)) {
+    const key = bv + JSON.stringify(input);
+    updateHealth(S, (h) => {
+      h.poll = h.poll && h.poll.key === key ? { key, count: h.poll.count + 1 } : { key, count: 1 };
+      if (h.poll.count === 5) {
+        h.ap = h.ap || [];
+        h.ap.push("AP-6");
+        slpContext = `[oh-my-beads] AP-6 polling: the same ${bv} call ran 5 times with no state change. Wait for an event instead of polling.`;
+      }
+    });
+  } else if ((bv && MUTATING_BV.has(bv)) || ["Write", "Edit", "MultiEdit", "Agent"].includes(toolName)) {
+    updateHealth(S, (h) => { if (h.poll) h.poll = null; });
+  }
+
+  // reserve: record granted paths per bead.
+  if (bv === "reserve") {
+    const m = /^bead:(\S+)/.exec(String(input.reason ?? ""));
+    if (!m) return;
+    const requested = (Array.isArray(input.paths) ? input.paths : [input.paths]).filter((p) => typeof p === "string");
+    const { paths, unverified } = grantedPaths(data.tool_response, requested);
+    updateReview(S, m[1], (rec) => applyReserve(rec, {
+      agent_id: agentId, paths: paths.map((p) => (/[*?[\]{}]/.test(p) ? p : toRelPath(directory, p))),
+      mode: input.mode, region: input.region, unverified, now,
+    }));
+    return;
+  }
+
+  // Write/Edit/MultiEdit: log per bead, void after freeze.
+  if (toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit") {
+    const fp = input.file_path;
+    if (typeof fp !== "string") return;
+    const rel = toRelPath(directory, fp);
+    const digests = toolName === "MultiEdit" && Array.isArray(input.edits)
+      ? input.edits.map((e) => writeDigest(rel, "Edit", e || {}))
+      : [writeDigest(rel, toolName, input)];
+    const isWorker = stripAgentPrefix(agentType) === "worker";
+    for (const rec of readAllReviews(S)) {
+      const kind = writeAffectsBead(rec, agentId, rel);
+      if (!kind) continue;
+      updateReview(S, rec.bead, (r) => {
+        for (const digest of digests) applyWrite(r, { agent_id: agentId, path: rel, digest, kind, now });
+        if (isWorker && kind === "agent") {
+          // AP-7: a Worker wrote outside its own reservations.
+          const own = (r.reservations || []).filter((x) => x.agent_id === agentId).flatMap((x) => x.paths || []);
+          const covered = own.some((p) => { const q = String(p).replace(/\/$/, ""); return rel === q || rel.startsWith(q + "/"); });
+          if (!covered) {
+            r.ap = r.ap || [];
+            r.ap.push("AP-7");
+            r.facts = r.facts || [];
+            r.facts.push({ fact: "out-of-scope-write", detail: rel, at: now });
+          }
+        }
+      });
+    }
+    return;
+  }
+
+  if (bv !== "msg") return;
+  updateHealth(S, (h) => { h.msg_seen = (h.msg_seen || 0) + 1; });
+  const subj = String(input.subj ?? "");
+  const body = String(input.body ?? "");
+  const lm = /^\[([A-Z][A-Z_-]*)\]\s+(\S+)(?:\s+(\S+))?/.exec(subj);
+  if (!lm) return;
+  const [, label, id, second] = lm;
+
+  if (label === "ROUND-CLOSE") {
+    if (agentId) return;
+    const cfg = getSupervisorConfig();
+    if (!cfg.at.includes("round")) return;
+    const key = `round-${second || "1"}`;
+    if (findRun(readSupervisor(S), key)) return;
+    startRun({ cwd: directory, S, trigger: key, transcript: data.transcript_path, cfg });
+    return;
+  }
+
+  const round = parseInt(bodyField(body, "Round") ?? "", 10);
+  switch (label) {
+    case "REVIEW-PLAN": {
+      if (agentId) {
+        updateReview(S, id, (rec) => { rec.ignored.push({ event: "PLAN", reason: "REVIEW-PLAN from a Peer", at: now }); });
+        return;
+      }
+      const seatsText = (bodyField(body, "Seats") ?? "").toLowerCase();
+      const seats = seatsText === "none" || !seatsText ? [] : [...new Set(seatsText.split(/[,\s]+/).map(normSeat).filter((x) => x && x !== "none"))];
+      const downgrade = bodyField(body, "Downgrade-Reason");
+      const res = updateReview(S, id, (rec) => {
+        const cand = computeCandidate(directory, rec);
+        const ok = applyPlan(rec, {
+          round, bead_risk: bodyField(body, "Bead-Risk"), risk: bodyField(body, "Risk"),
+          downgrade_reason: downgrade === "none" ? "" : downgrade, seats, reason: bodyField(body, "Reason"),
+          candidate: cand.candidate, facts: cand.facts, now,
+        });
+        return ok ? { round: rec.round, candidate: rec.candidate } : null;
+      });
+      if (res.ok && res.value) slpContext = `Candidate frozen: ${id} round ${res.value.round} ${res.value.candidate}`;
+      return;
+    }
+    case "APPROVE":
+    case "FINDINGS": {
+      const counts = parseCounts(bodyField(body, "Counts"));
+      updateReview(S, id, (rec) => applyVerdict(rec, {
+        agent_id: agentId, agent_type: agentType, seat: bodyField(body, "Seat"), round,
+        candidate: bodyField(body, "Candidate"), verdict: label, ...counts, now,
+      }));
+      return;
+    }
+    case "ACCEPT":
+      updateReview(S, id, (rec) => applyAccept(rec, { agent_id: agentId, round, candidate: bodyField(body, "Candidate"), now }));
+      return;
+    case "CHANGES_REQUESTED":
+      updateReview(S, id, (rec) => applyChangesRequested(rec, { agent_id: agentId, round, now }));
+      return;
+    case "BLOCKED":
+      if (!agentId) updateReview(S, id, (rec) => applyBlock(rec, { agent_id: agentId, now }));
+      return;
+    default:
+  }
+}
 
 const writeJson = (path, data) => writeJsonAtomic(path, data);
 
@@ -132,6 +310,11 @@ process.stdin.on("end", async () => {
     if (filePath && !tracking.files_modified.includes(filePath)) {
       tracking.files_modified.push(filePath);
     }
+  }
+
+  // Mr.Beads review state (hook-owned files under the session dir); never blocks the tool.
+  if (session.mode === "mr.beads") {
+    try { handleReviewState(data, stateDir, directory, toolName); } catch { /* best effort */ }
   }
 
   // Detect failures in Bash output

@@ -253,6 +253,12 @@ process.stdin.on("end", () => {
   }
 
   parts.push(bannerLine);
+  // R-09: Master reads its session id and state dir from this line (used with state-bridge.cjs).
+  // SessionStart fires before the session is activated, so it is emitted for every session
+  // except an active Mr.Fast one.
+  if (sessionId && activeState?.mode !== "mr.fast") {
+    parts.push(`OMB-STATE: session_id=${sessionId} dir=${stateDir}`);
+  }
   parts.push(`Modes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'`);
 
   // Inject model config overrides if custom config exists

@@ -34,16 +34,19 @@ Invoke skills directly: `/oh-my-beads:<name>`. Keywords are auto-detected — no
 | Scout | Requirements & clarification (Phase 1) | opus |
 | Architect | Planning & decomposition (Phases 2-3) | opus |
 | Worker | Implementation — single bead (Phase 5) | sonnet |
-| Reviewer | Quality review — per-bead + full (Phase 6/6.5) | sonnet |
+| Reviewer | Review seat — returns APPROVE or FINDINGS (Phase 6/6.5), never accepts | sonnet |
+| Verifier / Code Reviewer / Security Reviewer | Reviewer dispositions on their own agent files | sonnet / opus / sonnet |
+| Test Engineer | Tests on a pinned candidate (test files only) | sonnet |
+| Supervisor | Observes Master, writes `supervisor-<n>.md`; never spawned by Master | opus |
 | Fast Scout | Rapid analysis for Mr.Fast | sonnet |
 | Executor | Implementation for Mr.Fast | sonnet |
 | Explorer | Fast codebase search | haiku |
 
-Models configurable via `~/.oh-my-beads/config.json`.
+Only Master spawns Peers. Models and Supervisor settings are configurable via `~/.oh-my-beads/config.json` (`models.*`, `supervisor.at|timeoutSec|maxBudgetUsd|bin`, `enforce.doneGate`, `review.skipMaxFiles`).
 </delegation_model>
 
 <hooks_summary>
-10 hooks: UserPromptSubmit (keyword-detector + skill-injector), SessionStart (resume + project memory), PreToolUse (role enforcement), PostToolUse (failure detection + file tracking + remember tags), PostToolUseFailure (retry tracking), Stop (persistent-mode, includes context-pressure check), PreCompact (checkpoint), SubagentStart/SubagentStop (lifecycle), SessionEnd (cleanup).
+10 hooks: UserPromptSubmit (keyword-detector + skill-injector), SessionStart (resume + project memory), PreToolUse (role enforcement, done gate, spawn rules), PostToolUse (failure detection + file tracking + remember tags), PostToolUseFailure (retry tracking), Stop (persistent-mode, includes context-pressure check), PreCompact (checkpoint), SubagentStart/SubagentStop (lifecycle), SessionEnd (cleanup).
 Persistence: `<remember>` (appends to working-memory.md), `<remember priority>` (overwrites priority-context.md).
 Quiet mode: `OMB_QUIET` env var (0=normal, 1=reduced, 2=errors only).
 </hooks_summary>
@@ -56,7 +59,7 @@ No per-project setup needed — SessionStart auto-creates all dirs.
 </state_paths>
 
 <verification>
-Mr.Beads: Workers best-effort verify. Reviewer runs full build+test+lint as batch merge. Phase 6.5 runs 3 specialist agents.
+Mr.Beads: Workers best-effort verify. A `verifier` runs full build+test+lint as batch verification. `done()` needs `ACCEPT` bound to a frozen candidate. Phase 6.5 seats are spawned by Master by round risk.
 Mr.Fast: Executor self-verifies. No mandatory review.
 </verification>
 

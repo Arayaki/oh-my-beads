@@ -17,10 +17,11 @@
  * of a stop hook, so we never block again.
  */
 
-import { readFileSync, existsSync, readdirSync } from "fs";
+import { readFileSync, existsSync, readdirSync, openSync, readSync, closeSync } from "fs";
 import { join } from "path";
 import { resolveStateDir, getArtifactsDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, stopBlockOutput, stripAgentPrefix } from "./helpers.mjs";
+import { readReview, updateReview } from "./review-state.mjs";
 
 // --- Role deliverables (from subagent-tracker) ---
 const ROLE_DELIVERABLES = {
@@ -38,11 +39,11 @@ const ROLE_DELIVERABLES = {
   },
   worker: {
     messages: true,
-    description: "Bead completion message to Master via msg()",
+    description: "HANDBACK: Engineer DONE and [DONE] <id> message to Master",
   },
   reviewer: {
     messages: true,
-    description: "Review verdict (PASS/MINOR/FAIL) message to Master",
+    description: "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
   },
 };
 
@@ -149,7 +150,98 @@ function hasFinalMessage(ctx) {
 }
 
 // --- Helpers ---
-const KNOWN_ROLES = new Set(["fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier"]);
+const KNOWN_ROLES = new Set([
+  "fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier",
+  "code-reviewer", "security-reviewer", "test-engineer", "supervisor",
+]);
+
+// --- Handback block (spec W1) ---
+const HANDBACK_RE = /^HANDBACK: (Engineer|Architect|Reviewer|Scout|TestEngineer|TestcaseAuthor) (DONE|APPROVE|FINDINGS|REOPEN_REQUEST|DEPENDENCY_REQUEST|BLOCKED)\s*$/gm;
+const REVIEWER_ROLES = new Set(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
+// Exempt from the handback check: explorer, master, executor and fast-scout (Mr.Fast), and the Supervisor.
+const HANDBACK_EXEMPT = new Set(["explorer", "master", "executor", "fast-scout", "supervisor", "unknown"]);
+const CMD_LINE_RE = /=> exit \d+/;
+
+/** Last matching header line of the final message, or null. */
+function parseHandback(text) {
+  if (typeof text !== "string") return null;
+  let last = null;
+  for (const m of text.matchAll(HANDBACK_RE)) last = { disposition: m[1], result: m[2], index: m.index + m[0].length };
+  if (!last) return null;
+  const body = text.slice(last.index);
+  const field = (name) => {
+    const fm = new RegExp(`^${name}:[ \\t]*(.*)$`, "m").exec(body);
+    return fm ? fm[1].trim() : null;
+  };
+  // A field block runs from its key line to the next `Key:` line (list items start "- ").
+  const block = (name) => {
+    const re = new RegExp(`^${name}:[ \\t]*(.*)$`, "m");
+    const fm = re.exec(body);
+    if (!fm) return null;
+    const rest = body.slice(fm.index + fm[0].length);
+    const next = /^[A-Z][A-Za-z-]*:/m.exec(rest);
+    return (fm[1] + "\n" + (next ? rest.slice(0, next.index) : rest)).trim();
+  };
+  return { ...last, field, block };
+}
+
+/** Handback rules of W1. Returns a list of problems (empty = ok). */
+function handbackProblems(role, hb, mode) {
+  const header = 'HANDBACK: header missing or invalid. End your final message with a line "HANDBACK: <Disposition> <RESULT>" (see W1).';
+  if (!hb) return [header];
+  const reviewerDisp = hb.disposition === "Reviewer";
+  const allowed = reviewerDisp
+    ? ["APPROVE", "FINDINGS", "REOPEN_REQUEST", "DEPENDENCY_REQUEST", "BLOCKED"]
+    : ["DONE", "REOPEN_REQUEST", "DEPENDENCY_REQUEST", "BLOCKED"];
+  if (!allowed.includes(hb.result)) return [header];
+  const problems = [];
+  const counts = hb.field("Counts");
+  const countsOk = counts !== null && /P1=\d+\s+P2=\d+\s+P3=\d+/.test(counts);
+  if (reviewerDisp && hb.result === "APPROVE" && !(countsOk && /P1=0\b/.test(counts))) {
+    problems.push("HANDBACK: Reviewer APPROVE needs \"Counts: P1=0 P2=<n> P3=<n>\".");
+  }
+  if (reviewerDisp && hb.result === "FINDINGS" && !countsOk) {
+    problems.push("HANDBACK: Reviewer FINDINGS needs \"Counts: P1=<n> P2=<n> P3=<n>\".");
+  }
+  if (reviewerDisp && (hb.result === "APPROVE" || hb.result === "FINDINGS") && ["review", "batch", "specialist", "learnings"].includes(mode)) {
+    if (hb.field("Bead") === null && hb.field("Phase-Review") === null) {
+      problems.push("HANDBACK: Reviewer handback needs \"Bead:\" or \"Phase-Review:\".");
+    }
+  }
+  if (role === "verifier" && reviewerDisp && (hb.result === "APPROVE" || hb.result === "FINDINGS")) {
+    if (!CMD_LINE_RE.test(hb.block("Commands") || "")) {
+      problems.push('HANDBACK: verifier needs at least one "Commands:" line "<cmd> => exit <n>".');
+    }
+  }
+  if (hb.disposition === "Engineer" && hb.result === "DONE") {
+    if (hb.block("Commands") === null || !CMD_LINE_RE.test(hb.block("Commands"))) {
+      problems.push('HANDBACK: Engineer DONE needs "Commands:" with at least one "<cmd> => exit <n>" line.');
+    }
+    const c = hb.field("Checks-After-Last-Write");
+    if (c !== "yes" && c !== "no") problems.push('HANDBACK: Engineer DONE needs "Checks-After-Last-Write: yes|no".');
+  }
+  return problems;
+}
+
+/** `MODE: <x>` label of the spawn prompt, read from the first lines of the agent transcript. */
+function readSpawnMode(path) {
+  try {
+    if (!path || !existsSync(path)) return null;
+    const fd = openSync(path, "r");
+    const buf = Buffer.alloc(65536);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    closeSync(fd);
+    const lines = buf.toString("utf8", 0, n).split("\n").slice(0, 5);
+    for (const line of lines) {
+      let obj; try { obj = JSON.parse(line); } catch { continue; }
+      const strings = [];
+      const walk = (v) => { if (typeof v === "string") strings.push(v); else if (v && typeof v === "object") Object.values(v).forEach(walk); };
+      walk(obj);
+      for (const t of strings) { const m = /^MODE: (\S+)/m.exec(t); if (m) return m[1]; }
+    }
+  } catch { /* unknown */ }
+  return null;
+}
 
 /** Role from documented `agent_type` ("oh-my-beads:worker" → "worker"). */
 function detectRole(data) {
@@ -173,6 +265,30 @@ function verifyDeliverables(directory, role, agentId, featureSlug, ctx) {
   });
 
   return { verified: results.every(r => r.passed), checks: results };
+}
+
+/** Candidate and Counts of a Reviewer handback are checked against the stored bead record (facts only). */
+function recordHandbackFacts(stateDir, hb) {
+  if (hb.disposition !== "Reviewer") return;
+  const bead = hb.field("Bead");
+  if (!bead) return;
+  const rec = readReview(stateDir, bead);
+  if (!rec) return;
+  const cand = hb.field("Candidate");
+  const counts = hb.field("Counts");
+  const issues = [];
+  if (cand && cand !== "unreported" && rec.candidate && cand !== rec.candidate) issues.push("candidate-mismatch");
+  const m = counts && /P1=(\d+)\s+P2=(\d+)\s+P3=(\d+)/.exec(counts);
+  if (m) {
+    const seats = Object.values(rec.seats_returned || {});
+    const match = seats.some((r) => r.p1 === +m[1] && r.p2 === +m[2] && r.p3 === +m[3]);
+    if (seats.length && !match) issues.push("counts-mismatch");
+  }
+  if (!issues.length) return;
+  updateReview(stateDir, bead, (r) => {
+    r.facts = r.facts || [];
+    for (const f of issues) r.facts.push({ fact: f, detail: counts || cand || "", at: new Date().toISOString() });
+  });
 }
 
 // --- Main ---
@@ -200,6 +316,7 @@ process.stdin.on("end", () => {
   if (agent) {
     agent.status = "stopped";
     agent.stopped_at = new Date().toISOString();
+    if (typeof data.agent_transcript_path === "string") agent.transcript_path = data.agent_transcript_path;
     writeJsonAtomic(trackingFile, tracking);
   }
 
@@ -261,6 +378,16 @@ process.stdin.on("end", () => {
   });
   for (const check of verification.checks.filter(c => !c.passed)) {
     warnings.push(`Deliverable check failed: ${check.name} (${check.detail})`);
+  }
+
+  // 3b. Handback block (W1): Mr.Beads sessions only, Peers only.
+  if (session.mode === "mr.beads" && !HANDBACK_EXEMPT.has(role)) {
+    const hb = parseHandback(data.last_assistant_message);
+    const mode = hb ? readSpawnMode(data.agent_transcript_path) : null;
+    warnings.push(...handbackProblems(role, hb, mode));
+    if (hb) {
+      try { recordHandbackFacts(stateDir, hb); } catch { /* facts are best effort */ }
+    }
   }
 
   // 4. Block only when something is missing; print nothing on success.
