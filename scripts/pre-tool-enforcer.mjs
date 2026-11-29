@@ -237,6 +237,8 @@ function emitDecision(decision, reason) {
 
 // --- Mr.Beads gates (spec W7) ---
 
+// shortcut: PR-17, a guard for an honest model, not a boundary. `br --json close x`, `-s closed`,
+// `br delete` or a script still get through; upgrade only if a real bypass shows up in Supervisor facts.
 const CLOSE_BYPASS_RE = /\b(?:br|bd)\s+(?:close|done)\b|\b(?:br|bd)\s+update\b[^\n]*--status[ =]closed/;
 const STATE_BRIDGE_WRITE_RE = /state-bridge\.cjs["']?\s+(?:write|clear)\b/;
 const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;

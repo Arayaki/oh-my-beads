@@ -49,8 +49,8 @@ Peers: Engineer | Architect | Reviewer | Scout | TestEngineer | TestcaseAuthor  
 |------|-----|-----------|-------|
 | Human | the user | the 3 gates, scope, cost, cancel | |
 | Supervisor | `agents/supervisor.md`, started by a hook or by the user (`/oh-my-beads:supervise`) | read state, transcripts and `.beads/`; write only its own `supervisor-<n>.md` | spawn, edit code, `reserve/claim/done/add/assign`, accept, give a verdict |
-| Lead | Master (main thread) | spawn Peers, create beads, record verdicts, call `done()`, talk to the user, update `session.json` through `state-bridge.cjs` | write source code, review code, spawn the Supervisor |
-| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, accept their own work, widen scope |
+| Lead | Master (main thread) | spawn Peers, create beads, record verdicts, call `done()`, talk to the user, update `session.json` through `state-bridge.cjs` | write source code, review code, spawn the Supervisor. A prompt rule: the hook enforces it (Edit/MultiEdit denied, Write only under `<cwd>/.oh-my-beads/`) only when Master runs as `--agent oh-my-beads:master`; on a plain main thread nothing denies a source edit, and the candidate void plus the Supervisor are what catch it |
+| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, `add` or `assign` (the enforcer denies these for every subagent), accept their own work, widen scope |
 
 A **disposition** in the spawn prompt (`DISPOSITION: Engineer|Architect|Reviewer|Scout|TestEngineer|TestcaseAuthor`) types the work. It is not a new agent file.
 
@@ -84,7 +84,7 @@ Any Peer may also return `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED`. `e
 | R2 | 3+ files, shared interface, shared-mode reservation, data format | `reviewer`, `verifier` |
 | R3 | auth, secrets, crypto, permissions, external effects, hook code | `reviewer`, `verifier`, `security-reviewer` |
 
-The hook enforces only that a plan exists and its seats returned. The Supervisor lists deviations as facts.
+The hook enforces only that a plan exists and its seats returned. The Supervisor lists deviations as facts. `Seats: none` is accepted for any risk when `Reason` is non-empty; the 20-character and R0-only rules are Master's, and the Supervisor reports a skip that breaks them. While no `msg()` has ever been seen the done gate is blind and only warns (fact `gate-blind`), so a session that never sends a message has no done gate for the main thread; a subagent is still denied.
 
 **Supervisor.** It is never spawned by Master. Three mechanisms: hook checkpoints (facts in `reviews/<id>.json` and `supervisor/<n>.facts.json`), a detached headless `claude -p --agent oh-my-beads:supervisor` run (at every `[ROUND-CLOSE]` by default, at the 3 gates when `gate` is in `supervisor.at`), and the user-run skill `/oh-my-beads:supervise`. The report is `.oh-my-beads/history/<feature>/supervisor-<n>.md`: facts, findings (P1-P3), open questions, no verdicts. Master shows the report path at the next gate and answers every P1 item.
 

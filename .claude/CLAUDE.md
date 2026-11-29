@@ -128,7 +128,7 @@ Additional state files (system-level):
 - `project-memory.json` — auto-detected tech stack, hot paths, directives, notes (Project Memory)
 - `injected-skills.json` — tracks which skills have been injected this session (Skill Injector dedup)
 
-Mr.Beads session directory `sessions/{sessionId}/` (hook-owned: the enforcer denies `Write`/`Edit`/`MultiEdit` there for every role; Master updates `session.json` with `state-bridge.cjs`):
+Mr.Beads session directory `sessions/{sessionId}/` (hook-owned: the enforcer denies `Write`/`Edit`/`MultiEdit` there for every role, and a subagent's `Bash` that writes there or runs `state-bridge.cjs write|clear`; `state-bridge.cjs write` ignores `mode`/`active` in `--data` unless `--allow-mode`. The Bash check is a guard for an honest model, not a sandbox; Master updates `session.json` with `state-bridge.cjs`):
 - `reviews/{bead-id}.json` — per-bead review state: plan, seats returned, frozen candidate hash, decision, void flag, AP flags (`scripts/review-state.mjs`)
 - `hook-health.json` — `msg_seen` counter (done gate warns instead of denying when no `msg` was ever seen), polling counter
 - `supervisor.json`, `supervisor/{n}.facts.json|pid|log` — Supervisor runs started by `scripts/supervisor-launch.mjs`
@@ -229,7 +229,7 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 | Agent | Write | Edit | Agent | beads_village mutations | Notes |
 |-------|-------|------|-------|------------------------|-------|
-| Master (Lead) | `<cwd>/.oh-my-beads/` only | NO | YES (only spawner) | init/add/ls/show/done/assign/graph/bv_plan/bv_insights/reservations/doctor/msg/inbox | Records ACCEPT / CHANGES_REQUESTED / BLOCKED; delegates all code |
+| Master (Lead) | `<cwd>/.oh-my-beads/` only (prompt rule; hook-enforced only when Master runs as `--agent oh-my-beads:master`) | NO (same condition) | YES (only spawner) | init/add/ls/show/done/assign/graph/bv_plan/bv_insights/reservations/doctor/msg/inbox | Records ACCEPT / CHANGES_REQUESTED / BLOCKED; delegates all code |
 | Scout | CONTEXT.md only | NO | NO | none | Read-only exploration (Mr.Beads) |
 | Fast Scout | BRIEF.md only | NO | NO | none | Rapid analysis, writes BRIEF.md (Mr.Fast) |
 | Architect | plans/ only | NO | NO | none | Proposes beads, Master `add()`s |

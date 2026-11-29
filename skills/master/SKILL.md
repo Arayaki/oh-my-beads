@@ -404,8 +404,9 @@ Jump to Phase 2 with inline planning:
      7. CHANGES_REQUESTED → resume the same Worker (see Phase 6; max 2 retries)
    ```
    A Worker `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED` is answered by Master: fix the premise, spawn the missing
-   owner, or decide. A tests-for-bead need is a `test-engineer` spawn (`DISPOSITION: TestEngineer`, `BEAD`), after the
-   Worker's `[DONE]`, on the same candidate.
+   owner, or decide. A tests-for-bead need is a `test-engineer` spawn (`DISPOSITION: TestEngineer`, `BEAD`), before
+   `[REVIEW-PLAN]`, so its test files are part of the frozen candidate. A test-engineer write into a reserved path after
+   `[REVIEW-PLAN]` voids the candidate and needs `[REVIEW-PLAN]` with `Round + 1`.
 
    **Parallel Mode (Swarming):**
    Invoke the swarming skill for orchestrated parallel execution:
@@ -435,7 +436,7 @@ Jump to Phase 2 with inline planning:
 
    | Risk | Typical bead | Seats (minimum) | Skip | `done()` accepts |
    |------|--------------|-----------------|------|------------------|
-   | R0 | docs, comments, config text, container or epic bead; at most 1 reserved file (`review.skipMaxFiles`); no code behavior | none | yes, with a `Reason` of at least 20 characters | `[ACCEPT]` with `Seats-Returned: SKIPPED` |
+   | R0 | docs, comments, config text, container or epic bead; at most 1 reserved file (`review.skipMaxFiles`); no code behavior | none | yes, with a `Reason` of at least 20 characters (a rule for Master: the hook checks only that `Reason` is not empty, the Supervisor lists a short one) | `[ACCEPT]` with `Seats-Returned: SKIPPED` |
    | R1 | single code bead, no shared interface | `reviewer` | no | `reviewer` returned `APPROVE`, or `FINDINGS` with `P1=0` and each finding ruled |
    | R2 | 3+ files, shared interface, shared-mode reservation, data format or migration | `reviewer`, `verifier` | no | both seats returned this round, `P1=0`; `verifier` lists at least one `<cmd> => exit <n>` |
    | R3 | auth, secrets, crypto, permissions, external effects, hook or enforcement code | `reviewer`, `verifier`, `security-reviewer` | no | all three returned this round, `P1=0` |
