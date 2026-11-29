@@ -45,4 +45,4 @@ Simulated hook stdin (`node scripts/pre-tool-enforcer.mjs`, session `mr.beads`, 
 
 RR-03 is covered by a deterministic stale-wrapper test, not by a load test. Live Supervisor run and `br` re-import of a hand-edited JSONL are still unchecked.
 
-Pushed head: see the last line of the PR comment / final report (the log is committed in the head it names, so the sha is recorded in the report artifacts).
+Pushed: fixes, tests and docs in `c5149bc7882eb01c3fe6e296ef4d4a59a9f3ff74` (`origin/feat/slp-workflow`, fast-forward from `7db3490`). This log was added to that commit's successor, which only edits this file; its sha is the PR head and is in the report artifacts.
