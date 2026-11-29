@@ -1,6 +1,6 @@
 # Design spec: Supervisor-Lead-Peer (SLP) workflow for Mr.Beads
 
-Status: R2 draft, revised after spec review (`.oh-my-beads/history/slp-adaptation/spec-review.md`, fixes in `spec-fix-log.md`), 2026-11-30. Branch `feat/slp-workflow` (off `update/claude-code-2026-11` @ 6262c4e).
+Status: R2 draft, revised after spec review (`.oh-my-beads/history/slp-adaptation/spec-review.md`, fixes in `spec-fix-log.md`) and patched after the re-review (`spec-rereview.md`, live results in `spike-results.md`, changes in `spec-patch-log.md`), 2026-11-30. Branch `feat/slp-workflow` (off `update/claude-code-2026-11` @ 6262c4e).
 Scope: Mr.Beads (full mode) of Oh-My-Beads (OMB). Docs, skill prompts, agent files, hooks. Mr.Fast is out of scope: no Mr.Fast file (`agents/executor.md`, `agents/fast-scout.md`, `skills/mr-fast`, `skills/fast-scout`) is edited.
 Inputs: `.oh-my-beads/history/slp-adaptation/plan-review.md` (4 P1, 7 P2, 5 P3), SLP source (`duongvm57/paseo-slp-plugin`, `src/roles/*`, `src/references/{orchestration,review-gates,anti-patterns,peer-tactics}.md`, `docs/architecture.md`), the OMB tree at 6262c4e, Claude Code notes in `.oh-my-beads/context/claude-code-2026-11/`.
 Rule for this spec: Appendix W is frozen. Lanes copy it verbatim. If a lane needs a new string, it asks the integrator; it does not invent one.
@@ -10,7 +10,7 @@ Rule for this spec: Appendix W is frozen. Lanes copy it verbatim. If a lane need
 | Piece | Decision |
 |---|---|
 | Roles | Human > Supervisor (observes) ; Lead = Master ; Peers = the other 11 existing agent files. One new file, `agents/supervisor.md`, makes 13. Peer work is typed by a **disposition** in the spawn prompt, not by file. |
-| Supervisor | Not spawned by Master. Three mechanisms: hook checkpoints (facts), a detached headless `claude -p --agent oh-my-beads:supervisor` at the 3 gates and at every round close, and a user-run skill `/oh-my-beads:supervise` (forked to the Supervisor agent). |
+| Supervisor | Not spawned by Master. Three mechanisms: hook checkpoints (facts), a detached headless `claude -p --agent oh-my-beads:supervisor` at every round close (default) and at the 3 gates (opt-in, R-06), and a user-run skill `/oh-my-beads:supervise` (forked to the Supervisor agent). |
 | Spawning | Only Master spawns Peers. `Agent` is withheld from scout, architect, reviewer (file + hook). Their fan-outs move into Master's skill. |
 | Verdicts | Reviewer: `APPROVE` or `FINDINGS` (P1..P3). Master: `ACCEPT`, `CHANGES_REQUESTED`, `BLOCKED`. `PASS/MINOR/FAIL` removed from review flow. |
 | Done gate | `done()` is refused by a PreToolUse hook unless Master recorded `ACCEPT` bound to a candidate frozen by Master's `[REVIEW-PLAN]` message and not voided by a later write. |
@@ -24,7 +24,7 @@ Goals
 1. Independent judgment: the party that accepts is never the party that wrote, and the observer is not Master's child.
 2. No false completion: `done()` needs a verdict bound to an exact candidate (SLP anti-patterns 6, 7, 16).
 3. One vocabulary for handbacks and verdicts, parsed by hooks, not by prose.
-4. Cheap: the Supervisor adds `3 + <number of phases>` model calls per feature by default (3 gates, one round close per phase), each capped by `supervisor.maxBudgetUsd`. No second memory, no heartbeat machinery.
+4. Cheap: the Supervisor adds `<number of phases>` model calls per feature by default (one round close per phase). With `gate` turned on it adds `2 + 2 x <number of phases>` (Gate 1 once, Gate 2 once, Gate 3 once per phase, plus the round closes). Each call is capped by `supervisor.maxBudgetUsd`. No second memory, no heartbeat machinery.
 
 Non-goals
 - No new HITL gates. The 3 gates stay. No change to the 7 phases or their order.
@@ -61,8 +61,8 @@ Why not a Master-spawned subagent (mechanism 1): Master would pick its prompt, i
 | # | Mechanism | Trigger | What it does | Master's duty |
 |---|---|---|---|---|
 | 2 | Hook checkpoints | every relevant tool event | Measure facts: verdict present, candidate frozen and not voided, scope respected, risk selection against the 4.4 table, stall age, retries, AP counters (section 6). Write them to `reviews/<id>.json` and `supervisor/<n>.facts.json` (both in the session state dir, W4). | none: hooks read files Master does not own |
-| 3 | Detached headless run | `PreToolUse` on `AskUserQuestion` whose first question line starts `GATE <1|2|3>`; `[ROUND-CLOSE]` msg (every phase, final phase included) | `scripts/supervisor-launch.mjs` starts `claude -p --agent oh-my-beads:supervisor ...` detached. Result: `.oh-my-beads/history/<feature>/supervisor-<n>.md`. | Show the report path in the gate question, answer every `P1` item, then ask. The hook refuses the gate question until the report is terminal (bounded wait, 2.3). |
-| 4 | User-run skill | user types `/oh-my-beads:supervise [session-dir] [relay <text>]` in a second terminal | Skill has `context: fork` and `agent: oh-my-beads:supervisor`, so tool limits come from the agent file and the role table (W7). Same protocol as the headless run. Without argument it finds the Master's state dir: the newest `~/.oh-my-beads/projects/<hash>/sessions/*/session.json` with `active: true` and `mode: mr.beads`; otherwise it asks the user for the path. `relay <text>` sends one `[RELAY] <n>` msg (the only msg the Supervisor may send) with the text as `Human-verbatim:`. | Read `inbox()` at every gate and phase change; treat `[RELAY]` as a Human instruction only for lines marked `Human-verbatim:`. |
+| 3 | Detached headless run | `[ROUND-CLOSE]` msg (every phase, final phase included; default); `PreToolUse` on `AskUserQuestion` whose first question line starts `GATE <1|2|3>` (opt-in, `gate` in `supervisor.at`) | `scripts/supervisor-launch.mjs` starts `claude -p --agent oh-my-beads:supervisor ...` detached. Result: `.oh-my-beads/history/<feature>/supervisor-<n>.md`. | Show the report path in the gate question, answer every `P1` item, then ask. With `gate` on, the hook refuses the gate question until the report is terminal (bounded wait, 2.3). |
+| 4 | User-run skill | user types `/oh-my-beads:supervise [session-dir] [relay <text>]` in a second terminal | Skill has `context: fork` and `agent: oh-my-beads:supervisor`, so tool limits come from the agent file and the role table (W7). Same protocol as the headless run. Without argument it finds the Master's state dir: the newest `~/.oh-my-beads/projects/<hash>/sessions/*/session.json` with `active: true` and `mode: mr.beads`; otherwise it asks the user for the path. `relay <text>` sends one `[RELAY] <n>` msg (the only msg the Supervisor may send) with the text as `Human-verbatim:`. | Read `inbox(thread=...)` or `inbox(unread=true)` at every gate and phase change (messages go to `all`, W2); treat `[RELAY]` as a Human instruction only for lines marked `Human-verbatim:`. |
 
 Rejected: mechanism 5 (`claude --bg` polling: SLP anti-pattern 10, worktree isolation hides uncommitted state) and 6 (agent teams: experimental, flag breaks Peer spawning, `.oh-my-beads/context/claude-code-2026-11/agents.md:104-116`).
 
@@ -70,23 +70,23 @@ Rejected: mechanism 5 (`claude --bg` polling: SLP anti-pattern 10, worktree isol
 
 - Launcher (lane C, `scripts/supervisor-launch.mjs`) builds the brief from a fixed template plus file paths. Master supplies no text. The brief states outcome and authority, not a conclusion (SLP anti-pattern 20; peer-tactics "progressive disclosure").
 - Inputs, all read-only: `supervisor/<n>.facts.json` (primary), `reviews/*.json`, `session.json`, the main `transcript_path` from the hook input and each Peer's `agent_transcript_path` (stored by SubagentStop; the brief says to grep them for the facts-file keys, not read them whole, because a multi-MB transcript can exhaust the budget and end the run `PARTIAL`), `.beads/issues.jsonl`, `.oh-my-beads/history/<feature>/*`, `git diff --stat`.
-- Command: see W9. It uses `--strict-mcp-config` (no beads MCP in the child, so no second `init`, no identity side effects), `--permission-mode dontAsk`, `--permission-prompts none`, `--allowedTools` limited to Read, Grep, Glob, `Write(.oh-my-beads/history/*/supervisor-*.md)`, `Bash(git diff *)`, `Bash(git log *)`, `Bash(git status *)`, `Bash(br list *)`, `Bash(br show *)`; `--disallowedTools Agent AskUserQuestion` (`dontAsk` already refuses `Edit`, which is not in the allow list); `--no-session-persistence`; `--max-budget-usd` from config, `--max-turns 25` (accepted by 2.1.323, spike S5), `--model` from `models.supervisor`.
+- Command: see W9. It uses `--strict-mcp-config` (no beads MCP in the child, so no second `init`, no identity side effects), `--permission-mode dontAsk`, `--permission-prompts none`, `--allowedTools` limited to Read, Grep, Glob, `Write(.oh-my-beads/history/*/supervisor-*.md)`, `Bash(git diff *)`, `Bash(git log *)`, `Bash(git status *)`, `Bash(br list *)`, `Bash(br show *)`; `--disallowedTools Agent AskUserQuestion` (`dontAsk` already refuses `Edit`, which is not in the allow list); `--no-session-persistence`; `--max-budget-usd` from config, `--max-turns 25` (accepted by 2.1.323, spike S5; the real turn cap, because agent-file `maxTurns` is not shown to apply to a `--agent` main thread, U14), `--model` from `models.supervisor`.
 - Recursion guard: the child inherits `OMB_SUPERVISOR_RUN=1` and `OMB_AGENT_ROLE=supervisor`. Every hook script exits with no output when `OMB_SUPERVISOR_RUN=1`, except `pre-tool-enforcer.mjs`, which then applies the `supervisor` role table. Reason: SessionStart, Stop and SessionEnd hooks would otherwise treat the child as a new OMB session and rewrite `session.json`.
 - Plugin loading: `--plugin-dir "${CLAUDE_PLUGIN_ROOT}"` so the child uses the same plugin copy as the parent. A `--plugin-dir` copy shadows an installed one of the same name (`plugins.md:81-82`), so there is one copy.
 - Cancel: the PID is stored in `supervisor/<n>.pid`; `skills/cancel` and `session-end.mjs` kill it.
-- Defaults: `supervisor.at = ["gate","round"]`, `supervisor.timeoutSec = 180`, `supervisor.maxBudgetUsd = 1`, `models.supervisor = "opus"`. Off switch: `supervisor.at = []` (W6).
+- Defaults: `supervisor.at = ["round"]` (R-06: the gate wait, U11, and the nested run, U1, are not yet seen working in an interactive session; flip the default to `["gate","round"]` only after both are seen once in a logged-in TUI run, an owner action), `supervisor.timeoutSec = 180`, `supervisor.maxBudgetUsd = 1`, `models.supervisor = "opus"`. Off switch: `supervisor.at = []` (W6).
 
 ### 2.3 Gate handshake (bounded wait)
 
 1. Master prepares gate N and calls `AskUserQuestion` whose first question line starts `GATE N`.
-2. Hook (match: `^GATE ([123])\b` on the first line of the question text, `tool_input.questions[0].question`, falling back to `tool_input.question`; a question without a `GATE` first line never triggers a run, even if it quotes one; shape unverified, U3): if `supervisor.at` has `gate` and no run exists for `gate-N`, the launcher first runs a synchronous pre-flight (binary resolves, `claude auth status` reports logged in, hard limit 2 s). On pre-flight failure it writes the `FAILED` stub with the reason and the hook **allows** the call at once (no deny, no sleep). Otherwise it launches the run (detached), then **denies** the call with `Supervisor run <n> started for gate-N; retry in 20s (timeout in <s>s)` and records `denials` in `supervisor.json`.
-3. Master waits (one `Bash sleep 20`) and retries. At most `ceil(timeoutSec/20)` denials. After `timeoutSec`, the hook writes a stub report with `Status: TIMEOUT` and allows the call.
+2. Hook (match: `^GATE ([123])(?: (\d+))?\b` on the first line of the question text, `tool_input.questions[0].question`, falling back to `tool_input.question` and, if neither exists, the first string value of `tool_input` (R-17a); a question without a `GATE` first line never triggers a run, even if it quotes one; shape unverified, U3). `<N>` is the gate and `<k>` an optional counter (default 1): Gate 3 runs once per phase, so Master writes `GATE 3 <phase>`; a Gate 2 revision writes `GATE 2 <revision>`. A run is keyed `gate-<N>-<k>`; a repeated key reuses its run and report, a new key starts a new run (R-04). If `supervisor.at` has `gate` and no run exists for the key, the launcher first runs a synchronous pre-flight (binary resolves, and either `claude auth status` reports logged in or one of `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` is set; doctor shows which test passed, R-16; hard limit 2 s). On pre-flight failure it writes the `FAILED` stub with the reason and the hook **allows** the call at once (no deny, no sleep). Otherwise it launches the run (detached), then **denies** the call with `Supervisor run <n> started for gate-<N>-<k>; retry in 20s (timeout in <s>s)` and records `denials` in `supervisor.json`.
+3. Master waits (one `Bash sleep 20`) and retries. At most `ceil(timeoutSec/20)` denials. The launcher wrapper (W9) kills the child at `timeoutSec` and writes the terminal status itself (`COMPLETE`, `PARTIAL`, `FAILED` on early child exit, or a `TIMEOUT` stub after the kill), so the hook only reads `supervisor.json`; it never waits longer than `timeoutSec` and allows the call once the status is terminal.
 4. When the run is terminal (`COMPLETE`, `PARTIAL`, `FAILED`, `TIMEOUT`), the hook allows the call only if the question text contains the report path `supervisor-<n>.md`, and, when `P1-Count` > 0, the line `SUPERVISOR-P1-RESPONSE:` followed by one `S<n>-F<k>: ACT|REJECT|ESCALATE - <reason>` line per P1 finding. Otherwise it denies with what is missing.
 5. A missing `claude` binary or an expired login makes the run `FAILED` in the pre-flight (step 2). The gate is never blocked by infrastructure; the report shows `Status: FAILED` to the user.
 
-This relies on Claude Code retrying an `AskUserQuestion` that a hook denied, without stopping the turn or asking the user. That is unverified (U11). If it is false, set `supervisor.at = ["round"]`. The wait is bounded by a terminal state the hook writes itself, so it is not the polling debt of SLP anti-pattern 10. It is a deviation from "show at the next gate"; see Challenge C2.
+This relies on Claude Code retrying an `AskUserQuestion` that a hook denied, without stopping the turn or asking the user. That is unverified (U11), which is why `gate` is opt-in (R-06); the default `["round"]` never denies a gate question. The wait is bounded by a terminal state the hook writes itself, so it is not the polling debt of SLP anti-pattern 10. It is a deviation from "show at the next gate"; see Challenge C2.
 
-Round close (`supervisor.at` contains `round`, default): Master sends `[ROUND-CLOSE] <feature> <k>` after every phase, the final phase included, so execution (Phases 5-6.5) is observed; the hook launches a run and does not block. The report is shown at the next gate question, or in the Phase 7 summary for the final phase (a run still `running` there is listed as running). Unanswered `P1` items in a round report block the next gate question the same way as in step 4.
+Round close (`supervisor.at` contains `round`, the default): Master sends `[ROUND-CLOSE] <feature> <k>` after every phase, the final phase included, so execution (Phases 5-6.5) is observed; the hook launches a run and does not block. The report is shown at the next gate question, or in the Phase 7 summary for the final phase (a run still `running` there is listed as running). Unanswered `P1` items in a round report block the next gate question the same way as in step 4, but only when `gate` is in `supervisor.at`; with the default `["round"]` Master shows the report path and answers the `P1` items by prompt rule (no deny).
 
 ## 3. Dispositions and handback contracts
 
@@ -157,7 +157,7 @@ Definition (frozen in W3): `candidate = "sha256:" + hex(sha256(manifest))`. The 
 Lifecycle (state in `reviews/<id>.json`, one file per bead, W4). The freeze trigger is Master's `[REVIEW-PLAN] <id>` message. It exists on every path: R0 skip, first review, and re-review after `SendMessage`. It is not an `Agent` spawn (S-01).
 1. Worker `reserve(paths, mode, region, reason="bead:<id>")` is seen by PostToolUse. The hook records only the paths granted in `tool_response` (a refused or partly granted reservation records only what was granted; shape unverified, U13). The bead file is created with status `open`.
 2. Worker `Write`/`Edit`/`MultiEdit` calls are logged per bead by `agent_id` (PostToolUse already tracks `files_modified`; this adds the bead key and digest). Writes by any agent to an exclusive path of a bead are logged in that bead's file too.
-3. Master sends `[REVIEW-PLAN] <id>` with `Round: <n>` (W2), `n = 1` for the first plan and `previous round + 1` after that. PostToolUse on that `msg` computes the candidate, stores it with `frozen_at` and the round, sets status `frozen`, clears the void and clears `seats_returned`. It returns the hash in `additionalContext` (`Candidate frozen: <id> round <n> sha256:...`; delivery unverified, U4) and it is in `reviews/<id>.json` (Master can `Read` it; state files are denied for writes only). Master puts the hash in the seat prompt as `CANDIDATE: sha256:<hex>` (W10) and quotes it in `[ACCEPT]`. Then Master spawns the seats. The `PreToolUse(Agent)` hook only checks that the plan exists, status is `frozen`, and the seat is in the plan seats (W7). For `R0`, `[ACCEPT]` follows the plan directly: no seat is spawned and the hash from step 3 is the one quoted.
+3. Master sends `[REVIEW-PLAN] <id>` with `Round: <n>` (W2), `n = 1` for the first plan and `previous round + 1` after that. PostToolUse on that `msg` computes the candidate, stores it with `frozen_at` and the round, sets status `frozen`, clears the void and clears `seats_returned`. It returns the hash in `additionalContext` (`Candidate frozen: <id> round <n> sha256:...`; delivery confirmed at CLI level as a system reminder on the next turn, U4, but a model may overlook it, so the file and the done-gate deny text carry the hash too) and it is in `reviews/<id>.json` (Master can `Read` it; state files are denied for writes only). Master puts the hash and the round in the seat prompt as `CANDIDATE: sha256:<hex>` and `ROUND: <n>` (W10) and quotes the hash in `[ACCEPT]`. Then Master spawns the seats. The `PreToolUse(Agent)` hook only checks that the plan exists, status is `frozen`, and the seat is in the plan seats (W7). For `R0`, `[ACCEPT]` follows the plan directly: no seat is spawned and the hash from step 3 is the one quoted.
 4. Void rule: after `frozen`, any write by that bead's `agent_id`, or any write by anyone to an **exclusive** path of the bead, sets `review_voided = true` with `void.by/path/at`. Writes by other agents to a **shared** path do not void. A voided candidate needs a new `[REVIEW-PLAN]` round before `done()`.
 5. `done()` hook recomputes the hash from disk for exclusive paths and compares. This also catches edits made through `Bash` (`sed -i`) that PostToolUse cannot see. Shared paths rely on the edit log only (a Bash edit to a shared file is an unverified gap, section 11).
 6. After `CHANGES_REQUESTED`, the next write by the Worker sets status `rewriting` without voiding. Master then sends `[REVIEW-PLAN] <id>` with `Round: <n+1>` (new candidate, new void state). A seat verdict whose round is not the current round, or that arrives while status is not `frozen`, is ignored and counted as a fact (it cannot satisfy the done gate).
@@ -186,11 +186,11 @@ Gate logic (active `session.mode == "mr.beads"` only; Mr.Fast and inactive sessi
 | every seat in `seats` has a verdict recorded in the current round (`seats_returned.<seat>.round == round`) with `P1=0`, or `seats` is `none` and `plan_reason` is non-empty | `DONE-GATE: seat <name> missing or P1>0 for <id>` |
 | `[ACCEPT]` body `Candidate:` equals the stored candidate | `DONE-GATE: ACCEPT bound to a different candidate for <id>` |
 
-`enforce.doneGate` (W6): `deny` (default), `warn` (adds context only), `off`. A hook failure (bad JSON, missing file) allows and logs; the gate must not strand a session.
+`enforce.doneGate` (W6): `deny` (default), `warn` (adds context only), `off`. A hook failure (bad JSON, missing file) allows and logs; the gate must not strand a session. One case is not a failure but would strand Master: the PostToolUse record is never written (U13: the `msg`/`reserve` shapes are unverified, or the 5 s PostToolUse limit killed the hook). So PostToolUse increments `msg_seen` in `<S>/hook-health.json` for every MCP `msg` it parses. If `msg_seen` is 0 when `done()` is called, the gate runs in `warn` mode for that call and adds fact `gate-blind` (R-07). A candidate recorded as `unhashed` (W3 overrun) also warns instead of denying.
 Also denied for every role while a Mr.Beads session is active: `Bash` commands that close beads outside `done` (`br close`, `bd close`, `br update ... --status closed`, `bd done`). Pattern in W7.
-State files are hook-owned: `getSystemRoot()` paths are denied for `Write/Edit/MultiEdit` by every role including Master. Today Master's `fileRestriction` regex `(?:^|[/\\])\.oh-my-beads[/\\]` also matches `~/.oh-my-beads/projects/<hash>/reviews/<id>.json`, so Master could forge a record (Challenge C4). The new rule: Master may write only under `<cwd>/.oh-my-beads/` and never under the system root. This protects against drift and accident. A Master using `Bash` to write files is outside what hooks can fully stop (section 11).
+State files are hook-owned: paths under `getProjectStateRoot(cwd)` (the `projects/<hash>/` tree) are denied for `Write/Edit/MultiEdit` by every role including Master. The rest of `getSystemRoot()` (`config.json`, `setup.json`, global `skills/`) stays writable so `learn this` and config edits keep working (R-12). Today Master's `fileRestriction` regex `(?:^|[/\\])\.oh-my-beads[/\\]` also matches `~/.oh-my-beads/projects/<hash>/reviews/<id>.json`, so Master could forge a record (Challenge C4). The new rule: Master may write only under `<cwd>/.oh-my-beads/` and never under the project state root. This protects against drift and accident. A Master using `Bash` to write files is outside what hooks can fully stop (section 11).
 
-`session.json` is the one hook-owned file Master must change (Phase 0 `feature_slug`, phase updates). Master does that through `node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase <phase> --session-id <id> --data '<json>'` via `Bash`, which the state-owner rule does not block (it matches `Write/Edit/MultiEdit` only). Lane B edits `skills/master` and `skills/cancel` to use it (`skills/cancel` also stops reading the legacy `.oh-my-beads/state/session.json`). All state files of one session, `session.json`, `reviews/`, `supervisor.json`, `supervisor/`, live in the same directory: `resolveStateDir(cwd, hookInput).stateDir` (W4). It assumes subagent hooks carry the parent's `session_id` (U16).
+`session.json` is the one hook-owned file Master must change (Phase 0 `feature_slug`, phase updates). Master does that through `node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase <phase> --session-id <id> --data '<json>'` via `Bash`, which the state-owner rule does not block (it matches `Write/Edit/MultiEdit` only). Lane B edits `skills/master` and `skills/cancel` to use it (`skills/cancel` also stops reading the legacy `.oh-my-beads/state/session.json`). All state files of one session, `session.json`, `reviews/`, `supervisor.json`, `supervisor/`, live in the same directory: `resolveStateDir(cwd, hookInput).stateDir` (W4). It assumes subagent hooks carry the parent's `session_id` (U16, confirmed). Master learns the id from the line `OMB-STATE: session_id=<id> dir=<S>` that `scripts/session-start.mjs` adds to its `additionalContext` (R-09; `$CLAUDE_SESSION_ID` is not a documented variable).
 
 ### 4.4 Review selection (decision 7, plan-review P2-5)
 
@@ -206,7 +206,7 @@ Each bead carries `Risk: R0|R1|R2|R3` and `Disposition:` in its description, set
 |---|---|---|---|---|
 | R0 | docs, comments, config text, container or epic bead; at most `review.skipMaxFiles` (1) reserved file; no code behavior | none | yes, `Reason` (non-empty for the hook; at least 20 characters is a Supervisor fact) | `ACCEPT` with `Seats-Returned: SKIPPED`, plus the reason. Supervisor lists every skip. |
 | R1 | single code bead, no shared interface | `reviewer` | no | `ACCEPT` after `reviewer` returned `APPROVE`, or `FINDINGS` with `P1=0` and each finding ruled |
-| R2 | 3 or more files, shared interface, shared-mode reservation, data format or migration | `reviewer`, `verifier` | no | both seats returned in this round, `P1=0`; `verifier` lists at least one command with exit code (checked by `subagent-stop.mjs` for a `verifier` handback) |
+| R2 | 3 or more files, shared interface, shared-mode reservation, data format or migration | `reviewer`, `verifier` | no | both seats returned in this round, `P1=0`; `verifier` lists at least one command with exit code (checked by `subagent-stop.mjs` for every `verifier` handback) |
 | R3 | auth, secrets, crypto, permissions, external effects, hook or enforcement code | `reviewer`, `verifier`, `security-reviewer` | no | all three seats returned in this round, `P1=0` |
 
 Rules:
@@ -245,7 +245,7 @@ Phase numbers and gates are unchanged. "Master" below means the Master skill (`s
 | 6 Batch verification | Reviewer runs full build, test, lint | `verifier` seat spawned by Master on the phase candidate. Result `APPROVE`/`FINDINGS` plus `Commands`. Failure -> identify the bead(s) and resume the Worker(s); max 2 iterations. |
 | 6.5 Full review | Reviewer (full-review mode) spawns 3 specialists | Master spawns the seats directly (4.4 table). `skills/reviewer` keeps the specialist prompts (`references/review-agent-prompts.md`) as seat instructions; its "full-review mode that spawns" text is removed. Master creates the beads from `FINDINGS`. |
 | Round close | loop back to Phase 3 if not final | If `supervisor.at` has `round` (default): send `[ROUND-CLOSE] <feature> <k>` after every phase, the final one too. |
-| 7 Summary + compounding | Master + compounding skill spawns 4 agents on `executor` | The 4 analysis agents run on `explorer` with `model="sonnet"` (Scout disposition: facts, inferences, unknowns), because `executor` is an Engineer with write tools and Mr.Fast only. Learnings gain an `anti_patterns:` list (AP ids hit). WRAP-UP lists each `supervisor-<n>.md`, its P1 answers, and every R0 skip. |
+| 7 Summary + compounding | Master + compounding skill spawns 4 agents on `executor` | The 4 analysis agents run on `explorer` with `model="sonnet"` (Scout disposition: facts, inferences, unknowns), because `executor` is an Engineer with write tools and Mr.Fast only. Learnings gain an `anti_patterns:` list (AP ids hit). WRAP-UP lists each `supervisor-<n>.md`, its P1 answers, and every R0 skip. Verify closure with `br list --json` filtered by status, or `.beads/issues.jsonl`, not only `ls(status="open")`, which returned nothing for an open issue in the spike (U18); lane B edits `skills/master` (lines 394, 460) and `skills/swarming` (line 247). |
 
 Cancel (`skills/cancel`): also stop a running Supervisor (kill PID from `supervisor/<n>.pid`, mark `supervisor.json` status `FAILED reason=cancelled`) and delete `reviews/` for the session.
 
@@ -310,14 +310,14 @@ Everything else stays where it is (AGENTS.md, `.claude/CLAUDE.md`, project-memor
 | # | Decision | Challenge | Evidence | Proposed |
 |---|---|---|---|---|
 | C1 | TestcaseAuthor "on test-engineer or architect with a write limit" | Only `architect` is enforceable. `test-engineer` may write any test file, and test files are code. | `pre-tool-enforcer.mjs` `test-engineer.fileRestriction` allows `*.test.*`, `tests/`; `architect.fileRestriction` allows only `.oh-my-beads/plans/` | TestcaseAuthor runs on `architect` only. |
-| C2 | Supervisor launched "at the 3 gates ... Master must show and answer at the next gate" | A report that arrives after the gate question cannot inform the user's decision, and "next gate" lags a whole phase. | Gate questions are blocking `AskUserQuestion` calls (`skills/master/SKILL.md:177,207`) | Gate runs wait (bounded, 2.3). Round-close runs follow the original "next gate" rule. If the wait is unwanted: `supervisor.at = ["round"]` plus a Master rule to show the last report at the next gate. |
-| C3 | (same) The gate wait is a hook deny and retry loop | It can cost up to 9 denied calls at the default timeout, and Master spends turns on `sleep`. | `ceil(180/20) = 9` | Cap is `supervisor.timeoutSec`; the retry text is exact; users who dislike it set `supervisor.at = ["round"]`. No documented hook can pause a tool call for minutes, so a deny and retry is the only option found. |
-| C4 | Hook state is "file Master does not own" | Master can write it today. | Master `fileRestriction` regex matches `~/.oh-my-beads/...` (`pre-tool-enforcer.mjs:49`) | Tighten to `<cwd>/.oh-my-beads/`; deny system-root writes for all roles; Master updates `session.json` through `state-bridge.cjs` (4.3). |
+| C2 | Supervisor launched "at the 3 gates ... Master must show and answer at the next gate" | A report that arrives after the gate question cannot inform the user's decision, and "next gate" lags a whole phase. | Gate questions are blocking `AskUserQuestion` calls (`skills/master/SKILL.md:177,207`) | Gate runs wait (bounded, 2.3) when `gate` is in `supervisor.at`; that is opt-in. Round-close runs follow the original "next gate" rule and are the default (R-06): Master shows the last report at the next gate. |
+| C3 | (same) The gate wait is a hook deny and retry loop | It can cost up to 9 denied calls at the default timeout, and Master spends turns on `sleep`. | `ceil(180/20) = 9` | Cap is `supervisor.timeoutSec`; the retry text is exact; the default is `supervisor.at = ["round"]`, so only users who opt in to `gate` see it. No documented hook can pause a tool call for minutes, so a deny and retry is the only option found. |
+| C4 | Hook state is "file Master does not own" | Master can write it today. | Master `fileRestriction` regex matches `~/.oh-my-beads/...` (`pre-tool-enforcer.mjs:49`) | Tighten to `<cwd>/.oh-my-beads/`; deny project-state-root writes for all roles; Master updates `session.json` through `state-bridge.cjs` (4.3). |
 | C5 | "PASS/MINOR/FAIL removed everywhere" | doctor/setup use PASS as a health status (36 hits) and command results use PASS/FAIL. Deleting those breaks unrelated output. | `grep -c` on `skills/setup`, `skills/doctor` | Remove review verdicts only; command results become exit codes; health statuses stay (4.1). |
 | C6 | `done()` hook is the gate | A bead can be closed through `Bash` (`br close`). | `br` is on PATH; `.beads/` is a br store | Add a Bash deny pattern while a Mr.Beads session is active (W7). |
 | C7 | Done gate "must not depend on role detection" | The sender check for `[ACCEPT]` ("main thread") relies on the absence of `agent_id`. | Documented: `agent_id`/`agent_type` present inside subagents (`hooks.md:22`). The absence rule is not tested. | Unverified item U6 in section 11. If false, add a `Lead: master` line to the `[ACCEPT]` body (a W2 change) and require it plus no `agent_id`. |
 
-## 10. Spike (run 2026-11-30, Claude Code 2.1.323, no billable call made)
+## 10. Spike (run 2026-11-30, Claude Code 2.1.323, no billable call made; partly superseded by the live results in `spike-results.md`, see the status column in section 11)
 
 Machine: `/home/nhatsang/Working/Code/OhMyBeads` at `feat/slp-workflow`. All commands exit before any API request, so cost was zero.
 
@@ -338,32 +338,32 @@ Conclusions
   `claude auth login` (or `claude setup-token` and `export CLAUDE_CODE_OAUTH_TOKEN=...`), then
   `cd /home/nhatsang/Working/Code/OhMyBeads && claude --plugin-dir . -p --agent oh-my-beads:explorer --max-budget-usd 0.05 --no-session-persistence "Reply with the single word ok"`.
   Expected: `ok`, exit 0. Until this runs, the supervisor launch path is unproven end to end, and the launcher must treat a failed start as `Status: FAILED` (2.3 step 5).
-- Not verified (no cheap check exists): U1 to U17 in section 11.
+- Not verified (no cheap check exists): U1 to U17 in section 11. Superseded in part by `spike-results.md` (section 11 has a status column).
 
 ## 11. Risks and what stays unverified
 
-Unverified (each needs a live check before or during R3; owner lane in brackets)
+Unverified items and spike status (live results: `.oh-my-beads/history/slp-adaptation/spike-results.md`; CONFIRMED rows need no further check, the other rows keep the fallback named in the table)
 
-| Id | Item | Check | Fallback if false |
-|---|---|---|---|
-| U1 | A real headless `claude -p --agent oh-my-beads:supervisor` run, started from a hook, with the user's OAuth login. Also: a nested `claude -p` under a Claude Code hook works (env markers such as `CLAUDECODE`), `--strict-mcp-config` also keeps out the plugin-bundled `beads-village` server (the plugin's own `.mcp.json` loads it), and a `$1` cap is enough for a facts-first read | the S5 command above after login; then lane C smoke test; check `claude mcp list` inside the child | `supervisor.at = []`; the user-run skill still works; if the plugin MCP loads anyway, the enforcer supervisor role table already denies its write tools |
-| U2 | Detached child survives the hook process and `run.cjs`'s `execFileSync` | lane C test: launch `sleep`, hook exits, process alive | `nohup`/`setsid` wrapper |
-| U3 | `AskUserQuestion` `tool_input` shape (for `GATE <n>` and path checks) | log one real input | the hook scans the string values of `tool_input` for the first one whose first line starts `GATE <n>` (W7) |
-| U4 | `PreToolUse` `additionalContext` is delivered to Master on `allow`, and `PostToolUse` `additionalContext` is delivered after an MCP `msg` call (the freeze hash, 4.2 step 3) | lane C live check (changelog says 2.1.110 fixed the failure case; PostToolUse context: `hooks.md:170`) | the freeze hash is also written to `reviews/<id>.json`; Master reads it with `Read` |
-| U5 | `disallowedTools: Agent` in a plugin agent file is honored once `subagent_type` is set (`agents.md:185` item 2) | spawn scout, try `Agent` | the hook deny (W7) is the second layer; keep both |
-| U6 | Main-thread events carry no `agent_id` (the notes quote it as present "when ... the hook fires inside a subagent", `hooks.md:22`, middle elided), so the `[ACCEPT]` sender can be told from a Peer. `agent_type` may also appear on a `--agent` main thread, so only `agent_id` is tested | log one `msg` from Master and one from a Worker | C7 fallback |
-| U7 | `agent_type` is present for a `--agent` main-thread session (Supervisor role table) | log in the U1 run | `OMB_AGENT_ROLE=supervisor` is set anyway and the enforcer already reads it |
-| U8 | `.beads/issues.jsonl` is current when the Supervisor reads it (br flush) | compare with `br list --json` | allow `Bash(br list *)` (already in the allow list) |
-| U10 | `msg(to="master")` and `to="supervisor"` reach the right `inbox()`. The server stores `to` as a free string (`beads_village/messaging.py:203-206`) and matches it to the reader's agent id or `all` | live `init` + `msg` + `inbox` test | use `to="all"` with the bead `thread`; the hooks never read `to` |
-| U9 | The path-scoped allow rule `Write(.oh-my-beads/history/*/supervisor-*.md)` is valid in `--allowedTools` | the U1 run | allow plain `Write`; the enforcer's supervisor `fileRestriction` still limits the path |
-| U11 | A hook-denied `AskUserQuestion` is retried by Claude Code after the deny reason, without stopping the turn or escalating to the user (2.3) | lane C live check with a stub hook that denies twice | `supervisor.at = ["round"]`: no deny at gates; Master shows the last report path at the next gate |
-| U12 | `PreToolUse(Agent)` hook input has `tool_input.subagent_type` and `tool_input.prompt`; `subagent_type` may be prefixed (`oh-my-beads:reviewer`) or bare (`verifier`) | log one spawn each; hooks normalise with `stripAgentPrefix` | the review-spawn, AP-1 and spawn-rule gates allow and log (no deny), the done gate still holds |
-| U13 | `PostToolUse` input shapes: `tool_input` for `msg` (`subj`, `body`, `thread`), `reserve` (`paths`, `region`), `Edit`/`Write` (`old_string`, `new_string`, `content`) and `tool_response` for the `reserve` grant | log one of each | hook falls back to the whole `tool_input` JSON string; granted paths default to the requested ones and are flagged `unverified-grant` in the facts |
-| U14 | `maxTurns` and `model` from an agent file apply to a `--agent` main-thread session; `--max-turns` works headless | the U1 run | the launcher passes `--max-turns 25` and `--model` explicitly (W9) |
-| U15 | A plugin skill with `context: fork` and `agent: oh-my-beads:supervisor` runs under that agent's tool limits (`skills-memory.md:16`) | run `/oh-my-beads:supervise` once, check the enforcer log role | fall back to the headless run only; document the skill as best-effort |
-| U16 | Subagent hooks carry the same `session_id` as the main thread, so `resolveStateDir` gives one directory for Master, Workers and hooks | log `session_id` from a Worker hook and from Master | key the state dir by `getProjectStateRoot(cwd)` plus `session.json.session_id`, written by Master in Phase 0 |
-| U17 | The published npm package `beads-village` (what `.mcp.json` runs with `npx -y`) lists `done`, `reserve`, `msg` with the same input names as the local reference clone, which is gitignored (4.3 source) | one `tools/list` call against the package | change the W2/W7 tool names to the published ones before R3 |
-
+| Id | Item | Check | Fallback if false | Spike status |
+|---|---|---|---|---|
+| U1 | A real headless `claude -p --agent oh-my-beads:supervisor` run, started from a hook, with the user's OAuth login. Also: a nested `claude -p` under a Claude Code hook works (env markers such as `CLAUDECODE`), `--strict-mcp-config` also keeps out the plugin-bundled `beads-village` server (the plugin's own `.mcp.json` loads it), and a `$1` cap is enough for a facts-first read | the S5 command above after login; then lane C smoke test; check `claude mcp list` inside the child | `supervisor.at = []`; the user-run skill still works; if the plugin MCP loads anyway, the enforcer supervisor role table already denies its write tools | PARTIAL: child starts, `--strict-mcp-config` gave `mcp_servers: []`; never reached `result` (503); OAuth untested. A child with no `result` after `timeoutSec` is `FAILED`/`TIMEOUT` (W9) |
+| U2 | Detached child survives the hook process and `run.cjs`'s `execFileSync` | lane C test: launch `sleep`, hook exits, process alive | `nohup`/`setsid` wrapper | CONFIRMED |
+| U3 | `AskUserQuestion` `tool_input` shape (for `GATE <n>` and path checks) | log one real input | the 2.3 step 2 fallback: `tool_input.question`, then the first string value of `tool_input` (W7) | INCONCLUSIVE: needs an interactive TUI run; headless `-p` has no `AskUserQuestion`, so a headless Master never triggers the gate run, round close still works |
+| U4 | `PreToolUse` `additionalContext` is delivered to Master on `allow`, and `PostToolUse` `additionalContext` is delivered after an MCP `msg` call (the freeze hash, 4.2 step 3) | lane C live check (changelog says 2.1.110 fixed the failure case; PostToolUse context: `hooks.md:170`) | the freeze hash is also written to `reviews/<id>.json`; Master reads it with `Read` | CONFIRMED at CLI level (system reminder on the next turn); a model may overlook it, so the file and the deny text carry the hash too (R-08) |
+| U5 | `disallowedTools: Agent` in a plugin agent file is honored once `subagent_type` is set (`agents.md:185` item 2) | spawn scout, try `Agent` | the hook deny (W7) is the second layer; keep both | CONFIRMED |
+| U6 | Main-thread events carry no `agent_id` (the notes quote it as present "when ... the hook fires inside a subagent", `hooks.md:22`, middle elided), so the `[ACCEPT]` sender can be told from a Peer. `agent_type` may also appear on a `--agent` main thread, so only `agent_id` is tested | log one `msg` from Master and one from a Worker | C7 fallback | CONFIRMED |
+| U7 | `agent_type` is present for a `--agent` main-thread session (Supervisor role table) | log in the U1 run | `OMB_AGENT_ROLE=supervisor` is set anyway and the enforcer already reads it | CONFIRMED |
+| U8 | `.beads/issues.jsonl` is current when the Supervisor reads it (br flush) | compare with `br list --json` | allow `Bash(br list *)` (already in the allow list) | CONFIRMED (for `add`; but see U18) |
+| U10 | `msg(to="master")` and `to="supervisor"` reach the right `inbox()` (REFUTED, see status). The server stores `to` as a free string (`beads_village/messaging.py:203-206`) and matches it to the reader's agent id or `all` | live `init` + `msg` + `inbox` test | use `to="all"` with the bead `thread`; the hooks never read `to` | REFUTED: one shared server, identity `agent-<pid>`; outcome adopted: `to="all"` everywhere (R-01, W2) |
+| U9 | The path-scoped allow rule `Write(.oh-my-beads/history/*/supervisor-*.md)` is valid in `--allowedTools` | the U1 run | allow plain `Write`; the enforcer's supervisor `fileRestriction` still limits the path | INCONCLUSIVE (not run) |
+| U11 | A hook-denied `AskUserQuestion` is retried by Claude Code after the deny reason, without stopping the turn or escalating to the user (2.3) | lane C live check with a stub hook that denies twice | `supervisor.at = ["round"]`: no deny at gates; Master shows the last report path at the next gate | INCONCLUSIVE (tool absent headless); the reason `gate` is opt-in (R-06) |
+| U12 | `PreToolUse(Agent)` hook input has `tool_input.subagent_type` and `tool_input.prompt`; `subagent_type` may be prefixed (`oh-my-beads:reviewer`) or bare (`verifier`) | log one spawn each; hooks normalise with `stripAgentPrefix` | the review-spawn, AP-1 and spawn-rule gates allow and log (no deny), the done gate still holds | CONFIRMED (prefixed form). A spawn with no `subagent_type` runs as `general-purpose` (R-11). Spawn is async: `PostToolUse(Agent)` fires at launch and nothing waits on it; seat results come from `[APPROVE]`/`[FINDINGS]` and `SubagentStop` |
+| U13 | `PostToolUse` input shapes: `tool_input` for `msg` (`subj`, `body`, `thread`), `reserve` (`paths`, `region`), `Edit`/`Write` (`old_string`, `new_string`, `content`) and `tool_response` for the `reserve` grant | log one of each | hook falls back to the whole `tool_input` JSON string; granted paths default to the requested ones and are flagged `unverified-grant` in the facts | INCONCLUSIVE (Bash/Agent shapes logged only); lane C captures fixtures (O.3 check 4); `gate-blind` degrade (4.3, R-07) |
+| U14 | `maxTurns` and `model` from an agent file apply to a `--agent` main-thread session; `--max-turns` works headless | the U1 run | the launcher passes `--max-turns 25` and `--model` explicitly (W9) | PARTIAL: `model` and `--max-turns` CONFIRMED; agent-file `maxTurns` not shown to apply on a `--agent` main thread, so the launcher's `--max-turns 25` is the real cap |
+| U15 | A plugin skill with `context: fork` and `agent: oh-my-beads:supervisor` runs under that agent's tool limits (`skills-memory.md:16`) | run `/oh-my-beads:supervise` once, check the enforcer log role | fall back to the headless run only; document the skill as best-effort | INCONCLUSIVE (not run); if fork is ignored `/supervise` runs with the user's full tools, so the skill text says `report only; write nothing but supervisor-<n>.md` (best-effort, not enforceable, R-17b) |
+| U16 | Subagent hooks carry the same `session_id` as the main thread, so `resolveStateDir` gives one directory for Master, Workers and hooks | log `session_id` from a Worker hook and from Master | key the state dir by `getProjectStateRoot(cwd)` plus `session.json.session_id`, written by Master in Phase 0 | CONFIRMED |
+| U17 | The published npm package `beads-village` (what `.mcp.json` runs with `npx -y`) lists `done`, `reserve`, `msg` with the same input names as the local reference clone, which is gitignored (4.3 source) | one `tools/list` call against the package | change the W2/W7 tool names to the published ones before R3 | CONFIRMED |
+| U18 | The beads-village `ls(status="open")` filter name returns open issues (Phase 7 closure check, R-18) | one `add` then `ls(status="open")` and `br list --json` | verify closure with `br list --json` or `.beads/issues.jsonl` | NEW: in the spike `ls(status="open")` returned `{"items":[],"total":0}` right after `add`, so "must return empty" passes falsely |
 Risks
 
 | Risk | Impact | Mitigation |
@@ -374,7 +374,7 @@ Risks
 | Gate denial loop confuses Master | up to 9 retries (none when pre-flight fails) | exact retry text in the deny reason, one `sleep 20` per retry, hard cap, then stub report; U11 |
 | Concurrent hook writes to state | lost write or void | one file per bead plus a `mkdir` lock (W4); two-process test in lane C |
 | 5 hook scripts change at once | regressions in unrelated hooks | lane C runs the full existing suite (388 tests) plus new tests; no matcher changes |
-| Cost | `3 + <phases>` Supervisor calls per feature at opus, high effort | `maxBudgetUsd` cap, `maxTurns` 25 in the agent file, `supervisor.at` can be `[]` |
+| Cost | `<phases>` Supervisor calls per feature by default, `2 + 2 x <phases>` with `gate` on, at opus, high effort | `maxBudgetUsd` cap, the launcher's `--max-turns 25` (agent-file `maxTurns` is not shown to apply to a `--agent` main thread, U14), a wall-clock kill (W9), `supervisor.at` can be `[]` |
 | Agent count 12 to 13 | doctor/setup strings, plugin description | lane C owns doctor/setup; integrator owns plugin.json and docs |
 | `agents/master.md` is a prompt carrier and not the real Master | wording drift between it and `skills/master` | lane A keeps it to role, constraints, and a pointer to the skill; it repeats no verdict or subject strings |
 | Spec itself is untested by a second reader | flaws built three times | Build order step 2: independent read-only review of this file before R3 |
@@ -415,7 +415,7 @@ Field lines follow the header, one `Key: value` per line (list items start `- `)
 |---|---|
 | Engineer `DONE` | `Feature:` `Bead:` `Candidate-Paths:` `Diff-Summary:` `Commands:` (H, at least one `<cmd> => exit <n>` line) `Checks-After-Last-Write:` (H, `yes` or `no`) `Acceptance:` `Self-Check:` `Assumptions:` `Risks:` `Dependencies:` |
 | Architect `DONE` | `Feature:` `Problem:` `Ownership-Lifecycle-Failure:` `Alternatives:` `Recommendation:` `Strongest-Counterargument:` `Reversal-Conditions:` `Assumptions:` `Risks:` `Dependencies:` (+ `Beads-Proposed:` `Is-Final-Phase:` in decomposition mode) |
-| Reviewer `APPROVE` or `FINDINGS` | `Feature:` `Bead:` or `Phase-Review:` `Candidate:` `Mandate:` `Counts: P1=<n> P2=<n> P3=<n>` (H) `Findings:` `Commands:` (H for `verifier`, R2+) `Checked:` `Unchecked:` `Unverifiable:` `Assumptions:` `Risks:` `Dependencies:` |
+| Reviewer `APPROVE` or `FINDINGS` | `Feature:` `Bead:` or `Phase-Review:` `Candidate:` `Mandate:` `Counts: P1=<n> P2=<n> P3=<n>` (H) `Findings:` `Commands:` (H for `verifier`: every `verifier` `APPROVE` or `FINDINGS` has at least one `<cmd> => exit <n>` line, R-15) `Checked:` `Unchecked:` `Unverifiable:` `Assumptions:` `Risks:` `Dependencies:` |
 | Scout `DONE` | `Feature:` `Sources:` `Facts:` `Inferences:` `Unknowns:` |
 | TestEngineer `DONE` | `Feature:` `Bead:` `Granted-Artifacts:` `Commands:` `Coverage:` `Gaps:` |
 | TestcaseAuthor `DONE` | `Feature:` `Bead:` `Cases:` `Coverage:` `Unknowns:` |
@@ -433,19 +433,19 @@ Tool: `msg(subj, body, to, thread, importance, global, cc, ack_required)` (serve
 
 | Subject (exact) | Sender | `to` | Body first lines | Hook effect |
 |---|---|---|---|---|
-| `[DONE] <id>` | Engineer | `master` | the W1 Engineer block | status stays; marks handback time |
-| `[BLOCKED] <id>` | any Peer or Master | `master` (Peer) / `supervisor` (Master) | `Missing:` `Evidence:` `Decision-Needed:` (Peer); `Verdict: BLOCKED` `Needs: <text>` (Master) | Master's sets decision `BLOCKED` |
-| `[REOPEN_REQUEST] <id>` | any Peer | `master` | W1 fields | none |
-| `[DEPENDENCY_REQUEST] <id>` | any Peer | `master` | W1 fields | none |
-| `[CHECKPOINT] <id>` | Engineer | `master` | `Progress:` `Remaining:` `State:` | none |
-| `[APPROVE] <id>` | Reviewer seat | `master` | `Seat: <agent role>` `Round: <n>` `Candidate: <hash or unreported>` `Counts: P1=0 P2=<n> P3=<n>` | records seat verdict for the current round (ignored if `Round` is not current or status is not `frozen`) |
-| `[FINDINGS] <id>` | Reviewer seat | `master` | `Seat:` `Round:` `Candidate:` `Counts: P1=<n> P2=<n> P3=<n>` | records seat verdict (same round rule) |
-| `[REVIEW-PLAN] <id>` | Master | `supervisor` | `Round: <n>` `Bead-Risk: R<0-3>` `Risk: R<0-3>` `Downgrade-Reason: <text or none>` `Seats: <comma list or none>` `Reason: <text>` | creates the plan, **freezes the candidate** (W4), returns the hash |
-| `[ACCEPT] <id>` | Master | `supervisor` | `Verdict: ACCEPT` `Round: <n>` `Candidate: sha256:<hex>` `Seats-Returned: <seat>=<APPROVE\|FINDINGS>,... or SKIPPED` `Findings-Ruled: <n or none>` `Evidence: <line>` | decision `ACCEPT` |
-| `[CHANGES_REQUESTED] <id>` | Master | `supervisor` | `Verdict: CHANGES_REQUESTED` `Round: <n>` `Required: <list>` | decision `CHANGES_REQUESTED` |
-| `[ROUND-REVIEW] <slug> <k>` | Master | `supervisor` | `Seats: <list or none>` `Reason: <text>` | fact for the Supervisor |
-| `[ROUND-CLOSE] <slug> <k>` | Master | `supervisor` | `Phase: <n>` `Is-Final-Phase: true\|false` | launches a run when `round` in `supervisor.at` |
-| `[RELAY] <n>` | `/oh-my-beads:supervise` session | `master` | `Human-verbatim: <text>` or `Inference: <text>` per line | none; Master reads `inbox()` |
+| `[DONE] <id>` | Engineer | `all` | the W1 Engineer block | status stays; marks handback time |
+| `[BLOCKED] <id>` | any Peer or Master | `all` | `Missing:` `Evidence:` `Decision-Needed:` (Peer); `Verdict: BLOCKED` `Needs: <text>` (Master) | Master's sets decision `BLOCKED` |
+| `[REOPEN_REQUEST] <id>` | any Peer | `all` | W1 fields | none |
+| `[DEPENDENCY_REQUEST] <id>` | any Peer | `all` | W1 fields | none |
+| `[CHECKPOINT] <id>` | Engineer | `all` | `Progress:` `Remaining:` `State:` | none |
+| `[APPROVE] <id>` | Reviewer seat | `all` | `Seat: <agent role>` `Round: <n>` `Candidate: <hash or unreported>` `Counts: P1=0 P2=<n> P3=<n>` | records seat verdict for the current round (ignored if `Round` is not current or status is not `frozen`) |
+| `[FINDINGS] <id>` | Reviewer seat | `all` | `Seat:` `Round:` `Candidate:` `Counts: P1=<n> P2=<n> P3=<n>` | records seat verdict (same round rule) |
+| `[REVIEW-PLAN] <id>` | Master | `all` | `Round: <n>` `Bead-Risk: R<0-3>` `Risk: R<0-3>` `Downgrade-Reason: <text or none>` `Seats: <comma list or none>` `Reason: <text>` | creates the plan, **freezes the candidate** (W4), returns the hash |
+| `[ACCEPT] <id>` | Master | `all` | `Verdict: ACCEPT` `Round: <n>` `Candidate: sha256:<hex>` `Seats-Returned: <seat>=<APPROVE\|FINDINGS>,... or SKIPPED` `Findings-Ruled: <n or none>` `Evidence: <line>` | decision `ACCEPT` |
+| `[CHANGES_REQUESTED] <id>` | Master | `all` | `Verdict: CHANGES_REQUESTED` `Round: <n>` `Required: <list>` | decision `CHANGES_REQUESTED` |
+| `[ROUND-REVIEW] <slug> <k>` | Master | `all` | `Seats: <list or none>` `Reason: <text>` | fact for the Supervisor |
+| `[ROUND-CLOSE] <slug> <k>` | Master | `all` | `Phase: <n>` `Is-Final-Phase: true\|false` | launches a run when `round` in `supervisor.at` |
+| `[RELAY] <n>` | `/oh-my-beads:supervise` session | `all` | `Human-verbatim: <text>` or `Inference: <text>` per line | none; Master reads `inbox()` |
 | `[SWARM START] <slug>`, `[OVERSEER] <text>`, `[FILE CONFLICT] <path>`, `Re: [FILE CONFLICT] <path>` | unchanged from `swarming/references/message-templates.md` | | | none |
 
 Bead description lines added by the Architect (decomposition), one per line, exact keys:
@@ -457,9 +457,13 @@ Disposition: Engineer|TestEngineer|TestcaseAuthor
 
 `reserve` call (Worker): `reserve(paths=[...], mode="exclusive"|"shared", region="<text>", reason="bead:<id>", ttl=600)`. The server parameter is `region`, not `region_hint` (AGENTS.md wording is wrong and the integrator fixes it).
 
+`to` is always `all`. Routing is by `thread` (the bead id) and the subject label. Hooks never read `to`. Reason: `to="<role>"` only reaches a reader whose `BEADS_AGENT` equals it, and the plugin sets none, so every reader has the id `agent-<pid>` (spike U10). Readers use `inbox(thread=...)` or `inbox(unread=true)`.
+
 `done` call (Master): `done(id="<id>", msg="ACCEPT <candidate>")`.
 
 SendMessage text to a Worker after `CHANGES_REQUESTED`: first line `CHANGES_REQUESTED for <id> (round <n>):`.
+
+SendMessage text to a seat for a re-review: first line `RE-REVIEW <id> ROUND <n> CANDIDATE sha256:<hex>`.
 
 ## W3 Candidate hash
 
@@ -469,7 +473,7 @@ manifest line, shared path    : <relpath>\0shared\0<edit-log digest hex>\n
 edit-log digest               : sha256 over, in order of occurrence, sha256-hex(path \0 old_string \0 new_string) (Edit/MultiEdit) or sha256-hex(path \0 content) (Write), for that bead's agent_id, joined by "\n"
 candidate                     : "sha256:" + hex(sha256(sorted manifest lines joined))
 ```
-`<relpath>` is relative to `cwd`, `/` separators. A reserved directory is hashed as the sorted list of its file paths and file hashes; a glob in `reserve` paths is rejected by the hook (recorded as fact `glob-reservation`, not denied). Only paths granted in the `reserve` `tool_response` enter the manifest. Phase candidate (`PHASE-REVIEW`): union of all exclusive paths of the phase's beads. Format check: `^sha256:[0-9a-f]{64}$`.
+`<relpath>` is relative to `cwd`, `/` separators. A reserved directory is hashed as the sorted list of its file paths and file hashes; a glob in `reserve` paths is rejected by the hook (recorded as fact `glob-reservation`, not denied). Only paths granted in the `reserve` `tool_response` enter the manifest. Hashing is capped at 2 s and 200 files; on overrun the hook records `candidate: "unhashed"` and fact `hash-overrun`, and the done gate warns instead of denying (R-07). Phase candidate (`PHASE-REVIEW`): union of all exclusive paths of the phase's beads. Format check: `^sha256:[0-9a-f]{64}$`.
 
 ## W4 State files (hook-owned, one session directory)
 
@@ -494,28 +498,32 @@ Concurrency: PostToolUse runs in parallel for 2-4 Workers, and `writeJsonAtomic`
 ```
 `status` values: `open`, `frozen`, `reviewed`, `accepted`, `changes_requested`, `rewriting`, `blocked`. `decision` values: `null`, `ACCEPT`, `CHANGES_REQUESTED`, `BLOCKED`. `void` is `null` or `{ "by": "<agent_id>", "path": "", "at": "" }`. `seats_returned` keeps only the current round. `bead_risk`, `risk`, `downgrade_reason` are copied from the `[REVIEW-PLAN]` as written (advisory, 4.4).
 
-Events (what the hook sees): `RESERVE` (granted paths), `WRITE` (by the bead's agent, or by anyone to an exclusive path of the bead), `PLAN(r)` (`[REVIEW-PLAN]` with `Round: r`), `VERDICT(seat, r)` (`[APPROVE]` or `[FINDINGS]`), `ACCEPT(r)`, `CR(r)` (`[CHANGES_REQUESTED]`), `BLOCK` (Master's `[BLOCKED]`). `PLAN(r)` is valid when `r == round + 1`, or `r == 1` and status is `open`. An invalid or out-of-place event changes nothing and is appended to `ignored`.
+Events (what the hook sees): `RESERVE` (granted paths), `WRITE` (by the bead's agent, or by anyone to an exclusive path of the bead), `PLAN(r)` (`[REVIEW-PLAN]` with `Round: r`), `VERDICT(seat, r)` (`[APPROVE]` or `[FINDINGS]`), `ACCEPT(r)`, `CR(r)` (`[CHANGES_REQUESTED]`), `BLOCK` (Master's `[BLOCKED]`). `VERDICT(seat, r)` counts only if the sender has an `agent_id`, `stripAgentPrefix(agent_type)` equals `Seat:`, `Seat` is in `seats`, and the sender's `agent_id` is not in the bead's `reservations`. Otherwise the event goes to `ignored` and sets fact `forged-verdict` (R-03). `PLAN(r)` is valid when `r == round + 1`, or `r == 1` and status is `open`; `PLAN` creates the bead file if absent (empty manifest, hash of the empty list), so a container bead with no `reserve` can be planned (R-14c). An invalid or out-of-place event changes nothing and is appended to `ignored`.
 
 Transitions (one row per status and event; "same" = no status change):
 
 | Status | RESERVE | WRITE | PLAN(valid) | VERDICT | ACCEPT | CR | BLOCK |
 |---|---|---|---|---|---|---|---|
 | `open` | log, same | log, same | compute candidate, clear `seats_returned` and void, `round = r`, `frozen` | ignore | ignore | ignore | `blocked` |
-| `frozen` | log, same | set `review_voided` (and `void`), same | new round: `frozen` (candidate recomputed, void cleared) | if `Round == round`, seat in `seats` and `Candidate` matches or is `unreported`: record in `seats_returned`; when every seat in `seats` has returned: `reviewed`. Else ignore | only if `seats` is `none` and not voided: decision `ACCEPT`, `accepted`. Else ignore | ignore | `blocked` |
-| `reviewed` | log, same | set `review_voided`, same | `frozen` | record extra seat, same | if every seat has `P1=0`, not voided and `Round == round`: `accepted`. Else ignore and add `AP-4` to `ap` | `changes_requested` | `blocked` |
+| `frozen` | log, same | set `review_voided` (and `void`), same | new round: `frozen` (candidate recomputed, void cleared) | if the VERDICT sender rule holds, `Round == round`, seat in `seats` and `Candidate` matches or is `unreported`: record in `seats_returned`; when every seat in `seats` has returned: `reviewed`. Else ignore | only if `seats` is `none` and not voided: decision `ACCEPT`, `accepted`. Else ignore | `changes_requested` (R-14a: one seat may return `P1` while another still runs; void not set) | `blocked` |
+| `reviewed` | log, same | set `review_voided`, same | `frozen` | ignore (R-14b: the spawn gate allows seats only while `frozen`) | if every seat has `P1=0`, not voided and `Round == round`: `accepted`. Else ignore and add `AP-4` to `ap` | `changes_requested` | `blocked` |
 | `accepted` | log, same | set `review_voided`, same | `frozen` | ignore | same (idempotent) | `changes_requested` | `blocked` |
-| `changes_requested` | log, same | by the bead's agent: `rewriting`, void not set; other writes: log, same | `frozen` | ignore | ignore | same | `blocked` |
+| `changes_requested` | log, same | by any `agent_id` in the bead's `reservations` (so a replacement Worker counts, R-14d): `rewriting`, void not set; other writes: log, same | `frozen` | ignore | ignore | same | `blocked` |
 | `rewriting` | log, same | log, same | `frozen` | ignore | ignore | same | `blocked` |
 | `blocked` | log, same | log, same | `frozen` | ignore | ignore | ignore | same |
 
 Reads (no state change): the `PreToolUse(Agent)` seat check needs status `frozen` and the seat in `seats`. The `done()` gate (4.3) needs status `accepted`, `review_voided == false`, `decision_candidate == candidate`, and the recomputed hash equal to `candidate`. A voided candidate is never accepted again until a new `PLAN(round + 1)`.
 
+`<S>/hook-health.json`: `{ "msg_seen": <n> }`, hook-owned, same lock (R-07).
+
 `<S>/supervisor.json`
 ```json
 { "next_n": 1,
-  "runs": [ { "n": 1, "trigger": "gate-1", "status": "running", "pid": 0, "started_at": "", "ended_at": null, "denials": 0, "report": ".oh-my-beads/history/<slug>/supervisor-1.md", "p1": null } ] }
+  "runs": [ { "n": 1, "trigger": "gate-1-1", "status": "running", "pid": 0, "started_at": "", "ended_at": null, "denials": 0, "report": ".oh-my-beads/history/<slug>/supervisor-1.md", "p1": null } ] }
 ```
 `status`: `running`, `COMPLETE`, `PARTIAL`, `FAILED`, `TIMEOUT`. Other files, all under `<S>`: `supervisor/<n>.facts.json`, `supervisor/<n>.log`, `supervisor/<n>.pid`. `supervisor.json` is written only by the launcher and the gate hook (one writer at a time: gates run on the main thread; the same `mkdir` lock applies).
+
+`session_id` source (R-09): `scripts/session-start.mjs` (lane C) adds one line to the Mr.Beads `additionalContext`: `OMB-STATE: session_id=<id> dir=<S>`. Master passes that `<id>` as `--session-id` to `state-bridge.cjs`. Launcher fallback for `<slug>`: `feature_slug` from `<S>/session.json`, else the newest `.oh-my-beads/history/*/CONTEXT.md` directory.
 
 `session.json` additions (Master writes in Phase 0 through `state-bridge.cjs`, 4.3): `"feature_slug": "<slug>"`, `"slp": { "version": 1 }`. Existing keys (`active`, `mode`, `current_phase`, `intent`) unchanged. `mode` values stay `mr.beads` and `mr.fast`.
 
@@ -523,7 +531,7 @@ Reads (no state change): the `PreToolUse(Agent)` seat check needs status `frozen
 
 ```
 Supervisor-Report: <n>
-Trigger: gate-1|gate-2|gate-3|round-<k>|manual
+Trigger: gate-<N>-<k>|round-<k>|manual
 Feature: <slug>
 Status: COMPLETE|PARTIAL|FAILED|TIMEOUT
 P1-Count: <n>
@@ -545,6 +553,8 @@ END-OF-REPORT
 ```
 Complete means the file contains `END-OF-REPORT` and the header. A stub written by the hook has `Status: FAILED` or `Status: TIMEOUT`, `P1-Count: 0`, and a `Reason:` line. P1 means a blocking process failure (AP-2, AP-3, AP-4 with a closed bead, a skipped required seat); P2/P3 are advisory.
 
+`gate-<N>-<k>`: gate `<N>` and counter `<k>` from the question's first line `GATE <N> <k>` (2.3 step 2).
+
 Master's reply in the gate question: `SUPERVISOR-P1-RESPONSE:` then one line per P1: `S<n>-F<k>: ACT|REJECT|ESCALATE - <reason>`.
 
 ## W6 Config keys (`~/.oh-my-beads/config.json`, read by `scripts/config.mjs`)
@@ -552,8 +562,8 @@ Master's reply in the gate question: `SUPERVISOR-P1-RESPONSE:` then one line per
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `models.supervisor` | `opus\|sonnet\|haiku` | `opus` | model alias for the Supervisor (added to `DEFAULT_MODELS`) |
-| `supervisor.at` | array of `"gate"`, `"round"` | `["gate","round"]` | when the headless run starts; `[]` turns it off |
-| `supervisor.timeoutSec` | integer | `180` | after this a stub report with `Status: TIMEOUT` is written |
+| `supervisor.at` | array of `"gate"`, `"round"` | `["round"]` | when the headless run starts; `[]` turns it off. `"gate"` is opt-in until U11 and U1 are seen in a logged-in TUI run (R-06) |
+| `supervisor.timeoutSec` | integer | `180` | after this the launcher wrapper kills the child and writes a stub report with `Status: TIMEOUT` (W9) |
 | `supervisor.maxBudgetUsd` | number | `1` | passed to `--max-budget-usd` |
 | `supervisor.bin` | string | `claude` | binary to run |
 | `enforce.doneGate` | `deny\|warn\|off` | `deny` | done gate mode |
@@ -567,15 +577,17 @@ All PreToolUse denials keep the existing prefix `[oh-my-beads] ` (`emitDecision`
 
 | Gate | Tool and condition | Reason (exact start) |
 |---|---|---|
-| Done gate | beads `done`, session `mr.beads`, any caller | `DONE-GATE: no REVIEW-PLAN for <id>` / `DONE-GATE: no ACCEPT for <id>` / `DONE-GATE: candidate changed after review for <id>` / `DONE-GATE: seat <name> missing or P1>0 for <id>` / `DONE-GATE: ACCEPT bound to a different candidate for <id>` |
+| Done gate | beads `done`, session `mr.beads`, any caller. The reasons `candidate changed`, `ACCEPT bound to a different candidate` and `no ACCEPT` end with ` (current candidate sha256:<hex>, round <n>)` (R-08); the prefixes stay exact | `DONE-GATE: no REVIEW-PLAN for <id>` / `DONE-GATE: no ACCEPT for <id>` / `DONE-GATE: candidate changed after review for <id>` / `DONE-GATE: seat <name> missing or P1>0 for <id>` / `DONE-GATE: ACCEPT bound to a different candidate for <id>` |
 | Close bypass | `Bash` matching `/\b(?:br\|bd)\s+(?:close\|done)\b\|\b(?:br\|bd)\s+update\b[^\n]*--status[ =]closed/` while a Mr.Beads session is active | `CLOSE-BYPASS: use done() after ACCEPT` |
 | Review spawn | `Agent`, `subagent_type` in `reviewer`, `verifier`, `code-reviewer`, `security-reviewer`, prompt has none of `BEAD:`, `PHASE-REVIEW:`, `MODE: validate` | `REVIEW-SPAWN: missing label BEAD|PHASE-REVIEW|MODE` |
+| | prompt has `^ROUND: (\d+)$`: optional, never denied; a mismatch with the bead's `round` is recorded as a fact |
 | | prompt has `^BEAD: (\S+)$` and the bead file has no plan, or status is not `frozen` | `REVIEW-SPAWN: no frozen REVIEW-PLAN for <id>` |
 | | seat not in plan | `REVIEW-SPAWN: seat <name> not in plan seats for <id>` |
 | | prompt matches `/expected verdict\|should (?:pass\|approve)\|prior findings:/i` on a first review | `REVIEW-SPAWN: brief violates AP-1` |
+| Spawn rule | `Agent` with `subagent_type` missing or `general-purpose`, active `mr.beads` session, any caller (R-11; the spike saw such a spawn run as `agent_type: "general-purpose"` with no role table) | `SPAWN-RULE: subagent_type required (oh-my-beads:<role>)` |
 | Spawn rule | `Agent` called by role in `scout`, `architect`, `reviewer`, `supervisor`, plus the existing denies | `SPAWN-RULE: only Master spawns Peers (role <role>)` |
-| Supervisor gate | `AskUserQuestion`, first line of the question text matches `^GATE ([123])\b` (2.3 step 2; not a match anywhere in the text), `supervisor.at` has `gate` | `GATE-SUPERVISOR: run <n> started for gate-<g>; retry in 20s (timeout in <s>s)` / `GATE-SUPERVISOR: question must include supervisor-<n>.md` / `GATE-SUPERVISOR: P1 response missing` |
-| State owner | `Write`/`Edit`/`MultiEdit` to a path under `getSystemRoot()` by any role (`Bash` is not matched: Master updates `session.json` with `state-bridge.cjs`) | `STATE-OWNER: system state is hook-owned` |
+| Supervisor gate | `AskUserQuestion`, first line of the question text matches `^GATE ([123])(?: (\d+))?\b` (2.3 step 2; not a match anywhere in the text), `supervisor.at` has `gate` | `GATE-SUPERVISOR: run <n> started for gate-<g>; retry in 20s (timeout in <s>s)` (`<g>` is `<N>-<k>`) / `GATE-SUPERVISOR: question must include supervisor-<n>.md` / `GATE-SUPERVISOR: P1 response missing` |
+| State owner | `Write`/`Edit`/`MultiEdit` to a path under `getProjectStateRoot(cwd)` by any role (`Bash` is not matched: Master updates `session.json` with `state-bridge.cjs`) | `STATE-OWNER: system state is hook-owned` |
 | Master write scope | Master `Write` outside `<cwd>/.oh-my-beads/` | existing message, regex tightened to `<cwd>` |
 | SubagentStop | handback rules (W1) | `HANDBACK: header missing or invalid. End your final message with a line "HANDBACK: <Disposition> <RESULT>" (see W1).` |
 
@@ -588,7 +600,7 @@ Enforcer order: Bash safety, then state-owner, close-bypass, done gate, review s
 
 ## W8 Anti-pattern ids
 
-`AP-1` authority gradient, `AP-2` moving-scope collision, `AP-3` parachute patches, `AP-4` self-acceptance / status as acceptance, `AP-5` test-shaped proof, `AP-6` polling and loop debt, `AP-7` over-engineering (scope inflation), `AP-8` ceremony capture. Stored in `reviews.json` `beads.<id>.ap[]` and `ap_counts`; written in learnings as `anti_patterns: [AP-n, ...]`.
+`AP-1` authority gradient, `AP-2` moving-scope collision, `AP-3` parachute patches, `AP-4` self-acceptance / status as acceptance, `AP-5` test-shaped proof, `AP-6` polling and loop debt, `AP-7` over-engineering (scope inflation), `AP-8` ceremony capture. Stored in `<S>/reviews/<id>.json` `ap[]`; totals are summed on read; written in learnings as `anti_patterns: [AP-n, ...]`.
 
 ## W9 Headless Supervisor command (`scripts/supervisor-launch.mjs`)
 
@@ -606,13 +618,17 @@ argv:  <supervisor.bin> -p "<brief>"
        --disallowedTools "Agent" "AskUserQuestion"
        --model <models.supervisor> --max-turns 25
        --no-session-persistence --max-budget-usd <supervisor.maxBudgetUsd> --output-format json
-spawn: child_process.spawn(..., { detached: true, stdio: ["ignore", logFd, logFd], env }) then .unref()
+spawn: the hook runs `child_process.spawn(process.execPath, ["scripts/supervisor-launch.mjs", "--run", "<n>"], { detached: true, stdio: "ignore" })` then `.unref()`. That wrapper spawns the `claude` argv above with `{ detached: true, stdio: ["ignore", logFd, logFd], env }` and:
+  (a) kills the child's process group at `supervisor.timeoutSec` (`process.kill(-pid)`; GNU `timeout` is not used, it is not portable);
+  (b) on child exit writes `supervisor.json` status: `COMPLETE` if the report has the header and `END-OF-REPORT`, `PARTIAL` if only the header, else `FAILED` with the exit code;
+  (c) after a kill writes the `TIMEOUT` stub (`Reason:` line). A late child cannot overwrite a stub because it is already dead;
+  (d) updates `<S>/supervisor.json` under the lock (W4). The gate hook only reads that status.
 ```
-`dontAsk` denies every tool not in the allow list, so `Edit` and `MultiEdit` are already refused. The brief is built only from: the report path, the trigger, the state dir `<S>`, the facts file path, the transcript paths, and the sentence `Report observations and open questions. Do not give a verdict, do not instruct Peers.` The model alias is `models.supervisor` (default `opus`, same as the agent file frontmatter), passed with `--model`. Pre-flight (2.3 step 2) runs before this command: `<supervisor.bin> auth status`, 2 s limit.
+`dontAsk` denies every tool not in the allow list, so `Edit` and `MultiEdit` are already refused. The brief is built only from: the report path, the trigger, the state dir `<S>`, the facts file path, the transcript paths, and the sentence `Report observations and open questions. Do not give a verdict, do not instruct Peers.` The model alias is `models.supervisor` (default `opus`, same as the agent file frontmatter), passed with `--model`. Pre-flight (2.3 step 2) runs before this command: `<supervisor.bin> auth status` or a set `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`, 2 s limit.
 
 ## W10 Spawn table (Master only)
 
-Every call passes `subagent_type="oh-my-beads:<role>"`, a model alias, and the labels. Labels are the first lines of the prompt: `DISPOSITION: <name>`, `FEATURE: <slug>`, `BEAD: <id>` (per-bead only), `MODE: <mode>`, `PHASE-REVIEW: <slug> <k>` (phase-level only), `CANDIDATE: sha256:<hex>` (seat spawns: the hash the `[REVIEW-PLAN]` hook returned, 4.2 step 3). Existing `## Mode: Exploration|Synthesis` headings for Scout and `MODE: planning|decomposition|planning-revision` for Architect stay.
+Every call passes `subagent_type="oh-my-beads:<role>"`, a model alias, and the labels. Labels are the first lines of the prompt: `DISPOSITION: <name>`, `FEATURE: <slug>`, `BEAD: <id>` (per-bead only), `MODE: <mode>`, `PHASE-REVIEW: <slug> <k>` (phase-level only), `CANDIDATE: sha256:<hex>` (seat spawns: the hash the `[REVIEW-PLAN]` hook returned, 4.2 step 3), `ROUND: <n>` (seat spawns and re-review messages: the `Round` of the `[REVIEW-PLAN]`; the seat copies it into its `[APPROVE]`/`[FINDINGS]` body). Existing `## Mode: Exploration|Synthesis` headings for Scout and `MODE: planning|decomposition|planning-revision` for Architect stay.
 
 | Phase | Purpose | `subagent_type` | Model | Labels (besides `FEATURE`) |
 |---|---|---|---|---|
@@ -648,6 +664,7 @@ Model aliases come from `getModelForRole(role)`; the model column is the default
 | `Bead <id> BLOCKED`, `[BLOCKED] <bead-id> - <text>` | worker skill, message-templates | `[BLOCKED] <id>` (text in body `Missing:`) |
 | `Bead <id> CHECKPOINT - context budget` | worker skill | `[CHECKPOINT] <id>` |
 | `Review FAIL for <bead-id>:` | master skill, swarming | `CHANGES_REQUESTED for <id> (round <n>):` |
+| `to="master"`, `to="supervisor"`, `to="<requester-id>"` | worker skill (lines 87, 146, 193), `swarming/references/message-templates.md` (lines 43, 61, 80) | `to="all"` (R-01, W2) |
 | `done(id, msg="Approved")` | master skill, swarming | `done(id="<id>", msg="ACCEPT <candidate>")` |
 | `reserve(..., reason="<bead-id>")` | worker skill | `reserve(..., reason="bead:<id>")` |
 | `region_hint` | AGENTS.md, swarming wording | `region` |
@@ -655,7 +672,7 @@ Model aliases come from `getModelForRole(role)`; the model column is the default
 | Reviewer full-review mode spawns 3 specialists | reviewer skill, master skill | Master spawns the seats (W10) |
 | Reviewer and specialists call `add()` | reviewer skill, review-agent-prompts | Master calls `add()` from `FINDINGS` |
 | compounding agents on `oh-my-beads:executor` | compounding skill | `oh-my-beads:explorer`, `MODE: analysis` |
-| HITL question text without a label | master, validating | first line `GATE <1\|2\|3>` |
+| HITL question text without a label | master, validating | first line `GATE <1\|2\|3>`, optionally ` <k>` (Gate 3: the phase number; Gate 2: the revision) |
 | `Agents = 12` | doctor skill, `.claude/CLAUDE.md`, README | `Agents = 13` |
 | deliverable text `Review verdict (PASS/MINOR/FAIL) message to Master` | `subagent-stop.mjs`, `subagent-tracker.mjs` | W1 deliverable text |
 
@@ -675,7 +692,7 @@ The excluded files are not review-verdict text: health statuses (`doctor`, `setu
 | Path | Owner lane | Notes |
 |---|---|---|
 | `agents/supervisor.md` | A | frontmatter: `name: supervisor`, `model: opus`, `effort: high`, `maxTurns: 25`, `disallowedTools: Edit, MultiEdit, Agent, AskUserQuestion` |
-| `skills/supervise/SKILL.md` | B | `disable-model-invocation: true`, `context: fork`, `agent: oh-my-beads:supervisor`; same protocol as the headless run; finds the Master's state dir or takes it as argument; `relay <text>` sends `[RELAY] <n>` (2.1) |
+| `skills/supervise/SKILL.md` | B | `disable-model-invocation: true`, `context: fork`, `agent: oh-my-beads:supervisor`; same protocol as the headless run; finds the Master's state dir or takes it as argument; `relay <text>` sends `[RELAY] <n>` (2.1); if `context: fork` is ignored (U15) the skill text says `report only; write nothing but supervisor-<n>.md` (best-effort, R-17b) |
 | `scripts/review-state.mjs` | C | `reviews/<id>.json` read/write with lock, candidate hash, transitions (W3, W4) |
 | `scripts/supervisor-launch.mjs` | C | W9, report stubs, PID file |
 | `.oh-my-beads/history/<slug>/supervisor-<n>.md` | runtime | W5 |
@@ -774,7 +791,7 @@ Must not assume: how hooks compute or store anything beyond W3/W4/W7 text; the a
 
 ## O.3 Lane C: hooks, config, health skills, tests (branch `feat/slp-c`)
 
-Files (14 existing, 2 new)
+Files (15 existing, 2 new)
 
 | File | Change |
 |---|---|
@@ -783,14 +800,15 @@ Files (14 existing, 2 new)
 | `scripts/subagent-stop.mjs` | W1 header checks; new deliverable text; `KNOWN_ROLES` complete; store `agent_transcript_path` in tracking. |
 | `scripts/subagent-tracker.mjs` | `ROLE_DESCRIPTIONS` text, complete role list. |
 | `scripts/statusline.mjs` | Add `supervisor` to the agent-letter map (line 210). |
+| `scripts/session-start.mjs` | Add the line `OMB-STATE: session_id=<id> dir=<S>` to `additionalContext` for a Mr.Beads session (R-09). |
 | `scripts/session-end.mjs` | Kill running Supervisor PID; mark run `FAILED reason=session-end`; silent under `OMB_SUPERVISOR_RUN=1`. |
 | `scripts/run.cjs` | When `OMB_SUPERVISOR_RUN=1`, exit 0 without output unless the target is `pre-tool-enforcer.mjs`. |
 | `scripts/persistent-mode.cjs` | Same guard (this hook is not wrapped by `run.cjs`). |
 | `scripts/config.mjs` | `DEFAULT_MODELS.supervisor`, `supervisor`/`enforce`/`review` keys (W6), `getSupervisorConfig()`, `getEnforceConfig()`. |
 | `scripts/review-state.mjs` (new) | `reviews/<id>.json` API with `mkdir` lock, candidate hash (W3), transition table (W4). Pure functions plus atomic write via `writeJsonAtomic`. |
-| `scripts/supervisor-launch.mjs` (new) | Pre-flight (2.3), facts file (including the advisory risk facts, 4.4), brief, W9 command, PID file, stub reports, timeout. |
+| `scripts/supervisor-launch.mjs` (new) | Pre-flight (2.3), facts file (including the advisory risk facts, 4.4), brief, W9 command and detached wrapper (`--run <n>`: kill at `timeoutSec`, exit-status mapping, R-05), PID file, stub reports. |
 | `hooks/hooks.json` | PreToolUse `timeout` 3 to 5 (the done gate hashes files). No matcher change: `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|Agent\|AskUserQuestion\|mcp__.*beads.*` already covers every gate. |
-| `skills/doctor/SKILL.md` | `Agents = 13`; check `claude` binary and login for the Supervisor (WARN only, never ERROR); report `supervisor.at`. |
+| `skills/doctor/SKILL.md` | `Agents = 13`; check `claude` binary and login (or the API-key/token env var) for the Supervisor and show which pre-flight test passed (WARN only, never ERROR); report `supervisor.at`. |
 | `skills/setup/SKILL.md`, `skills/setup/references/global-claude-md.md` | Agent table (13), Phase 6/6.5 wording, config keys in W6. Health statuses unchanged. |
 | `test/run-tests.mjs` | New tests below. |
 
@@ -805,12 +823,18 @@ New tests (assert W; no network, no billing: `supervisor.bin` points to a stub n
 - State owner and Master write scope; Bash close-bypass patterns (positive and negative cases).
 - Gate handshake: first-line `GATE n` matches, a question that only quotes `GATE 2` does not; launch, deny with retry text, stub on timeout, allow when path present, P1 response required; `supervisor.at` empty disables it; missing binary yields `FAILED` stub and an immediate allow (pre-flight).
 - Guard: `OMB_SUPERVISOR_RUN=1` makes every hook silent except the enforcer.
-- Config defaults and merge; `session-end` kills the PID.
+- Config defaults and merge (default `supervisor.at` is `["round"]`); `session-end` kills the PID.
+- R-03: `[APPROVE]` from the main thread and from a Worker in `reservations` goes to `ignored` with `forged-verdict`.
+- R-05: a stub `supervisor.bin` that sleeps past `timeoutSec` is killed and yields `TIMEOUT`; one that exits 1 yields `FAILED` at once.
+- R-07: `msg_seen == 0` makes the done gate warn with `gate-blind`; hash overrun records `unhashed` and warns.
+- R-11: `Agent` with no `subagent_type` and with `general-purpose` is denied in a Mr.Beads session.
+- R-04: `GATE 3 1` and `GATE 3 2` start two runs; the same key reuses one.
 
 Acceptance checks
 1. `npm test` is green: all 388 existing tests plus the new ones; attach output and the `git write-tree` hash.
 2. `node -e "import('./scripts/review-state.mjs')"` loads; `claude plugin validate --strict .` passes.
 3. The diff adds no read of the plugin's own `agents/` or `skills/` directories to `test/run-tests.mjs` (the existing `.oh-my-beads/skills/` fixtures are unrelated).
+4. Real hook payload fixtures (R-07, U13): lane C captures one payload each for MCP `msg`, MCP `reserve` (with `tool_response`) and `Write`, by a logging hook in a scripted run (a `claude-ocp` run as in the spike is enough), and uses them as test fixtures. If a capture is impossible, the lane says so and the whole-`tool_input` fallback stays.
 
 Must not assume: any agent or skill text exists or has changed; that `claude` is installed or logged in; that a real Supervisor run works (U1). Do not edit agent files, skills (other than `doctor`, `setup`), or docs.
 
@@ -818,7 +842,7 @@ Must not assume: any agent or skill text exists or has changed; that `claude` is
 
 | File | Change |
 |---|---|
-| `AGENTS.md` | Modes, flow, agent table (13), roles and authority, verdicts, Concurrency Rules (Rule 5 per 4.4), HITL gates text, hooks list, directory tree, Supervisor and config sections; `region_hint` becomes `region`; PASS/MINOR/FAIL lines removed (lines 236-237, 257-258, 286-288, 428 today). |
+| `AGENTS.md` | Modes, flow, agent table (13), roles and authority, verdicts, Concurrency Rules (Rule 5 per 4.4), HITL gates text, hooks list, directory tree, Supervisor and config sections; `region_hint` becomes `region`; PASS/MINOR/FAIL lines removed (lines 236-237, 257-258, 286-288, 428 today); Phase 7 closure check (line 326) uses `br list --json`, not only `ls(status="open")` (R-18). |
 | `.claude/CLAUDE.md` | Agent list and count (line 68 "12 agents"), skill list, hook tables, test count. |
 | `.claude-plugin/plugin.json` | `description` (roles, Supervisor); `version` 1.3.0 to 1.4.0. |
 | `.claude-plugin/marketplace.json` | `description` (it still says "8-step workflow"). |
@@ -832,11 +856,11 @@ Must not assume: any agent or skill text exists or has changed; that `claude` is
 3. Subject check: every `[UPPER-CASE] ` label used in `agents/`, `skills/`, `scripts/` is in W2 (script attached).
 4. `git diff --name-only <spec-commit>..HEAD` lists only files named in O.1-O.4 (O.6 script).
 5. Fresh reviewer (not the integrator, not a lane writer) reviews the integrated head and returns `HANDBACK: Reviewer APPROVE|FINDINGS`.
-6. If the owner has logged in: the S5 smoke command from section 10, then one end-to-end gate on a scratch repo with `supervisor.at = ["gate","round"]`.
+6. If the owner has logged in: the S5 smoke command from section 10, then one end-to-end gate on a scratch repo with `supervisor.at = ["gate","round"]` (this is also the U11 and U1 check that allows flipping the default).
 7. `git worktree remove` for the three lane worktrees.
 
 ## O.6 Coverage cross-check
 
-Checked after the S-01..S-11 fixes with a script that reads the first column of the O.1-O.4 tables (`/tmp/ocheck.py`, logged in `spec-fix-log.md`): 58 distinct paths (A 20, B 16, C 16, integrator 6), 0 paths in two lanes, none of the 6 integrator files in a lane, 54 exist at 6262c4e and 4 are new (`agents/supervisor.md`, `skills/supervise/SKILL.md`, `scripts/review-state.mjs`, `scripts/supervisor-launch.mjs`). In R4, the integrator re-runs the same check against `git diff --name-only <spec-commit>..HEAD`: it fails on a file in two lanes or in none.
+Checked after the S-01..S-11 fixes with a script that reads the first column of the O.1-O.4 tables (`/tmp/ocheck.py`, logged in `spec-fix-log.md`): 59 distinct paths (A 20, B 16, C 17, integrator 6; `scripts/session-start.mjs` moved into lane C by R-09), 0 paths in two lanes, none of the 6 integrator files in a lane, 55 exist at 6262c4e and 4 are new (`agents/supervisor.md`, `skills/supervise/SKILL.md`, `scripts/review-state.mjs`, `scripts/supervisor-launch.mjs`). In R4, the integrator re-runs the same check against `git diff --name-only <spec-commit>..HEAD`: it fails on a file in two lanes or in none.
 
-Files deliberately untouched although they mention reviewers or gates: `skills/statusline`, `skills/prompt-leverage` (+ references), `skills/learner`, `skills/external-context`, `skills/update-plugin`, `skills/validating/references/advanced.md`, `skills/master/references/phase1-qa-loop.md`, `skills/scout/references/*`, `scripts/session-start.mjs`, `scripts/pre-compact.mjs`, `scripts/keyword-detector.mjs`, `scripts/post-tool-use-failure.mjs`, `scripts/helpers.*`, `.mcp.json`, and the four Mr.Fast files `agents/executor.md`, `agents/fast-scout.md`, `skills/fast-scout`, `skills/mr-fast` (S-08).
+Files deliberately untouched although they mention reviewers or gates: `skills/statusline`, `skills/prompt-leverage` (+ references), `skills/learner`, `skills/external-context`, `skills/update-plugin`, `skills/validating/references/advanced.md`, `skills/master/references/phase1-qa-loop.md`, `skills/scout/references/*`, `scripts/pre-compact.mjs`, `scripts/keyword-detector.mjs`, `scripts/post-tool-use-failure.mjs`, `scripts/helpers.*`, `.mcp.json`, and the four Mr.Fast files `agents/executor.md`, `agents/fast-scout.md`, `skills/fast-scout`, `skills/mr-fast` (S-08).
