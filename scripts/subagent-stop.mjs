@@ -125,7 +125,10 @@ const EXPECTATIONS = {
     checks: [
       {
         name: "Tool tracking shows file modifications",
-        check: (dir) => {
+        check: (dir, _feature, _agentId, ctx) => {
+          // PR-19: a Worker that hands back BLOCKED or REOPEN_REQUEST may have written nothing.
+          const hb = parseHandback(ctx?.lastMessage);
+          if (hb && hb.result !== "DONE") return true;
           const trackingFile = resolveStateFile(dir, "tool-tracking.json");
           const tracking = safeReadJson(trackingFile);
           return tracking?.files_modified?.length > 0;

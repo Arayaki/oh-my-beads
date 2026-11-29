@@ -5389,7 +5389,7 @@ if (mode === "sleep") { setInterval(() => {}, 1000); } else {
   const n = /supervisor-(\\d+)\\.md/.exec(path)[1];
   mkdirSync(dirname(path), { recursive: true });
   const head = ["Supervisor-Report: " + n, "Trigger: x", "Feature: feat-x", "Status: COMPLETE", "P1-Count: " + (process.env.STUB_P1 || "0"), "P2-Count: 0", "P3-Count: 0", "## Facts", "ok", ""].join("\\n");
-  writeFileSync(path, mode === "partial" ? head : head + "END-OF-REPORT\\n");
+  writeFileSync(path, mode === "partial" ? head : mode === "partial-end" ? head.replace("Status: COMPLETE", "Status: PARTIAL") + "END-OF-REPORT\\n" : head + "END-OF-REPORT\\n");
 }
 `, { mode: 0o755 });
 }
@@ -6339,6 +6339,13 @@ test("W1: result sets per disposition (Reviewer APPROVE/FINDINGS only; others DO
   assert(stopBlocked(stop("worker", HB_ENG().replace("Engineer DONE", "Engineer REOPEN_REQUEST"))) === "", "Engineer REOPEN_REQUEST ok");
 });
 
+test("PR-19: a Worker handing back REOPEN_REQUEST or BLOCKED without writing is not blocked; DONE without writes still is", () => {
+  slpReset(); // no tool-tracking.json: the Worker wrote nothing
+  assertContains(stopBlocked(stop("worker", HB_ENG())), "Tool tracking shows file modifications", "control: DONE without writes");
+  assert(stopBlocked(stop("worker", HB_ENG().replace("Engineer DONE", "Engineer REOPEN_REQUEST"))) === "", "REOPEN_REQUEST");
+  assert(stopBlocked(stop("worker", HB_ENG().replace("Engineer DONE", "Engineer BLOCKED"))) === "", "BLOCKED");
+});
+
 test("W1: the last matching header line wins", () => {
   slpStopSetup();
   assertContains(stopBlocked(stop("reviewer", "HANDBACK: Reviewer APPROVE\nCounts: P1=3 P2=0 P3=0")), "APPROVE needs", "control: the first header alone fails");
@@ -6571,7 +6578,31 @@ test("R-05: a stub that sleeps past timeoutSec is killed and the run is TIMEOUT;
   slpReset(GATE_CFG());
   ask("GATE 1\nq", { STUB_MODE: "partial" });
   assert(waitFor(() => runStatus(1) === "PARTIAL", 5000), `PARTIAL (header, no END-OF-REPORT), got ${runStatus(1)}`);
+  // PR-11: `Status: PARTIAL` with END-OF-REPORT is still PARTIAL.
+  slpReset(GATE_CFG());
+  ask("GATE 1\nq", { STUB_MODE: "partial-end" });
+  assert(waitFor(() => runStatus(1) === "PARTIAL", 5000), `PARTIAL (Status line), got ${runStatus(1)}`);
 });
+
+test("PR-06: the Supervisor child gets exact git commands, never a wildcard that accepts --output", () => {
+  const argv = supMod.buildArgv({ brief: "b", pluginRoot: "/p", transcript: "/t/x.jsonl", S: "/s", model: "opus", maxBudgetUsd: 1 });
+  const rules = argv.filter((a) => a.startsWith("Bash("));
+  assert(rules.includes("Bash(git diff --stat)") && rules.includes("Bash(git log --oneline -n 30)") && rules.includes("Bash(git status --short)"), rules.join(" "));
+  assert(!rules.some((r) => /^Bash\(git [a-z]+ \*\)$/.test(r)), "no git wildcard");
+});
+
+test("PR-14: a feature slug with a path segment is rejected; PR-15: timeoutSec is clamped", () => {
+  slpReset();
+  writeState({ ...SLP_SESSION(), feature_slug: "../evil" });
+  assert(supMod.resolveSlug(TEMP_DIR, STATE_DIR) !== "../evil", "dot-dot slug");
+  writeState({ ...SLP_SESSION(), feature_slug: "a/b" });
+  assert(supMod.resolveSlug(TEMP_DIR, STATE_DIR) !== "a/b", "slash slug");
+  writeState({ ...SLP_SESSION(), feature_slug: "feat-x_1.2" });
+  assert(supMod.resolveSlug(TEMP_DIR, STATE_DIR) === "feat-x_1.2", "plain slug");
+  slpReset({ supervisor: { timeoutSec: 99999999999 } });
+  assert(cfgMod.getSupervisorConfig().timeoutSec === 86400, "clamped");
+});
+
 
 test("W9: the wrapper runs the child with the frozen argv and env", () => {
   slpReset(GATE_CFG());
@@ -6582,7 +6613,7 @@ test("W9: the wrapper runs the child with the frozen argv and env", () => {
   const has = (...xs) => xs.every((x) => argv.includes(x));
   assert(argv[0] === "-p" && has("--agent", "oh-my-beads:supervisor", "--strict-mcp-config", "--no-session-persistence", "dontAsk", "none", "--allowedTools", "--disallowedTools", "AskUserQuestion", "Agent"), argv.join(" ").slice(0, 400));
   assert(argv[argv.indexOf("--max-turns") + 1] === "25" && argv[argv.indexOf("--model") + 1] === "opus" && argv[argv.indexOf("--max-budget-usd") + 1] === "1" && argv[argv.indexOf("--output-format") + 1] === "json", "limits and model");
-  assert(argv.includes("Write(.oh-my-beads/history/*/supervisor-*.md)") && argv.includes("Bash(git diff *)") && argv.includes("Bash(br show *)"), "allow list");
+  assert(argv.includes("Write(.oh-my-beads/history/*/supervisor-*.md)") && argv.includes("Bash(git diff --stat)") && argv.includes("Bash(br show *)"), "allow list");
   assert(argv[argv.indexOf("--permission-mode") + 1] === "dontAsk" && argv[argv.indexOf("--permission-prompts") + 1] === "none", "permission flags");
   assert(argv.filter((a) => a === "--add-dir").length === 2 && argv.includes(STATE_DIR) && argv.includes(TEMP_DIR), "add-dir transcript dir and state dir");
   const brief = argv[1];

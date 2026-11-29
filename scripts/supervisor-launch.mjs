@@ -58,8 +58,10 @@ export const findRun = (sup, trigger) => sup.runs.find((r) => r.trigger === trig
 
 export function resolveSlug(cwd, S) {
   const session = readJson(join(S, "session.json"));
-  if (session?.feature_slug) return String(session.feature_slug);
-  if (process.env.OMB_FEATURE) return process.env.OMB_FEATURE;
+  // PR-14: the slug becomes a path segment; accept only a plain name (no `/`, no `..`).
+  const plain = (x) => /^[A-Za-z0-9._-]+$/.test(x) && x !== "." && x !== ".." && !x.includes("..");
+  if (session?.feature_slug && plain(String(session.feature_slug))) return String(session.feature_slug);
+  if (process.env.OMB_FEATURE && plain(process.env.OMB_FEATURE)) return process.env.OMB_FEATURE;
   const hist = join(cwd, ".oh-my-beads", "history");
   try {
     let best = null;
@@ -128,7 +130,9 @@ function classifyReport(cwd, rel, n) {
   const m = /^P1-Count:\s*(\d+)/m.exec(text);
   const p1 = m ? parseInt(m[1], 10) : 0;
   // A stub carries a Reason line and no END-OF-REPORT, so it never maps to COMPLETE.
-  return { status: text.includes("END-OF-REPORT") ? "COMPLETE" : "PARTIAL", p1 };
+  // PR-11: a short-budget run writes `Status: PARTIAL` and still ends with END-OF-REPORT.
+  const partial = /^Status:\s*PARTIAL\b/m.test(text);
+  return { status: text.includes("END-OF-REPORT") && !partial ? "COMPLETE" : "PARTIAL", p1 };
 }
 
 // --- Facts file (2.1 mechanism 2, 4.4) ---
@@ -206,7 +210,8 @@ export function buildArgv({ brief, pluginRoot, transcript, S, model, maxBudgetUs
     "--strict-mcp-config",
     "--permission-mode", "dontAsk", "--permission-prompts", "none",
     "--allowedTools", "Read", "Grep", "Glob", "Write(.oh-my-beads/history/*/supervisor-*.md)",
-    "Bash(git diff *)", "Bash(git log *)", "Bash(git status *)", "Bash(br list *)", "Bash(br show *)",
+    // PR-06: exact git commands only; `git diff|log --output=<path>` would write any file.
+    "Bash(git diff --stat)", "Bash(git log --oneline -n 30)", "Bash(git status --short)", "Bash(br list *)", "Bash(br show *)",
     "--disallowedTools", "Agent", "AskUserQuestion",
     "--model", model, "--max-turns", "25",
     "--no-session-persistence", "--max-budget-usd", String(maxBudgetUsd), "--output-format", "json");

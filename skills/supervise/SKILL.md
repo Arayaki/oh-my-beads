@@ -62,11 +62,11 @@ Read in this order, and stop reading when you have what you need:
 1. The newest `<S>/supervisor/*.facts.json` (hook-measured facts: verdicts present, candidate frozen or voided, scope, risk selection,
    stall age, retries, anti-pattern counters). If none exists, say so under `## Unchecked` and read `<S>/reviews/*.json` directly.
 2. `<S>/reviews/*.json`, `<S>/session.json`, `<S>/supervisor.json` (earlier runs and their `Status`).
-3. `.beads/issues.jsonl` (or `br list --json`, `br show <id>`), `.oh-my-beads/history/<slug>/*`, `git diff --stat`, `git log`, `git status`.
+3. `.beads/issues.jsonl` (or `br list --json`, `br show <id>`), `.oh-my-beads/history/<slug>/*`, `git diff --stat`, `git log --oneline -n 30`, `git status --short`.
 4. Transcripts: the main `transcript_path` and each Peer's `agent_transcript_path` stored in `<S>/subagent-tracking.json`.
    Grep them for the keys in the facts file. Do not read a multi-megabyte transcript whole: that exhausts the budget and ends the run `PARTIAL`.
 
-Use only Read, Grep, Glob and the read-only commands `git diff`, `git log`, `git status`, `br list`, `br show`.
+Use only Read, Grep, Glob and these read-only commands, exactly as written: `git diff --stat`, `git log --oneline -n 30`, `git status --short`, `br list`, `br show`. Never pass `--output` or any other flag to git.
 
 ## Step 4: Write the report
 

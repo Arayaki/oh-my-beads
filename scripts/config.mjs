@@ -51,7 +51,7 @@ function mergeSupervisor(user) {
   const out = { ...DEFAULT_SUPERVISOR, at: [...DEFAULT_SUPERVISOR.at] };
   if (!user || typeof user !== "object") return out;
   if (Array.isArray(user.at) && user.at.every((x) => x === "gate" || x === "round")) out.at = [...new Set(user.at)];
-  if (isPosInt(user.timeoutSec)) out.timeoutSec = user.timeoutSec;
+  if (isPosInt(user.timeoutSec)) out.timeoutSec = Math.min(user.timeoutSec, 86400); // PR-15: setTimeout overflows above 2147483 s
   if (typeof user.maxBudgetUsd === "number" && user.maxBudgetUsd > 0) out.maxBudgetUsd = user.maxBudgetUsd;
   if (typeof user.bin === "string" && user.bin.trim()) out.bin = user.bin;
   return out;

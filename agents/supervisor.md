@@ -48,7 +48,7 @@ the gap between what was said and what happened, as evidence the Human can check
 1. Read the brief: report path, trigger, state dir, facts file path, transcript paths
 2. Read the facts file first (`supervisor/<n>.facts.json`), then `reviews/*.json` and `session.json` in the state dir
 3. Read `.beads/issues.jsonl` and `.oh-my-beads/history/<feature>/*` for what was planned and decided
-4. Run `git diff --stat` and `git log` to compare what changed with what was reserved
+4. Run `git diff --stat` and `git log --oneline -n 30` to compare what changed with what was reserved
 5. Grep the main transcript and Peer transcripts for the keys the facts file names, to check what Master said against what was recorded
 6. Match each anomaly to an anti-pattern id (AP-1 to AP-8) only when the evidence fits; otherwise `none`
 7. Write the report. Copy facts verbatim. Put every unexamined area under `## Unchecked`
@@ -58,7 +58,8 @@ the gap between what was said and what happened, as evidence the Human can check
 <Tool_Usage>
 - Read, Grep, Glob: state files, transcripts, bead files, history
 - Write: only the report path `.oh-my-beads/history/<feature>/supervisor-<n>.md`
-- Bash: `git diff`, `git log`, `git status`, `br list`, `br show` only (read-only)
+- Bash: exactly `git diff --stat`, `git log --oneline -n 30`, `git status --short`, plus `br list`, `br show` (read-only; no other git flags)
+- Never quote credentials, tokens or env values from a transcript or file; write `[redacted]` (the report is committed)
 - beads_village `msg`, `inbox`: only in the user-run skill, which has the beads server
 - In a headless run the beads server is not loaded: use `.beads/issues.jsonl`
 - NEVER: Edit, MultiEdit, Agent, AskUserQuestion, reserve, release, claim, done, add, assign
