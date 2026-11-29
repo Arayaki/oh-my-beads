@@ -234,7 +234,9 @@ export function startRun({ cwd, S, trigger, transcript, cfg }) {
   const pf = preflight(cfg.bin);
   const now = new Date().toISOString();
   const res = updateSupervisor(S, (sup) => {
-    const n = sup.next_n || 1;
+    let n = sup.next_n || 1;
+    // A user-run /oh-my-beads:supervise report may already hold this number: never overwrite it.
+    while (existsSync(join(cwd, reportRel(slug, n)))) n++;
     sup.next_n = n + 1;
     const run = {
       n, trigger, status: pf.ok ? "running" : "FAILED", pid: 0, started_at: now,

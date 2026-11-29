@@ -61,8 +61,9 @@ const hookOutput = (additionalContext) => {
 function parseResponse(resp) {
   try {
     if (resp && typeof resp === "object") {
-      if (Array.isArray(resp.content)) {
-        const t = resp.content.find((c) => c && c.type === "text")?.text;
+      const blocks = Array.isArray(resp) ? resp : resp.content;
+      if (Array.isArray(blocks)) {
+        const t = blocks.find((c) => c && c.type === "text")?.text;
         if (typeof t === "string") { try { return JSON.parse(t); } catch { return null; } }
       }
       return resp;

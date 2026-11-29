@@ -5532,6 +5532,14 @@ test("hooks: reserve records only paths granted in tool_response; no recognisabl
   assert(rec("bd-4").reservations[0].paths.length === 0, "refused reservation records nothing");
 });
 
+test("hooks: reserve grant read from an MCP content-block array and from the real server shape {granted, conflicts}", () => {
+  slpReset();
+  const real = JSON.stringify({ granted: ["src/a.txt"], conflicts: [{ path: "src/b.txt", holder: "x" }], expires: "t" });
+  doReserve("bd-5", ["src/a.txt", "src/b.txt"], "exclusive", WORKER, [{ type: "text", text: real }]);
+  const r5 = rec("bd-5");
+  assert(JSON.stringify(r5.reservations[0].paths) === JSON.stringify(["src/a.txt"]) && !(r5.facts || []).some((f) => f.fact === "unverified-grant"), JSON.stringify(r5));
+});
+
 test("hooks: write by the bead's Worker after freeze voids the candidate (exclusive); done gate then denies", () => {
   slpReset();
   acceptedBead("bd-1");
@@ -6271,6 +6279,18 @@ test("gate: first line `GATE n` launches a run and denies with the retry text; q
   assert(sj.runs.length === 1 && sj.runs[0].trigger === "gate-1-1" && sj.runs[0].denials === 1 && sj.next_n === 2, JSON.stringify(sj));
   assert(sj.runs[0].report === ".oh-my-beads/history/feat-x/supervisor-1.md", sj.runs[0].report);
   assert(waitFor(() => runStatus(1) === "COMPLETE"), `run completes, status ${runStatus(1)}`);
+});
+
+test("gate: a run never takes a report number that already exists on disk (user-run supervise report)", () => {
+  slpReset(GATE_CFG());
+  writeStub();
+  mkdirSync(join(TEMP_DIR, ".oh-my-beads", "history", "feat-x"), { recursive: true });
+  writeFileSync(join(TEMP_DIR, ".oh-my-beads", "history", "feat-x", "supervisor-1.md"), "manual report\n");
+  denyText(ask("GATE 1\nApprove the locked decisions?"));
+  const sj = supJson();
+  assert(sj.runs[0].n === 2 && sj.runs[0].report === ".oh-my-beads/history/feat-x/supervisor-2.md" && sj.next_n === 3, JSON.stringify(sj));
+  assert(readFileSync(join(TEMP_DIR, ".oh-my-beads", "history", "feat-x", "supervisor-1.md"), "utf8") === "manual report\n", "manual report untouched");
+  assert(waitFor(() => runStatus(2) === "COMPLETE"), `run completes, status ${runStatus(2)}`);
 });
 
 test("gate: the question shape fallbacks (tool_input.question, first string value) are read", () => {
