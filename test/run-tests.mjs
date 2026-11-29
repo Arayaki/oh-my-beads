@@ -6276,6 +6276,212 @@ test("RR-01: Mr.Fast is untouched (no bead gate outside an active mr.beads sessi
   assert(denyText(pre("Bash", { command: "br close b1" })) === "", "main");
 });
 
+// ---- RR2: re-review 2 (head 35efd22) ----
+
+console.log("\n=== RR2: Bash guard gaps, Worker ls, .beads, Master-only tools ===\n");
+
+const RR2_DENY = "BEAD-AUTHORITY: only Master closes, creates or assigns beads";
+const VERIFIER = SEAT("verifier", "v1");
+/** Run the hook; returns the deny text ("" = allowed) and the wall time. */
+function timedPre(tool, input, who = WORKER) {
+  const t0 = Date.now();
+  const text = denyText(pre(tool, input, who));
+  return { text, ms: Date.now() - t0 };
+}
+
+test("RR2-01: a padded inline-code command is denied within 2 s (looseScan has no exponential backtracking)", () => {
+  slpReset();
+  const cmd = `python3 -c "import os; os.system('br close b1')  # br ${"--aa ".repeat(28)}"`;
+  const r = timedPre("Bash", { command: cmd });
+  assertContains(r.text, RR2_DENY, "denied");
+  assert(r.ms < 2000, `took ${r.ms} ms`);
+});
+
+test("RR2-01: no other backtracking regex in the hook: padded rm options and a repeated state-bridge word finish within 2 s", () => {
+  slpReset();
+  const rmCmd = "rm " + "-rrrrrrrrrr ".repeat(12) + "x";
+  for (const who of [WORKER, MASTER]) {
+    const r = timedPre("Bash", { command: rmCmd }, who);
+    assert(r.text === "" && r.ms < 2000, `rm padding: "${r.text}" ${r.ms} ms`);
+  }
+  assertContains(timedPre("Bash", { command: "rm -rf /*" }, MASTER).text, "Refusing rm on root glob", "control: rm -rf /*");
+  assertContains(timedPre("Bash", { command: "rm -fr -v /*" }, MASTER).text, "Refusing rm on root glob", "control: rm -fr -v /*");
+  const bridge = timedPre("Bash", { command: "echo state-bridge.cjs ".repeat(20000) });
+  assert(bridge.text === "" && bridge.ms < 2000, `state-bridge repeat: "${bridge.text}" ${bridge.ms} ms`);
+  const nested = timedPre("Bash", { command: "echo " + "$(".repeat(3000) + "br close b1" + ")".repeat(3000) });
+  assertContains(nested.text, RR2_DENY, "3000 nested substitutions");
+  assert(nested.ms < 2000, `nested ${nested.ms} ms`);
+});
+
+test("RR2-07: the Worker may call ls (status ready) on every beads-village prefix; graph and the Master-only tools stay denied", () => {
+  slpReset();
+  for (const prefix of ["mcp__beads-village__", "mcp__plugin_oh-my-beads_beads-village__", "mcp__beads_village__", "mcp__plugin_x_beads-village__"]) {
+    assert(denyText(pre(`${prefix}ls`, { status: "ready" }, WORKER)) === "", `ls ${prefix}`);
+    assert(denyText(pre(`${prefix}graph`, {}, WORKER)) !== "", `graph ${prefix}`);
+    for (const t of ["done", "add", "assign"]) assert(denyText(pre(`${prefix}${t}`, { id: "b1" }, WORKER)) !== "", `${t} ${prefix}`);
+  }
+  assert(denyText(pre(BVT("ls"), { status: "ready" })) === "", "Master ls");
+});
+
+test("RR2-02: an unknown program name before a write verb is denied after a wrapper, a shell keyword, and in $(...), ${...}, backticks", () => {
+  slpReset();
+  for (const cmd of ["env $BR close b1", "sudo $BR close b1", "command $BR close b1", "time $BR close b1", "timeout 5 $BR close b1", "if true; then $BR close b1; fi",
+    "for c in br; do $c close b1; done", "${BR} close b1", "$(which br) close b1", "`which br` close b1", "$(command -v br) close b1", "$BR close b1", '"$BR" create x']) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), RR2_DENY, cmd);
+  }
+  for (const cmd of ["br list", "if true; then br list; fi", "echo $(date)", "x=$(br list)", "cd $(mktemp -d) && ls", 'if [ "$a" = add ]; then echo hi; fi', "echo ${HOME}/x", "ls $(git rev-parse --show-toplevel)"]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  }
+  assertContains(denyText(pre("Bash", { command: "$(which br) close b1" })), "CLOSE-BYPASS", "Master");
+});
+
+test("RR2-03: text piped or fed to a bare shell, eval or source is scanned", () => {
+  slpReset();
+  for (const cmd of ["echo 'br close b1' | sh", "echo 'br create x' | bash", "printf 'br close b1' | sh -", 'bash <<<"br close b1"', "bash -c 'echo br close b1 | sh'",
+    'sh -c "$(echo br close b1)"', 'eval "$(echo br close b1)"', "bash <(echo br close b1)", "source <(echo br close b1)", "source /dev/stdin <<< 'br close b1'"]) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), RR2_DENY, cmd);
+  }
+  for (const cmd of ["echo 'br list' | sh", "echo hi | bash", "bash -c 'echo hi'", 'eval "$(ssh-agent -s)"', "bash <<<\"echo hi\""]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  }
+});
+
+test("RR2-05: a script file a Peer runs is scanned (64 KB or less); write-and-run in one command is scanned whole", () => {
+  slpReset();
+  const f = (name, text) => writeFileSync(join(TEMP_DIR, name), text);
+  f("rr2-close.sh", "#!/bin/sh\necho start\nbr close b1\n");
+  f("rr2-close.js", "require('child_process').execSync('br create x')\n");
+  f("rr2-close.py", "import os\nos.system('br --json close b1')\n");
+  f("rr2-nested.sh", "sh rr2-close.sh\n");
+  f("rr2-read.sh", "br list\nbr show b1\n");
+  f("rr2-big.sh", "br close b1\n" + "# pad\n".repeat(20000));
+  for (const cmd of ["sh rr2-close.sh", "bash ./rr2-close.sh", "./rr2-close.sh", "source rr2-close.sh", ". ./rr2-close.sh", "node rr2-close.js", "python3 rr2-close.py", "sh rr2-nested.sh",
+    "sh /tmp/rr2-nowhere.sh; echo 'br close b1' > /tmp/rr2-nowhere.sh", "echo 'br close b1' > /tmp/rr2-new.sh; sh /tmp/rr2-new.sh", "tee /tmp/rr2-new.sh <<< 'br close b1'; bash /tmp/rr2-new.sh"]) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), RR2_DENY, cmd);
+  }
+  for (const cmd of ["sh rr2-read.sh", "bash ./rr2-read.sh", "sh rr2-missing.sh", "echo hi > out.txt; sh build-missing.sh", "node --check scripts/bash-beads.mjs", "sh rr2-big.sh"]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  }
+  assertContains(denyText(pre("Bash", { command: "sh rr2-close.sh" })), "CLOSE-BYPASS", "Master");
+});
+
+test("RR2-06: a Peer cannot edit .beads with a file tool or by Bash; reads, Master and Mr.Fast are untouched", () => {
+  slpReset();
+  const issues = join(TEMP_DIR, ".beads", "issues.jsonl");
+  for (const who of [WORKER, SEAT("executor", "e1"), SEAT("test-engineer", "t1")]) {
+    for (const tool of ["Write", "Edit", "MultiEdit", "NotebookEdit"]) {
+      assertContains(denyText(pre(tool, { file_path: issues }, who)), "BEAD-AUTHORITY: .beads is Master-only", `${who.agent_type} ${tool}`);
+    }
+  }
+  assertContains(denyText(pre("Write", { file_path: ".beads/beads.db" }, WORKER)), ".beads is Master-only", "relative path");
+  for (const cmd of ["sed -i 's/open/closed/' .beads/issues.jsonl", "echo '{}' >> .beads/issues.jsonl", "cp x.jsonl .beads/issues.jsonl", "rm -rf .beads", "mv .beads/issues.jsonl /tmp/x",
+    "sqlite3 .beads/beads.db \"update issues set status='closed'\"", "git checkout -- .beads/issues.jsonl", "git restore .beads", "git stash -- .beads", "git reset --hard -- .beads", "git clean -fdx .beads",
+    "tee .beads/issues.jsonl < x", "python3 -c \"open('.beads/issues.jsonl','w')\"", "truncate -s 0 .beads/issues.jsonl"]) {
+    for (const who of [WORKER, VERIFIER]) assertContains(denyText(pre("Bash", { command: cmd }, who)), ".beads is Master-only", `${who.agent_type}: ${cmd}`);
+  }
+  for (const cmd of ["cat .beads/issues.jsonl", "ls .beads", "grep close .beads/issues.jsonl", "head -3 .beads/issues.jsonl 2>/dev/null", "git status .beads", "git diff .beads", "git log -- .beads", "br --db .beads/beads.db list"]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  }
+  assert(denyText(pre("Write", { file_path: issues })) === "", "Master main thread may write .beads");
+  assert(denyText(pre("Bash", { command: "sed -i x .beads/issues.jsonl" })) === "", "Master Bash");
+  assert(denyText(pre("Write", { file_path: join(TEMP_DIR, "src", "a.ts") }, WORKER)) === "", "Worker source file");
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  assert(denyText(pre("Write", { file_path: issues }, WORKER)) === "", "mr.fast file");
+  assert(denyText(pre("Bash", { command: "rm -rf .beads" }, WORKER)) === "", "mr.fast bash");
+});
+
+test("RR2-06: MultiEdit and NotebookEdit are denied for every read-only role (verifier, reviewer, explorer, code-reviewer, security-reviewer)", () => {
+  slpReset();
+  for (const role of ["verifier", "reviewer", "explorer", "code-reviewer", "security-reviewer"]) {
+    for (const tool of ["Write", "Edit", "MultiEdit", "NotebookEdit"]) {
+      assertContains(denyText(pre(tool, { file_path: join(TEMP_DIR, "src", "a.ts") }, SEAT(role))), "read-only", `${role} ${tool}`);
+    }
+  }
+  assert(denyText(pre("MultiEdit", { file_path: join(TEMP_DIR, "src", "a.ts") }, WORKER)) === "", "Worker keeps MultiEdit on source files");
+});
+
+test("RR2-08: cleanup, defer and undefer are Master-only on every prefix and every Peer shape", () => {
+  slpReset();
+  const shapes = ["worker", "scout", "architect", "reviewer", "explorer", "verifier", "code-reviewer", "security-reviewer", "test-engineer", "executor", "supervisor"].map((r) => SEAT(r, `x-${r}`));
+  shapes.push({ agent_id: "u1", agent_type: "Explore" }, { agent_id: "u2" });
+  for (const prefix of ["mcp__beads-village__", "mcp__plugin_oh-my-beads_beads-village__", "mcp__beads_village__", "mcp__plugin_x_beads-village__"]) {
+    for (const t of ["cleanup", "defer", "undefer"]) {
+      for (const who of shapes) assert(denyText(pre(`${prefix}${t}`, { id: "b1" }, who)) !== "", `${t} ${prefix} ${who.agent_type}`);
+      assert(denyText(pre(`${prefix}${t}`, { id: "b1" })) === "", `Master ${t}`);
+    }
+  }
+});
+
+test("RR2-11: Master `br update -sclosed` and `-s=closed` are denied like `-s closed`", () => {
+  slpReset();
+  for (const cmd of ["br update b1 -sclosed", "br update b1 -s=closed", "br update b1 -s closed", "br update b1 --status=Closed"]) {
+    assertContains(denyText(pre("Bash", { command: cmd })), "CLOSE-BYPASS", cmd);
+  }
+  for (const cmd of ["br update b1 -s in_progress", "br update b1 -sopen", "br update b1 --assignee closed-bot"]) assert(denyText(pre("Bash", { command: cmd })) === "", cmd);
+});
+
+test("RR2-04: a wrapper that is not in the list no longer hides the CLI; text commands that only mention it stay allowed", () => {
+  slpReset();
+  for (const cmd of ["flock /tmp/x br close b1", "parallel br close ::: b1", "strace br close b1", "busybox br close b1", "taskset 1 br close b1", "ssh localhost br close b1",
+    "docker run x br close b1", "su -c 'br close b1'", "su nhatsang -c 'br close b1'", "script -qc 'br close b1' /dev/null", "npx -c 'br close b1'", "npm exec -c 'br close b1'",
+    "yarn br close b1", "pnpm br close b1", "npm run br -- close b1", "screen -dm br close b1", "chronic br create x"]) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), RR2_DENY, cmd);
+  }
+  for (const cmd of ["git commit -m 'br close b1'", "git log --grep 'br close'", "git branch -d br-close", "grep -rn \"br close\" .", "grep br close notes.md", "rg 'bd close' docs", "echo br close", "echo done",
+    "printf 'br close\\n'", "cat notes.md | grep bd", "sed -n '/br close/p' AGENTS.md", "npm test -- --grep 'br close'", "brew install br", "brctl x", "abr close", "ls bd", "cd br && ls",
+    "mkdir bd", "bd=1; echo $bd", "make CFLAGS=\"-O2 -g\"", "curl -d 'br close' http://localhost", "cat > notes.md <<'EOF'\nRun: br close b1\nEOF", "git commit -m \"$(cat <<'EOF'\nfix: br close handling\nEOF\n)\"",
+    "which br close", "man br", "command -v br", "br list | grep close", "br show b1 | head"]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  }
+  assertContains(denyText(pre("Bash", { command: "bash <<EOF\nbr close b1\nEOF" }, WORKER)), RR2_DENY, "heredoc to a shell still scanned");
+});
+
+test("RR2-09: help flags and read-only subcommands of command groups are allowed for a Peer; their write forms are not", () => {
+  slpReset();
+  for (const cmd of ["br --help", "br close --help", "br create --help", "br close -h", "br comments b1", "br comments list b1", "br dep tree b1", "br dep list b1", "br dep cycles", "br label list", "br epic status",
+    "br query list", "br history list", "br orphans", "br config get x", "bd dep tree b1"]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  }
+  for (const cmd of ["br comments add b1 hi", "br dep add a b", "br dep remove a b", "br label add b1 x", "br epic close-eligible", "br config set x y", "br query save x", "br history delete x", "br doctor --repair", "br sync"]) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), RR2_DENY, cmd);
+  }
+  assertContains(denyText(pre("Bash", { command: `python3 -c "print('br close --help')"` }, WORKER)), RR2_DENY, "inline code stays loose");
+});
+
+test("RR2-10: a Peer cannot write or delete under the user state home (~/.oh-my-beads, $OMB_HOME); reads and the project .oh-my-beads stay allowed", () => {
+  slpReset();
+  for (const cmd of ["cd ~/.oh-my-beads && rm -rf projects", "cd ~/.oh-my-beads; rm -rf p*", "rm -rf ~/.oh-my-beads", "find ~/.oh-my-beads -name session.json -delete", "rm -rf $OMB_HOME/projects",
+    "rm -rf ${OMB_HOME:-$HOME/.oh-my-beads}/projects", "cd /home/x/.oh-my-beads/ && echo '{}' > projects/a/session.json", "rm -rf $HOME/.oh-my-beads/projects", "find $OMB_HOME -delete"]) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), "STATE-OWNER: system state is hook-owned", cmd);
+  }
+  for (const cmd of ["ls ~/.oh-my-beads", "cat ~/.oh-my-beads/config.json", "cat $OMB_HOME/config.json", "cp x.md .oh-my-beads/plans/x.md", "rm -rf node_modules", "find . -name '*.tmp' -delete", "grep -r foo ~/.oh-my-beads/skills"]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  }
+  assert(denyText(pre("Bash", { command: "rm -rf ~/.oh-my-beads/projects/x" })) === "", "Master main thread");
+});
+
+test("RR2 no-regression: Master and Worker flows from the re-review stay allowed; Master close forms stay denied", () => {
+  slpReset();
+  for (const cmd of ["br list", "br show b1", "br ready --json", "br create x", "br q x", "br update b1 --assignee bob", "br update b1 --status in_progress", "br reopen b1", "br dep add a b", "br sync --flush-only",
+    "br comments add b1 hi", "git commit -m 'br close b1'", "git log | grep 'br close'", "echo done", "npm test", "x=$(br list)"]) {
+    assert(denyText(pre("Bash", { command: cmd })) === "", `Master: ${cmd}`);
+  }
+  for (const cmd of ["br close b1", "br done b1", "br delete b1", "br --json close b1", "env X=1 br close b1", "bash -c 'br close b1'", "br update b1 --status closed", "br update b1 -s closed", "br update b1 --status Closed", "$(which br) close b1"]) {
+    assertContains(denyText(pre("Bash", { command: cmd })), "CLOSE-BYPASS", `Master: ${cmd}`);
+  }
+  for (const prefix of ["mcp__beads-village__", "mcp__plugin_oh-my-beads_beads-village__", "mcp__beads_village__", "mcp__plugin_x_beads-village__"]) {
+    for (const t of ["claim", "reserve", "release", "msg", "inbox", "ack_message", "show", "status", "reservations", "init", "ls"]) {
+      assert(denyText(pre(`${prefix}${t}`, { id: "b1", paths: ["src/a.ts"] }, WORKER)) === "", `Worker ${t} ${prefix}`);
+    }
+  }
+  for (const cmd of ["br list", "br --json show b1", "br ready --json", "br blocked", "br stats", "br search close", "br search 'br close'", "br list --status closed", "br list -s closed", "br info", "br --version", "bd ready", "bd list --status=closed",
+    "br list | jq .", "br show b1 | grep close", "git commit -m 'br close b1'", "npm test -- --grep 'br close'", "cat > notes.md <<'EOF'\nRun: br close\nEOF", "npm run build", "node scripts/state-tools/state-bridge.cjs read"]) {
+    for (const who of [WORKER, VERIFIER]) assert(denyText(pre("Bash", { command: cmd }, who)) === "", `${who.agent_type}: ${cmd}`);
+  }
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  assert(denyText(pre("Bash", { command: "br close b1" }, WORKER)) === "" && denyText(pre("Bash", { command: "$(which br) close b1" })) === "", "Mr.Fast untouched");
+});
+
 test("PR-07: state-bridge write ignores mode and active in --data unless --allow-mode", () => {
   resetState();
   writeState({ active: true, mode: "mr.beads", current_phase: "p" });

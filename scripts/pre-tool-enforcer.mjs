@@ -13,7 +13,7 @@
  * | Scout            | Edit, reserve, claim, done (Write→CONTEXT.md) |
  * | Fast Scout       | Edit, reserve, claim, done, Agent (Write only BRIEF.md) |
  * | Architect        | Edit, reserve, claim, done (Write→plans/ only)       |
- * | Worker           | ls, graph, add, assign, done, Agent, AskUserQuestion |
+ * | Worker           | graph, add, assign, done, Agent, AskUserQuestion     |
  * | Reviewer         | Write, Edit, reserve, release, claim, done, Agent    |
  * | Explorer         | Write, Edit, Agent                                   |
  * | Executor         | Agent, AskUserQuestion                               |
@@ -36,12 +36,13 @@
  */
 
 import { join, resolve, sep } from "path";
+import { homedir } from "os";
 import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "./helpers.mjs";
 import { getEnforceConfig, getSupervisorConfig } from "./config.mjs";
 import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "./review-state.mjs";
 import { gateCheck } from "./supervisor-launch.mjs";
-import { beadCliCalls, BEAD_READ_SUBS } from "./bash-beads.mjs";
+import { beadCliCalls, isBeadRead } from "./bash-beads.mjs";
 
 // --- Role Restrictions ---
 // Canonical beads-village tool name. Incoming names are canonicalised with
@@ -53,9 +54,9 @@ function canonicalToolName(toolName) {
   return cmd ? BV(cmd) : toolName;
 }
 
-// Only Master (main thread) closes, creates or assigns beads (PR-01). Every Peer role
-// carries these in its deny list; runGates denies them for any subagent as a second layer.
-const MASTER_ONLY = [BV("done"), BV("add"), BV("assign")];
+// Only Master (main thread) closes, creates, assigns, defers or deletes beads (PR-01, RR2-08). Every Peer
+// role carries these in its deny list; runGates denies them for any subagent as a second layer.
+const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer")];
 
 const ROLE_RESTRICTIONS = {
   master: {
@@ -79,15 +80,15 @@ const ROLE_RESTRICTIONS = {
     fileRestriction: /(?:^|[/\\])\.oh-my-beads[/\\]plans?[/\\]/,
   },
   worker: {
-    deny: [BV("ls"), BV("graph"), ...MASTER_ONLY, "Agent", "AskUserQuestion"],
+    deny: [BV("graph"), ...MASTER_ONLY, "Agent", "AskUserQuestion"], // RR2-07: the Worker calls ls(status="ready")
     msg: "Worker must not orchestrate or close beads.",
   },
   reviewer: {
-    deny: ["Write", "Edit", BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY, "Agent"],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY, "Agent"],
     msg: "Reviewer is read-only.",
   },
   explorer: {
-    deny: ["Write", "Edit", "Agent", ...MASTER_ONLY],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
     msg: "Explorer is read-only.",
   },
   executor: {
@@ -95,15 +96,15 @@ const ROLE_RESTRICTIONS = {
     msg: "Executor must not spawn sub-agents or ask user questions.",
   },
   verifier: {
-    deny: ["Write", "Edit", "Agent", ...MASTER_ONLY],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
     msg: "Verifier is read-only.",
   },
   "code-reviewer": {
-    deny: ["Write", "Edit", "Agent", ...MASTER_ONLY],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
     msg: "Code Reviewer is read-only.",
   },
   "security-reviewer": {
-    deny: ["Write", "Edit", "Agent", ...MASTER_ONLY],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
     msg: "Security Reviewer is read-only.",
   },
   "fast-scout": {
@@ -142,7 +143,9 @@ const FILE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"])
 const BASH_BLOCKLIST = [
   { pattern: /rm\s+(-[a-zA-Z]*f[a-zA-Z]*\s+)?\/\s*$/,   reason: "Refusing rm on root filesystem" },
   { pattern: /rm\s+-rf\s+\/(?!\S)/,                        reason: "Refusing rm -rf /" },
-  { pattern: /rm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)*\/\*/,    reason: "Refusing rm on root glob" },
+  // RR2-01: the old `(-[a-zA-Z]*[rf][a-zA-Z]*\s+)*` matched `-rrrr` in n ways per option, 2^n on a failed match.
+  // `-[a-zA-Z]+` matches an option in one way (the rule also covers `rm -v /*`).
+  { pattern: /rm\s+(?:-[a-zA-Z]+\s+)*\/\*/,                  reason: "Refusing rm on root glob" },
   { pattern: /--no-preserve-root/,                          reason: "Refusing --no-preserve-root" },
   { pattern: /find\s+\/\s+.*-delete/,                       reason: "Refusing find / -delete" },
   { pattern: /mkfs\b/,                                     reason: "Refusing filesystem format" },
@@ -239,12 +242,20 @@ function emitDecision(decision, reason) {
 // --- Mr.Beads gates (spec W7) ---
 
 // RR-01: bead CLI calls in Bash are parsed (scripts/bash-beads.mjs), not matched by literal string.
-// shortcut: a guard for an honest model, not a boundary. A script file, a variable program name or a
-// direct edit of `.beads/*` is not seen; upgrade only with an OS sandbox.
+// shortcut: a blocklist for an honest model, not a boundary (see the list in bash-beads.mjs: a program name
+// built at run time, a script over 64 KB, an alias, a remote shell). Upgrade only with an OS sandbox.
 const MASTER_BASH_DENY_SUBS = new Set(["close", "done", "delete"]);
 // RR-02: the verb may follow options (`--session-id s1 write`), so match it anywhere in the segment.
-const STATE_BRIDGE_WRITE_RE = /state-bridge\.cjs\b[^\n;&|]*\b(?:write|clear)\b/;
+// RR2-01: tested per segment (split first), not by one regex with a `[^...]*` tail from every occurrence (quadratic).
+const STATE_BRIDGE_WRITE_SEG_RE = /\b(?:write|clear)\b/;
+const stateBridgeWrite = (command) => command.split(/[\n;&|]/).some((seg) => seg.includes("state-bridge.cjs") && STATE_BRIDGE_WRITE_SEG_RE.test(seg));
 const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
+// RR2-06: `.beads` (the bead database) is Master-only for a Peer; reads stay allowed.
+const BEADS_PATH_RE = /\.beads(?![\w-])/;
+const BEADS_BASH_WRITE_RE = /\bsqlite3?\b|\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset|clean)\b/;
+// RR2-10: the user-level state home (`~/.oh-my-beads`, `$OMB_HOME`), not the project's own `.oh-my-beads/`.
+const OMB_HOME_RE = /\bOMB_HOME\b|(?:~|\$\{?HOME\}?|\/home\/[^/\s]+|\/Users\/[^/\s]+|\/root)\/\.oh-my-beads/;
+const FIND_DELETE_RE = /\bfind\b[^\n]*-delete\b/;
 const AP1_RE = /expected verdict|should (?:pass|approve)|prior findings:/i;
 
 /** Session context for the gates; `beads` is true only for an active mr.beads session. */
@@ -273,27 +284,42 @@ function runGates(data, rawToolName, toolName) {
     }
   }
 
+  // 1a. RR2-06: a Peer never edits the bead database (`<cwd>/.beads`) with a file tool; Master may.
+  if (FILE_WRITE_TOOLS.has(toolName) && data.agent_id) {
+    const fp = extractFilePath(data);
+    if (fp && inside(resolve(cwd, fp), join(cwd, ".beads"))) {
+      return { type: "deny", reason: "BEAD-AUTHORITY: .beads is Master-only" };
+    }
+  }
+
   // 1b. State owner through Bash (PR-07): a subagent may not write or clear hook-owned state.
   //     Reads stay allowed (the Supervisor reads state). A guard for an honest model, not a boundary.
   if (toolName === "Bash" && data.agent_id) {
     const command = extractBashCommand(data) || "";
     const root = getProjectStateRoot(cwd);
     // RR-02: also a path with a glob or `~` in place of the literal state root.
-    const touchesRoot = command.includes(root) || /\.oh-my-beads\/projects\b/.test(command);
-    if (STATE_BRIDGE_WRITE_RE.test(command) || (touchesRoot && BASH_WRITE_RE.test(command))) {
+    // RR2-10: also the state home itself (`cd ~/.oh-my-beads && rm -rf projects`, `$OMB_HOME`, `find ... -delete`).
+    const omb = process.env.OMB_HOME;
+    const touchesRoot = command.includes(root) || /\.oh-my-beads\/projects\b/.test(command)
+      || OMB_HOME_RE.test(command) || command.includes(join(homedir(), ".oh-my-beads")) || (omb && command.includes(omb));
+    if (stateBridgeWrite(command) || (touchesRoot && (BASH_WRITE_RE.test(command) || FIND_DELETE_RE.test(command)))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
+    }
+    // RR2-06: a Peer may read `.beads` but not write it by shell, `sqlite3` or a git restore.
+    if (BEADS_PATH_RE.test(command) && (BASH_WRITE_RE.test(command) || BEADS_BASH_WRITE_RE.test(command))) {
+      return { type: "deny", reason: "BEAD-AUTHORITY: .beads is Master-only" };
     }
   }
 
   // 2. Bead CLI through Bash (RR-01). A Peer (agent_id) may only read beads: close, create, update,
   //    assign, delete and every unknown subcommand are denied. Master may not close outside done().
   if (toolName === "Bash") {
-    const calls = beadCliCalls(extractBashCommand(data));
+    const calls = beadCliCalls(extractBashCommand(data), { cwd });
     if (data.agent_id) {
-      if (calls.some((c) => c.sub !== null && !BEAD_READ_SUBS.has(c.sub))) {
+      if (calls.some((c) => !isBeadRead(c))) {
         return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
       }
-    } else if (calls.some((c) => MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=)?closed$/i.test(x))))) {
+    } else if (calls.some((c) => MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=|-s=?)?closed$/i.test(x))))) {
       return { type: "deny", reason: "CLOSE-BYPASS: use done() after ACCEPT" };
     }
   }
@@ -317,9 +343,12 @@ function runGates(data, rawToolName, toolName) {
     return { type: mode === "deny" ? "deny" : "warn", reason: blind ? `${r.reason} (gate-blind: no msg seen by PostToolUse)` : r.reason };
   }
 
-  // 3b. Master-only bead authority for add/assign (PR-01), any subagent, known role or not.
+  // 3b. Master-only bead authority for add/assign (PR-01) and cleanup/defer/undefer (RR2-08), any subagent, known role or not.
   if ((toolName === BV("add") || toolName === BV("assign")) && data.agent_id) {
     return { type: "deny", reason: "BEAD-AUTHORITY: only Master creates or assigns beads" };
+  }
+  if ((toolName === BV("cleanup") || toolName === BV("defer") || toolName === BV("undefer")) && data.agent_id) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: only Master cleans up, defers or undefers beads" };
   }
 
   // 4. Spawn rule and review spawn gate.
