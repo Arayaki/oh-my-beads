@@ -10,7 +10,7 @@ Oh-My-Beads has two execution modes:
 
 | Mode | Keyword | Agents | HITL Gates | beads_village | Use For |
 |------|---------|--------|------------|---------------|---------|
-| **Mr.Beads** | `omb`, `oh-my-beads`, `mr.beads` | Scout → Architect → Worker → Reviewer | 3 gates | Full (tasks + locks) | Complex features, multi-file changes, new systems |
+| **Mr.Beads** | `omb`, `oh-my-beads`, `mr.beads` | Master (Lead) → Peers: Scout, Architect, Worker (Engineer), Reviewer seats; Supervisor observes | 3 gates | Full (tasks + locks) | Complex features, multi-file changes, new systems |
 | **Mr.Fast** | `mr.fast`, `mrfast` | Turbo: Executor only / Standard: Fast Scout → Executor | 0 gates | Turbo: locks only if needed / Standard: lite (locks) | Bug fixes, small changes, root cause analysis |
 
 ### Mr.Beads Flow (7-phase, with phase-at-a-time loop)
@@ -26,10 +26,69 @@ Phase 0: Load learnings + project memory → Scout (Phase 1) → Gate 1
 → Architect planning + persistence (Phase 2) → Gate 2
 → Architect decomposition for current phase (Phase 3)
 → Validation (Phase 4) → Gate 3
-→ Workers (Phase 5) → Per-bead review + Full review (Phase 6/6.5)
-→ [loop back to Phase 3 if not final phase]
+→ Workers (Phase 5) → Per-bead review plan + seats + ACCEPT + done() (Phase 6) → Full review (Phase 6.5)
+→ [ROUND-CLOSE → Supervisor report] → [loop back to Phase 3 if not final phase]
 → Summary + Compounding + Skill Promotion (Phase 7)
 ```
+
+### Supervisor-Lead-Peer (SLP) Roles
+
+Mr.Beads runs as Supervisor-Lead-Peer. The party that accepts work is never the party that wrote it, and the observer is not a child of Master.
+
+```
+Human (user): product, cost, irreversible actions, the 3 gates
+  |  \
+  |   Supervisor: observes Master, writes reports. No write, verdict, close or accept.
+  |
+Master (Lead): framing, topology, dependencies, integration, ACCEPT / CHANGES_REQUESTED / BLOCKED, done()
+  |
+Peers: Engineer | Architect | Reviewer | Scout | TestEngineer | TestcaseAuthor   (dispositions)
+```
+
+| Role | Who | Authority | Never |
+|------|-----|-----------|-------|
+| Human | the user | the 3 gates, scope, cost, cancel | |
+| Supervisor | `agents/supervisor.md`, started by a hook or by the user (`/oh-my-beads:supervise`) | read state, transcripts and `.beads/`; write only its own `supervisor-<n>.md` | spawn, edit code, `reserve/claim/done/add/assign`, accept, give a verdict |
+| Lead | Master (main thread) | spawn Peers, create beads, record verdicts, call `done()`, talk to the user, update `session.json` through `state-bridge.cjs` | write source code, review code, spawn the Supervisor |
+| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, accept their own work, widen scope |
+
+A **disposition** in the spawn prompt (`DISPOSITION: Engineer|Architect|Reviewer|Scout|TestEngineer|TestcaseAuthor`) types the work. It is not a new agent file.
+
+| Disposition | Agent files | Result values |
+|-------------|-------------|---------------|
+| Engineer | `worker` | `DONE` |
+| Architect | `architect` | `DONE` |
+| Reviewer | `reviewer`, `code-reviewer`, `security-reviewer`, `verifier` | `APPROVE` or `FINDINGS` (P1-P3) |
+| Scout | `scout`, `explorer` | `DONE` |
+| TestEngineer | `test-engineer` | `DONE` |
+| TestcaseAuthor | `architect` with `DISPOSITION: TestcaseAuthor` (beads tagged `testcases` only) | `DONE` |
+
+Any Peer may also return `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED`. `executor` and `fast-scout` belong to Mr.Fast and have no disposition.
+
+**Handback block.** The last message of every Peer ends with `HANDBACK: <Disposition> <RESULT>` followed by `Key: value` lines. `subagent-stop.mjs` blocks once when the header is missing, a Reviewer `APPROVE` lacks `Counts: P1=0 ...`, or an Engineer `DONE` lacks `Commands` (`<cmd> => exit <n>`) or `Checks-After-Last-Write`. The wire format is Appendix W of `.oh-my-beads/plans/slp-adaptation.md`.
+
+**Verdict flow (per bead).**
+1. Worker sends `[DONE] <id>` with its handback and stops writing (candidate pause).
+2. Master sends `[REVIEW-PLAN] <id>` with `Round`, `Bead-Risk`, `Risk`, `Seats`, `Reason`. The hook freezes the candidate (a sha256 of the bead's reserved paths) and returns it.
+3. Master spawns the planned seats (`reviewer`, `verifier`, `security-reviewer`) with `BEAD`, `CANDIDATE`, `ROUND` labels and a neutral brief. Each seat sends `[APPROVE] <id>` or `[FINDINGS] <id>`.
+4. Master rules on each finding and records `[ACCEPT] <id>`, `[CHANGES_REQUESTED] <id>` or `[BLOCKED] <id>`.
+5. `done(id, msg="ACCEPT <candidate>")` is refused by a PreToolUse hook unless the plan exists, every planned seat returned this round with `P1=0`, `ACCEPT` is bound to the current candidate, and no write voided it.
+6. After `CHANGES_REQUESTED`, Master resumes the same Worker with `SendMessage`, then sends a new `[REVIEW-PLAN]` with `Round + 1` (max 2 retries, then the debugging skill, then escalate).
+
+**Review selection (advisory).** Each bead carries `Risk: R0|R1|R2|R3` and `Disposition:` in its description, set by the Architect:
+
+| Risk | Typical bead | Seats (minimum) |
+|------|--------------|-----------------|
+| R0 | docs, comments, config text, container bead; at most 1 reserved file | none, with a recorded reason (`Seats-Returned: SKIPPED`) |
+| R1 | single code bead, no shared interface | `reviewer` |
+| R2 | 3+ files, shared interface, shared-mode reservation, data format | `reviewer`, `verifier` |
+| R3 | auth, secrets, crypto, permissions, external effects, hook code | `reviewer`, `verifier`, `security-reviewer` |
+
+The hook enforces only that a plan exists and its seats returned. The Supervisor lists deviations as facts.
+
+**Supervisor.** It is never spawned by Master. Three mechanisms: hook checkpoints (facts in `reviews/<id>.json` and `supervisor/<n>.facts.json`), a detached headless `claude -p --agent oh-my-beads:supervisor` run (at every `[ROUND-CLOSE]` by default, at the 3 gates when `gate` is in `supervisor.at`), and the user-run skill `/oh-my-beads:supervise`. The report is `.oh-my-beads/history/<feature>/supervisor-<n>.md`: facts, findings (P1-P3), open questions, no verdicts. Master shows the report path at the next gate and answers every P1 item.
+
+Config in `~/.oh-my-beads/config.json`: `supervisor.at` (default `["round"]`; `[]` turns it off), `supervisor.timeoutSec` (180), `supervisor.maxBudgetUsd` (1), `supervisor.bin` (`claude`), `models.supervisor` (`opus`), `enforce.doneGate` (`deny|warn|off`), `review.skipMaxFiles` (1).
 
 ### Mr.Fast Flow (tiered)
 
@@ -83,6 +142,9 @@ learn this
 # Fetch external docs (External Context skill)
 fetch docs for Stripe API
 
+# Observe a running Mr.Beads session from a second terminal (Supervisor report)
+/oh-my-beads:supervise
+
 # Setup / diagnose workspace
 setup omb
 doctor omb
@@ -113,7 +175,7 @@ Phase 2: Planning, Feedback & Persistence  [Architect + Master plan write]
    ↓
  GATE 2: User approves plan (with enhancement feedback, max 3 revisions)
    ↓
-Phase 3: Team Init & Task Decomposition    [Architect: phase-at-a-time beads + beads_village]
+Phase 3: Team Init & Task Decomposition    [Architect proposes, Master add()s: phase-at-a-time beads + beads_village]
    ↓
 Phase 4: Validation & Approval             [Validating skill: configurable depth + spikes + polishing]
    ↓
@@ -121,11 +183,11 @@ Phase 4: Validation & Approval             [Validating skill: configurable depth
    ↓
 Phase 5: Execution                         [Worker(s) or Swarming skill]
    ↓
-Phase 6: Per-Task Quality Review           [Reviewer: review mode, per bead + batch merge verify]
+Phase 6: Per-Task Quality Review           [Master: review plan, Reviewer seats, ACCEPT, done(); verifier batch verify]
    ↓
-Phase 6.5: Feature-Level Full Review       [Reviewer: full-review mode, 3 specialist agents]
+Phase 6.5: Feature-Level Full Review       [Master spawns 3 seats: code-reviewer, security-reviewer, reviewer (learnings)]
    ↓
- [Loop back to Phase 3 if not final phase]
+ [ROUND-CLOSE → Supervisor report; loop back to Phase 3 if not final phase]
    ↓
 Phase 7: Final Summary & Compounding       [Master + Compounding skill + Skill Promotion]
 ```
@@ -148,9 +210,9 @@ Before entering any phase, the Master builds LEARNINGS_CONTEXT from accumulated 
 ### Phase 1: Requirements & Clarification
 *(Complex path only — skipped for simple path)*
 
-**Agent:** Scout | **Skill:** `oh-my-beads:scout`
+**Agent:** Scout | **Skill:** `oh-my-beads:scout` (Master spawns 1-2 `explorer` first and passes `## Explorer Findings`; the Scout cannot spawn)
 
-The Scout clarifies requirements through Socratic dialogue:
+The Scout clarifies requirements through Socratic dialogue and ends with `HANDBACK: Scout DONE`:
 - Reads `critical-patterns.md` (past learnings) to inform questions
 - One question at a time (HARD-GATE: never batched)
 - Communication standards: plain language, practical-first, scenario-first
@@ -162,7 +224,7 @@ The Scout clarifies requirements through Socratic dialogue:
 
 **Output:** `.oh-my-beads/history/<feature>/CONTEXT.md`
 
-**HITL Gate 1:** User reviews and approves locked decisions before planning begins.
+**HITL Gate 1:** User reviews and approves locked decisions before planning begins. The question's first line is `GATE 1`.
 
 ### Phase 2: Planning, Feedback & Plan Persistence
 
@@ -170,7 +232,7 @@ The Scout clarifies requirements through Socratic dialogue:
 
 The Architect:
 1. Reads CONTEXT.md (locked decisions)
-2. Researches codebase deeply
+2. Researches codebase deeply (Master spawns the Explorers; if more research is needed the Architect returns `DEPENDENCY_REQUEST`)
 3. AI-slop detection: catches scope inflation, premature abstraction, over-validation
 4. Produces plan with stories, acceptance criteria, file scopes, risks
 
@@ -178,7 +240,7 @@ The Architect:
 
 **Output:** Draft plan (returned to Master)
 
-**HITL Gate 2:** User reviews the plan. Can approve, provide enhancement feedback (Architect revises, max 3 revisions), or start over.
+**HITL Gate 2:** The question's first line is `GATE 2` (a revision writes `GATE 2 <revision>`). User reviews the plan. Can approve, provide enhancement feedback (Architect revises, max 3 revisions), or start over.
 
 **Plan Persistence (final step of Phase 2):**
 After user approves, Master writes the plan to persistent storage:
@@ -187,17 +249,18 @@ After user approves, Master writes the plan to persistent storage:
 
 ### Phase 3: Team Init & Task Decomposition (Phase-at-a-Time)
 
-**Agent:** Architect (decomposition mode) | **beads_village:** `init()`, `add()`
+**Agent:** Architect (decomposition mode, proposes only) + Master (`add()`) | **beads_village:** `init()`, `add()`
 
 1. Master initializes beads_village: `init(team="oh-my-beads", leader=true)`
-2. Architect decomposes the **current phase's stories** into beads (not the entire feature):
-   - `add(title, desc, typ, pri, tags, deps)` per bead
+2. Architect decomposes the **current phase's stories** into proposed beads (not the entire feature). Peers never call `add`; Master creates each bead:
+   - `add(title, desc, typ, pri, tags, deps)` per proposal, by Master
+   - Each description ends with `Risk: R0|R1|R2|R3` and `Disposition: Engineer|TestEngineer|TestcaseAuthor`
    - Dependencies declared via `deps=["issue:bd-N"]`
    - File scope isolation enforced; bead conflict detection (overlapping file scopes → split, dependency, or merge)
-   - Returns `is_final_phase: true|false` indicating whether more phases remain
+   - The handback returns `Is-Final-Phase: true|false` indicating whether more phases remain
 3. Master verifies graph: `graph()`, `bv_insights()` (check for cycles)
 
-**For simple path:** Only one phase exists, so `is_final_phase` is always `true`.
+**For simple path:** Only one phase exists, so `Is-Final-Phase` is always `true`.
 
 ### Phase 4: Validation & Approval
 
@@ -210,11 +273,11 @@ Configurable-depth pre-execution verification:
 
 Context budget monitoring at 65% threshold — writes handoff and defers if exceeded.
 
-1. **Structural verification** — 8 dimensions (plan coherence, story coverage, decision coverage, dependency correctness, file scope isolation, context budget, verification completeness, exit-state completeness). Max 3 iterations.
+1. **Structural verification** — Master spawns a Reviewer (`MODE: validate`); 8 dimensions, each `OK|ISSUE` (plan coherence, story coverage, decision coverage, dependency correctness, file scope isolation, context budget, verification completeness incl. `Risk`/`Disposition` on every bead, exit-state completeness). Overall result `APPROVE|FINDINGS`. Max 3 iterations.
 2. **Spike execution** — time-boxed investigation for HIGH-risk items. YES → embed findings. NO → full stop, replan.
 3. **Bead polishing** — graph health (`bv_insights`), priority alignment (`bv_priority`), execution tracks (`bv_plan`), deduplication, fresh-eyes bead review (subagent).
 4. **Exit-state readiness** — confirms phase will be delivered if all beads close.
-5. **Approval gate (HITL Gate 3)** — structured summary + user chooses Sequential or Parallel.
+5. **Approval gate (HITL Gate 3)** — first line `GATE 3 <phase>`; structured summary + user chooses Sequential or Parallel.
 
 Reference files: `skills/validating/references/plan-checker-prompt.md`, `skills/validating/references/bead-reviewer-prompt.md`
 
@@ -231,16 +294,16 @@ For each ready bead (in dependency order):
   1. Master picks first: ls(status="ready")
   2. Master writes worker-{bead-id}.md with full assignment context
   3. Worker spawned with single bead context
-  4. Worker: claim() → reserve(paths) → implement → best-effort verify → report
-  5. → Phase 6 review for this bead
-  6. If PASS: done(id) → next bead
-  7. If FAIL: re-spawn Worker (max 2 retries)
+  4. Worker: claim() → reserve(paths, reason="bead:<id>") → implement → best-effort verify → handback + [DONE] <id> → stop
+  5. → Phase 6: [REVIEW-PLAN] → seats → [ACCEPT] for this bead
+  6. After [ACCEPT]: done(id, msg="ACCEPT <candidate>") → next bead
+  7. On CHANGES_REQUESTED: resume the Worker with SendMessage (max 2 retries)
 ```
 
 **Worker HARD-GATE constraints:**
 - Must reserve files before editing (file scope adherence)
 - Best-effort verification only (lint/syntax on changed files) — full build+test deferred to Reviewer batch merge
-- Turn termination rules: must end with structured completion report
+- Turn termination rules: must end with the `HANDBACK: Engineer DONE` block and a `[DONE] <id>` message, then makes no further writes until Master resumes it (a write after `[DONE]` voids the frozen candidate)
 - Context budget monitoring with handoff on approaching limits
 
 #### Parallel Mode (Swarming)
@@ -250,15 +313,17 @@ Invokes the swarming skill for orchestrated parallel execution:
 ```
 Swarming Orchestrator:
   1. Confirm readiness: ls(status="ready"), bv_insights()
-  2. Spawn self-routing Worker pool (2-4 concurrent Workers)
-  3. Workers self-route: ls(status="ready") → claim() → reserve(paths, region_hint) → implement → msg(thread="bd-N") → release() → loop
-  4. Orchestrator monitors: inbox(), reservations(), handles file conflicts
-  5. Per-bead review: Reviewer spawned as each Worker completes
-  6. On PASS: done(id) → unblocks dependents
-  7. On FAIL: re-spawn Worker with feedback (max 2 retries)
+  2. Spawn a pool of self-routing Workers (2-4 concurrent), one bead each
+  3. Each Worker: ls(status="ready") → claim() → reserve(paths, region, reason="bead:<id>") → implement → msg("[DONE] <id>", thread="bd-N") → release() → stop
+  4. Orchestrator monitors: inbox(), reservations(), handles file conflicts, spawns the next Worker for the next ready bead
+  5. Per-bead review: Master sends [REVIEW-PLAN] and spawns the seats as each Worker completes
+  6. On [ACCEPT]: done(id) → unblocks dependents
+  7. On CHANGES_REQUESTED: resume the Worker with feedback (max 2 retries)
 ```
 
-Swarming uses **shared locks with region hints** for concurrent edits to different sections
+A swarm Worker handles **one** bead and stops after `[DONE] <id>`. A second bead would write after the freeze and void the first bead's candidate.
+
+Swarming uses **shared locks with a `region`** for concurrent edits to different sections
 of the same file. Messages are threaded by bead ID (`thread="bd-N"`) for organized communication.
 
 Reference files: `skills/swarming/references/worker-spawn-template.md`, `skills/swarming/references/message-templates.md`
@@ -266,14 +331,14 @@ Reference files: `skills/swarming/references/worker-spawn-template.md`, `skills/
 **Concurrency safety:** Entirely via beads_village:
 - `reserve(paths)` — exclusive file locks
 - `ls(status="ready")` — dependency-aware filtering
-- `done(id)` — auto-release + unblock dependents
+- `done(id, msg="ACCEPT <candidate>")` — hook-gated; auto-release + unblock dependents
 - No advisory lock files. No git worktrees.
 
 ### Phase 6: Per-Task Quality Review + Batch Merge Verification
 
-**Agent:** Reviewer (review mode) | **Skill:** `oh-my-beads:reviewer`
+**Agent:** Master (plan, spawn, rule, accept) + Reviewer seats (`reviewer`, `verifier`, `security-reviewer`) | **Skill:** `oh-my-beads:reviewer`
 
-Runs **per bead**, immediately after each Worker completes:
+Runs **per bead**, immediately after each Worker completes. Master sends `[REVIEW-PLAN]`, spawns the seats the bead's risk needs (none for an R0 skip with a recorded reason), and each seat reviews the frozen candidate:
 
 | Dimension | Check |
 |-----------|-------|
@@ -283,30 +348,31 @@ Runs **per bead**, immediately after each Worker completes:
 | Decision Compliance | Honors locked decisions (D1, D2...)? |
 
 **Verdicts:**
-- **PASS** → Master closes bead via `done(id)`
-- **MINOR** → Close with advisory notes
-- **FAIL** → Re-spawn Worker with review feedback (max 2 retries, then escalate)
+- Seat result: **APPROVE** or **FINDINGS** (P1-P3, `Counts: P1=<n> P2=<n> P3=<n>`). A seat never accepts.
+- Master ruling: **ACCEPT** → `done(id, msg="ACCEPT <candidate>")` (any seat `P1 > 0` forbids ACCEPT)
+- **CHANGES_REQUESTED** → resume the Worker with the findings (max 2 retries, then the debugging skill, then escalate)
+- **BLOCKED** → Master escalates to the user
 
 **No TDD mandate.** Focus on functional review, not test coverage.
 
-**Batch Merge Verification (HARD-GATE):** After all per-bead reviews pass, Reviewer runs
-full project-wide build+test+lint+type-check. Workers only do best-effort verification
-on their changed files — the Reviewer is responsible for comprehensive batch verification.
+**Batch Merge Verification (HARD-GATE):** After all per-bead rulings, Master spawns a `verifier` (`MODE: batch`) that runs
+full project-wide build+test+lint+type-check and lists each command with its exit code. Workers only do best-effort verification
+on their changed files — the `verifier` is responsible for comprehensive batch verification.
 If batch verification fails, the responsible bead(s) are identified and Workers re-spawned.
 
 ### Phase 6.5: Feature-Level Full Review
 
-**Agent:** Reviewer (full-review mode) | **Skill:** `oh-my-beads:reviewer`
+**Agent:** Master spawns the seats | **Skill:** `oh-my-beads:reviewer` (seat prompts)
 
-After ALL per-bead reviews and batch merge verification pass, runs **3 consolidated specialist agents** for cross-cutting analysis:
+After ALL per-bead rulings and batch merge verification pass, Master spawns **up to 3 consolidated specialist seats** for cross-cutting analysis, selected by the round's maximum bead risk (all R0: skipped and recorded as `[ROUND-REVIEW]`; max R1: `code-reviewer` + learnings; R2/R3: all 3):
 
 | Agent | Focus | Severity |
 |-------|-------|----------|
-| Code+Architecture | Simplicity, DRY, error handling, type safety, coupling, cohesion, API design, patterns | P1-P3 |
-| Security+Tests | OWASP Top 10, secrets, supply chain, unit tests, edge cases, AC verification | P1-P3 |
-| Learnings Synthesizer | Cross-reference with critical-patterns.md, flag new patterns | P3 (candidates) |
+| Code+Architecture (`code-reviewer`) | Simplicity, DRY, error handling, type safety, coupling, cohesion, API design, patterns | P1-P3 |
+| Security+Tests (`security-reviewer`) | OWASP Top 10, secrets, supply chain, unit tests, edge cases, AC verification | P1-P3 |
+| Learnings Synthesizer (`reviewer`, `MODE: learnings`) | Cross-reference with critical-patterns.md, flag new patterns | P3 (candidates) |
 
-**Review findings become beads_village issues:**
+**Review findings become beads_village issues, created by Master (Peers never call `add`):**
 - **P1** (blocking) → Must fix before Phase 7. Worker re-spawned.
 - **P2/P3** (non-blocking) → Tracked as follow-up beads.
 
@@ -315,19 +381,19 @@ After ALL per-bead reviews and batch merge verification pass, runs **3 consolida
 Reference files: `skills/reviewer/references/review-agent-prompts.md`, `skills/reviewer/references/review-bead-template.md`
 
 **Phase-at-a-time loop-back check:**
-After Phase 6/6.5 completes:
-- If `is_final_phase == false` → loop back to Phase 3 (Architect decomposes next phase)
-- If `is_final_phase == true` → proceed to Phase 7 (summary & compounding)
+After Phase 6/6.5 completes, Master sends `[ROUND-CLOSE] <feature> <k>` (the hook starts a Supervisor run when `round` is in `supervisor.at`), then:
+- If `Is-Final-Phase` is `false` → loop back to Phase 3 (Architect decomposes next phase)
+- If `Is-Final-Phase` is `true` → proceed to Phase 7 (summary & compounding)
 
 ### Phase 7: Final Summary & Compounding
 
 **Agent:** Master (direct) + Compounding Skill
 
-1. Verify all beads closed: `ls(status="open")` returns empty
-2. Write `.oh-my-beads/history/<feature>/WRAP-UP.md` — execution report
+1. Verify all beads closed: `br list --json` (or `.beads/issues.jsonl`) shows no open bead. `ls(status="open")` alone is not enough: it returned nothing for an open issue in a spike (U18)
+2. Write `.oh-my-beads/history/<feature>/WRAP-UP.md` — execution report, listing each `supervisor-<n>.md`, its P1 answers, and every R0 skip
 3. **Invoke compounding skill** (`oh-my-beads:compounding`) for structured learning capture:
-   - 4 parallel analysis agents: Pattern Extractor, Decision Analyst, Failure Analyst, Exit-State Auditor
-   - Produces `.oh-my-beads/history/learnings/YYYYMMDD-<slug>.md` with domain tags
+   - 4 parallel analysis agents (`explorer`, `MODE: analysis`): Pattern Extractor, Decision Analyst, Failure Analyst, Exit-State Auditor
+   - Produces `.oh-my-beads/history/learnings/YYYYMMDD-<slug>.md` with domain tags and an `anti_patterns:` list
    - Promotes critical findings to `.oh-my-beads/history/learnings/critical-patterns.md`
    - **Pruning:** When critical-patterns.md exceeds 50 entries, archives oldest 20 to `critical-patterns-archive.md`
    - **Skill Promotion:** Qualifying learnings (P1/Critical severity or actionable patterns) are promoted to `.oh-my-beads/skills/{slug}.md` after passing 3 HARD-GATE quality gates: Reusable, Actionable, Triggerable. Source field uses `source: compounding` to distinguish from manually created skills.
@@ -406,26 +472,27 @@ Agent definitions live in `agents/*.md`. Each file defines the agent's role, mod
 
 | Agent | Agent File | Skill | Writes Code? | beads_village Tools | Model (alias) | Effort / maxTurns |
 |-------|-----------|-------|-------------|-------------------|-------|-------------------|
-| **Master** | `agents/master.md` | `oh-my-beads:master` | NO | init, ls, show, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox | opus | high / — |
+| **Master** (Lead) | `agents/master.md` | `oh-my-beads:master` | NO | init, add, ls, show, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox | opus | high / — |
 | **Scout** | `agents/scout.md` | `oh-my-beads:scout` | NO | (none) | opus | high / 40 |
 | **Fast Scout** | `agents/fast-scout.md` | `oh-my-beads:fast-scout` | NO | (none) | sonnet | medium / 20 |
-| **Architect** | `agents/architect.md` | `oh-my-beads:architect` | NO | add (via Master) | opus | high / 60 |
+| **Architect** | `agents/architect.md` | `oh-my-beads:architect` | NO | (none; proposes beads, Master `add()`s) | opus | high / 60 |
 | **Worker** | `agents/worker.md` | `oh-my-beads:worker` | YES | init, ls (ready), claim, show, reserve, release, msg | sonnet | medium / 100 |
-| **Reviewer** | `agents/reviewer.md` | `oh-my-beads:reviewer` | NO | ls, show, search, add, msg | sonnet | medium / 40 |
+| **Reviewer** | `agents/reviewer.md` | `oh-my-beads:reviewer` | NO | ls (validate mode), show, search, msg | sonnet | medium / 40 |
 | **Explorer** | `agents/explorer.md` | — | NO | (none) | haiku | low / 25 |
 | **Executor** | `agents/executor.md` | — | YES | reserve, release | sonnet | medium / 80 |
 | **Verifier** | `agents/verifier.md` | — | NO | (none) | sonnet | medium / 30 |
 | **Code Reviewer** | `agents/code-reviewer.md` | — | NO | (none) | opus | high / 40 |
 | **Security Reviewer** | `agents/security-reviewer.md` | — | NO | (none) | sonnet | medium / 40 |
 | **Test Engineer** | `agents/test-engineer.md` | — | Test files only | (none) | sonnet | medium / 60 |
+| **Supervisor** | `agents/supervisor.md` | `oh-my-beads:supervise` (user-run) | NO (report file only) | (none; `msg`, `inbox` only in the user-run skill) | opus | high / 25 |
 
 **Spawning and enforcement (Claude Code subagent docs, https://code.claude.com/docs/en/sub-agents.md):**
 
 - Every `Agent(...)` call passes `subagent_type="oh-my-beads:<role>"` so the agent file's `tools`/`disallowedTools`, `model`, `effort` and `maxTurns` apply, and the agent body is the system prompt. The call's `prompt` carries only the per-spawn task context.
 - The per-call `model` parameter takes aliases only (`opus`, `sonnet`, `haiku`), never full model IDs or `inherit`.
-- `disallowedTools: Agent` is set on roles that must not spawn (worker, executor, verifier, code-reviewer, security-reviewer, test-engineer, explorer, fast-scout). Scout and Architect keep `Agent` to spawn Explorers; Reviewer keeps it for full-review mode.
+- `disallowedTools: Agent` is set on roles that must not spawn (worker, executor, verifier, code-reviewer, security-reviewer, test-engineer, explorer, fast-scout). Scout, Architect, Reviewer and Supervisor cannot spawn either: only Master spawns Peers (the enforcer denies `Agent` for them, and denies an `Agent` call without `subagent_type`).
 - Role-based hook enforcement reads the role from the hook input `agent_type` (for plugin agents the scoped name, e.g. `oh-my-beads:worker`), not from an environment variable.
-- Review FAIL: Master resumes the existing Worker with `SendMessage` to its agent ID (reviewer feedback as the message), and re-spawns a Worker only if the ID is unavailable.
+- `CHANGES_REQUESTED`: Master resumes the existing Worker with `SendMessage` to its agent ID (first line `CHANGES_REQUESTED for <id> (round <n>):`), and re-spawns a Worker only if the ID is unavailable.
 - beads-village tool names depend on where the server is registered: a plugin-bundled server exposes `mcp__plugin_oh-my-beads_beads-village__*`; a project `.mcp.json` entry exposes `mcp__beads-village__*`. Prose in this repo uses the short `mcp__beads-village__*` form.
 
 **Skills (not agents, but invoked as skills):**
@@ -434,8 +501,9 @@ Agent definitions live in `agents/*.md`. Each file defines the agent's role, mod
 |-------|-----------|-------|-------------------|-------|
 | **Validating** | `skills/validating/SKILL.md` | Phase 4 | ls, show, bv_insights, bv_priority, bv_plan, graph, add, done | sonnet (subagents) |
 | **Swarming** | `skills/swarming/SKILL.md` | Phase 5 (parallel) | ls, show, done, reservations, msg, inbox, ack_message, bv_insights | sonnet (Workers) |
-| **Compounding** | `skills/compounding/SKILL.md` | Phase 7 | (none — reads/writes learnings + skill files) | sonnet (subagents) |
+| **Compounding** | `skills/compounding/SKILL.md` | Phase 7 | (none — reads/writes learnings + skill files) | sonnet (`explorer` analysts) |
 | **Debugging** | `skills/debugging/SKILL.md` | Error recovery | show, add, msg, inbox, bv_insights, reservations | sonnet |
+| **Supervise** | `skills/supervise/SKILL.md` | On-demand (second terminal) | (none by default; `msg` for `relay`) | opus (Supervisor agent) |
 | **Learner** | `skills/learner/SKILL.md` | On-demand | (none — reads conversation, writes skill files) | sonnet |
 | **External Context** | `skills/external-context/SKILL.md` | On-demand | (none — uses WebSearch/WebFetch, writes context files) | sonnet (subagents) |
 
@@ -451,21 +519,24 @@ Sub-agents receive ONLY what they need:
 | Validating | Current phase beads + plan + CONTEXT.md | Scout/Architect conversations |
 | Worker | Single bead (from worker-{bead-id}.md) + referenced decisions | Full plan, other beads, chat history |
 | Swarming | Current phase beads + reservations + messaging | Scout/Architect conversations, source code |
-| Reviewer | Bead details + worker output OR bead list | Full plan (review mode), chat history |
-| Reviewer (full-review) | Git diff + CONTEXT.md + plan.md + closed beads | Scout/Architect conversations, session state |
+| Reviewer seat (per bead) | `BEAD`, `CANDIDATE`, `ROUND`, mandate, facts, falsifiable questions | The Worker's identity, expected verdicts, earlier findings (first review), full plan, chat history |
+| Reviewer seat (phase) | Git diff + CONTEXT.md + plan.md + closed beads | Scout/Architect conversations, session state |
+| Supervisor | Facts file, `reviews/*.json`, transcripts (grep only), `.beads/issues.jsonl`, history files | Master's summaries; it never gets Master-written text |
 
 ## beads_village Lifecycle
 
 ```
 init(team="oh-my-beads", leader=true)    # Master initializes
-  → add(title, desc, deps, tags)         # Architect creates beads
+  → add(title, desc, deps, tags)         # Master creates beads from the Architect's proposals
   → ls(status="ready")                   # Master finds claimable work
   → claim()                              # Worker picks up bead
-  → reserve(paths)                       # Worker locks files
+  → reserve(paths, reason="bead:<id>")   # Worker locks files
   → [Worker implements]                  # Code changes
-  → release()                            # Worker unlocks
-  → [Reviewer verifies]                  # Quality check
-  → done(id, msg)                        # Master closes after review
+  → msg("[DONE] <id>") + release()       # Worker reports, unlocks, stops
+  → msg("[REVIEW-PLAN] <id>")            # Master freezes the candidate
+  → [Reviewer seats verify]              # [APPROVE] / [FINDINGS]
+  → msg("[ACCEPT] <id>")                 # Master records the verdict
+  → done(id, msg="ACCEPT <candidate>")   # Master closes; hook-gated
 ```
 
 ## Concurrency Rules
@@ -473,8 +544,8 @@ init(team="oh-my-beads", leader=true)    # Master initializes
 1. **File locks via beads_village ONLY** — `reserve()` before editing, `release()` after
 2. **Never create advisory lock files** — beads_village IS the lock manager
 3. **Ready tasks only** — `ls(status="ready")` filters blocked beads
-4. **One bead per Worker** — Workers don't claim multiple beads
-5. **Review before close** — `done()` only after Reviewer approves
+4. **One bead per Worker** — Workers don't claim multiple beads; a write after `[DONE]` voids the candidate
+5. **Verdict before close** — `done()` needs a verdict bound to a frozen candidate (`[ACCEPT]` after seats returned with `P1=0`), or a recorded R0 skip with a reason. A hook refuses `done()` and `br close` otherwise
 6. **No git worktrees** — all work on primary directory
 
 ## HITL Gates
@@ -485,15 +556,17 @@ init(team="oh-my-beads", leader=true)    # Master initializes
 | Gate 2 | Phase 2 → 3 | Implementation plan (with feedback loop, max 3 revisions) | YES |
 | Gate 3 | Phase 4 → 5 | Execution mode (Sequential / Parallel) | YES |
 
-All gates are **mandatory and blocking**.
+All gates are **mandatory and blocking**. The first line of every gate question is `GATE <n>` (`GATE 2 <revision>`, `GATE 3 <phase>`): a hook matches it to start or await a Supervisor run when `gate` is in `supervisor.at`, and then allows the question only when it names the report path `supervisor-<n>.md` and answers every P1 item. The default `supervisor.at = ["round"]` never blocks a gate question.
 
 ## Error Recovery
 
 | Error | Action |
 |-------|--------|
 | Worker fails implementation | Re-spawn with failure context (max 2 retries → invoke debugging skill → escalate) |
-| Review rejects bead | Re-spawn Worker with feedback (max 2 retries → invoke debugging skill → escalate) |
-| Full-review P1 findings | Worker re-spawned to fix → re-review (max 2 iterations → escalate) |
+| `CHANGES_REQUESTED` | Resume Worker with feedback via `SendMessage`; new `[REVIEW-PLAN]` with `Round + 1` (max 2 retries → invoke debugging skill → escalate) |
+| `done()` refused (`DONE-GATE`) | Read the reason: missing plan, seat, `[ACCEPT]`, or candidate changed after review; fix that step, never bypass |
+| Supervisor run `FAILED`/`TIMEOUT` | Report shows `Status: FAILED`; the gate is never blocked by infrastructure. Run `doctor omb` for the pre-flight |
+| Full-review P1 findings | Master creates a fix bead, Worker re-spawned → re-review (max 2 iterations → escalate) |
 | Batch merge verification fails | Identify responsible bead(s), re-spawn Worker(s), max 2 iterations → escalate |
 | Build/test failure | Invoke debugging skill (triage → reproduce → diagnose → fix → learn) |
 | beads_village error | `doctor()` → retry → if still fails, pause and report |
@@ -558,7 +631,8 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── architect.md                    # Architect (planning) agent
 │   ├── worker.md                       # Worker (implementation) agent
 │   ├── reviewer.md                     # Reviewer (quality) agent
-│   ├── explorer.md                     # Explorer (fast search) agent
+│   ├── supervisor.md                   # Supervisor (observer, report only) agent
+│   ├── explorer.md                     # Explorer (fast search, compounding analysts) agent
 │   ├── executor.md                     # Executor (general implementation) agent
 │   ├── verifier.md                     # Verifier (independent checks) agent
 │   ├── code-reviewer.md                # Code Reviewer (deep review) agent
@@ -570,20 +644,22 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── run.cjs                         # Hook wrapper (spawns .mjs scripts)
 │   ├── helpers.mjs                     # Shared helpers (readJson, writeJsonAtomic, hookOutput)
 │   ├── helpers.cjs                     # CJS shim of shared helpers (for persistent-mode)
-│   ├── config.mjs                      # User config loader (model overrides from ~/.oh-my-beads/config.json)
+│   ├── config.mjs                      # User config loader (models, supervisor, enforce, review keys)
+│   ├── review-state.mjs               # Per-bead review state: candidate hash, W4 transitions, done-gate evaluation
+│   ├── supervisor-launch.mjs          # Supervisor launcher: pre-flight, facts file, detached run, gate handshake
 │   ├── project-memory.mjs             # Project Memory: auto-detect tech stack, hot paths, directives, notes
 │   ├── skill-injector.mjs             # UserPromptSubmit: auto-discover and inject learned skills
 │   ├── keyword-detector.mjs            # UserPromptSubmit: keyword detection + intent classification + directive detection
 │   ├── session-start.mjs              # SessionStart: bootstrap + resume + project memory + priority context
-│   ├── pre-tool-enforcer.mjs          # PreToolUse: role-based access control; role comes from hook input agent_type (early-returns for inactive sessions)
-│   ├── post-tool-verifier.mjs         # PostToolUse: failure detection, tracking, hot paths, <remember> tags
+│   ├── pre-tool-enforcer.mjs          # PreToolUse: state-owner, close-bypass, done gate, review spawn, spawn rule, supervisor gate, then role tables (role from hook input agent_type)
+│   ├── post-tool-verifier.mjs         # PostToolUse: failure detection, tracking, hot paths, <remember> tags, review state (reserve, writes, W2 messages, AP counters, round-close launch)
 │   ├── post-tool-use-failure.mjs      # PostToolUseFailure: retry tracking & escalation
 │   ├── persistent-mode.cjs            # Stop: autonomy engine (blocks premature stops)
 │   ├── pre-compact.mjs                # PreCompact: checkpoint + handoff + project memory summary
-│   ├── session-end.mjs                # SessionEnd: cleanup state, deactivate sessions
+│   ├── session-end.mjs                # SessionEnd: cleanup state, deactivate sessions, kill a running Supervisor
 │   ├── prompt-leverage.mjs            # Prompt augmentation (imported by keyword-detector)
 │   ├── subagent-tracker.mjs           # SubagentStart: subagent lifecycle tracking
-│   └── subagent-stop.mjs             # SubagentStop: consolidated deliverable verification + tracking
+│   └── subagent-stop.mjs             # SubagentStop: handback block checks (W1) + deliverable tracking
 ├── skills/                             # All skills at plugin root
 │   ├── using-oh-my-beads/SKILL.md      # Bootstrap & entry point (manual invocation)
 │   ├── mr-fast/SKILL.md                # Mr.Fast entry point (turbo/standard/complex paths)
@@ -599,7 +675,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   │       ├── approach-template.md    # Structured approach template
 │   │       └── phase-contract-template.md # Phase contract format
 │   ├── worker/SKILL.md                 # Phase 5: Implementation (HARD-GATE, turn termination, best-effort verify)
-│   ├── reviewer/SKILL.md              # Phase 6: Per-bead review + Phase 6.5: Full-review (3 specialist agents)
+│   ├── reviewer/SKILL.md              # Phase 6 seat protocol + Phase 6.5 specialist seat prompts (Master spawns the seats)
 │   │   └── references/
 │   │       ├── review-agent-prompts.md # 3 consolidated specialist prompts (Code+Architecture, Security+Tests, Learnings)
 │   │       └── review-bead-template.md # Review finding bead format (P1/P2/P3)
@@ -608,10 +684,10 @@ OhMyBeads/                              # Plugin root (git repo)
 │   │   └── references/
 │   │       ├── plan-checker-prompt.md  # 8-dimension structural checker
 │   │       └── bead-reviewer-prompt.md # Fresh-eyes bead quality review
-│   ├── swarming/                       # Phase 5: Parallel execution (shared locks, region hints)
+│   ├── swarming/                       # Phase 5: Parallel execution (shared locks, regions)
 │   │   ├── SKILL.md                    # HARD-GATE on concurrency safety
 │   │   └── references/
-│   │       ├── worker-spawn-template.md # Self-routing Worker spawn template (region hints)
+│   │       ├── worker-spawn-template.md # Self-routing Worker spawn template (one bead per Worker, regions)
 │   │       └── message-templates.md    # beads_village messaging formats (thread parameter)
 │   ├── compounding/                    # Phase 7: Learning flywheel (pruning, domain tags, skill promotion)
 │   │   ├── SKILL.md                    # HARD-GATE, pruning at >50 entries, archive oldest 20, skill promotion
@@ -624,6 +700,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   │       └── skill-template.md       # Learned skill file template
 │   ├── external-context/SKILL.md       # On-demand: Parallel web search for SDK/API docs
 │   ├── debugging/SKILL.md              # Systematic debugging (triage → reproduce → diagnose → fix → learn)
+│   ├── supervise/SKILL.md              # User-run Supervisor (observation report, relay)
 │   ├── prompt-leverage/                # Automatic prompt enhancement
 │   │   ├── SKILL.md
 │   │   └── references/
@@ -634,7 +711,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── cancel/SKILL.md               # Cancel active session
 │   └── doctor/SKILL.md               # Diagnose workspace health
 ├── test/
-│   └── run-tests.mjs                  # Hook simulation test harness (331 tests)
+│   └── run-tests.mjs                  # Hook simulation test harness (482 tests)
 ├── .oh-my-beads/                       # Project workspace (committed to repo)
 │   ├── priority-context.md             # Critical context loaded every session (max 500 chars)
 │   ├── plans/plan.md                   # Approved implementation plan
@@ -646,6 +723,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   └── history/
 │       ├── <feature>/CONTEXT.md        # Locked decisions
 │       ├── <feature>/WRAP-UP.md        # Session summary
+│       ├── <feature>/supervisor-<n>.md # Supervisor reports (observations, no verdicts)
 │       ├── working-memory.md           # Accumulated working memory (<remember> tags)
 │       └── learnings/                  # Compounding flywheel
 │           ├── critical-patterns.md    # Promoted critical learnings (read at session start)
@@ -659,11 +737,17 @@ OhMyBeads/                              # Plugin root (git repo)
 
 ```
 ~/.oh-my-beads/                          # System root (or $OMB_HOME)
-├── config.json                          # User config: model overrides per agent role
+├── config.json                          # User config: model overrides per agent role, supervisor/enforce/review keys
 ├── skills/                              # Global learned skills (cross-project)
 │   └── {slug}.md                        # User-level skill files
 └── projects/{hash}/                     # Per-project runtime state
     ├── session.json                     # Current phase, progress, reinforcement count
+    ├── sessions/{session_id}/           # Mr.Beads session state (hook-owned; no role may Write here)
+    │   ├── session.json                 # + feature_slug, slp.version
+    │   ├── reviews/{bead-id}.json       # Per-bead review state (plan, seats, candidate, decision, AP flags)
+    │   ├── hook-health.json             # msg_seen counter, polling flag
+    │   ├── supervisor.json              # Supervisor runs (status, PID, report path)
+    │   └── supervisor/{n}.{facts.json,pid,log}
     ├── tool-tracking.json               # Files modified, failures detected
     ├── subagent-tracking.json           # Spawned subagent lifecycle
     ├── checkpoint.json                  # Pre-compaction checkpoint
@@ -757,12 +841,16 @@ Users can override which model each agent role uses via `~/.oh-my-beads/config.j
     "verifier": "sonnet",
     "code-reviewer": "opus",
     "security-reviewer": "sonnet",
-    "test-engineer": "sonnet"
-  }
+    "test-engineer": "sonnet",
+    "supervisor": "opus"
+  },
+  "supervisor": { "at": ["round"], "timeoutSec": 180, "maxBudgetUsd": 1, "bin": "claude" },
+  "enforce": { "doneGate": "deny" },
+  "review": { "skipMaxFiles": 1 }
 }
 ```
 
-- Module: `scripts/config.mjs` — exports `loadConfig()`, `getModelForRole(role)`, `DEFAULT_MODELS`
+- Module: `scripts/config.mjs` — exports `loadConfig()`, `getModelForRole(role)`, `getSupervisorConfig()`, `getEnforceConfig()`, `DEFAULT_MODELS`
 - Values must be model aliases (`opus`, `sonnet`, `haiku`): the Agent tool `model` parameter does not accept full model IDs. Agent frontmatter uses the same aliases
 - Missing config returns defaults; invalid JSON returns defaults
 - Each agent .md file documents that its model can be overridden via config

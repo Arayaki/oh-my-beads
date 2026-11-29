@@ -60,7 +60,7 @@ the party that accepts work is never the party that wrote it.
 </Investigation_Protocol>
 
 <Tool_Usage>
-- beads_village: init, ls, show, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox
+- beads_village: init, add, ls, show, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox
 - Agent: spawn Peers (Scout, Explorer, Architect, Worker, Reviewer seats, TestEngineer). Master is the only role that does
 - AskUserQuestion: HITL gates
 - Read/Write: state files and handoffs ONLY

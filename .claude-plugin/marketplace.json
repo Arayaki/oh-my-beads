@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "oh-my-beads",
-      "description": "Multi-agent orchestration plugin for Claude Code with 8-step workflow, 3 HITL gates, and beads_village concurrency management",
+      "description": "Multi-agent orchestration plugin for Claude Code: 7-phase Supervisor-Lead-Peer workflow, 3 HITL gates, verdict-gated done(), and beads_village concurrency management",
       "author": {
         "name": "sangnhat"
       },

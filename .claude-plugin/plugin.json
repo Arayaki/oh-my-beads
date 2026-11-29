@@ -1,7 +1,7 @@
 {
   "name": "oh-my-beads",
-  "version": "1.3.0",
-  "description": "Multi-agent orchestration plugin for Claude Code. Combines role-based specialization (Scout, Architect, Worker, Reviewer) under a Master Orchestrator, using beads_village for task tracking and concurrency safety.",
+  "version": "1.4.0",
+  "description": "Multi-agent orchestration plugin for Claude Code. A Master (Lead) spawns role-typed Peers (Scout, Architect, Worker, Reviewer seats) that return structured handbacks, hooks gate done() on a verdict bound to a frozen candidate, and a Supervisor observes and reports. Uses beads_village for task tracking and concurrency safety.",
   "author": {
     "name": "sangnhat",
     "email": "nhatsang.dev@gmail.com"
