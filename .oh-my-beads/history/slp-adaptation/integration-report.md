@@ -1,7 +1,7 @@
 # R4 integration report: SLP adaptation (Mr.Beads)
 
 Integrator: R4 worker. Branch `feat/slp-workflow`. Spec: `.oh-my-beads/plans/slp-adaptation.md` @ 2679fa7. Date 2026-11-30.
-Head sha, PR URL and PR number: see the last section (filled after the push).
+PR: https://github.com/Arayaki/oh-my-beads/pull/2. Head sha: last section.
 
 ## 1. Merges
 
@@ -127,4 +127,6 @@ Run in `/home/nhatsang/Working/Code/OhMyBeads` at the commit before this report 
 
 ## 7. Result
 
-Head sha, PR number and URL are recorded in the section below after the push.
+- PR: https://github.com/Arayaki/oh-my-beads/pull/2 (non-draft, base `update/claude-code-2026-11`, head `feat/slp-workflow`). Not merged.
+- Head sha when the PR was opened: `e5751ca377f117ea91cc2dcab6ca5b12366ff305`. A final follow-up commit adds this section; the head sha of the branch after that commit is in the work report.
+- Merges: A, B, C clean. Checks 1-4 and 7 green (section 6). Checks 5 and 6 not done (section 5).
