@@ -1,7 +1,8 @@
 # Review Bead Template
 
-Review findings are beads, not markdown files. Every finding from review agents
-becomes a beads_village issue with full detail in the bead body.
+Review findings are beads, not markdown files. Every finding returned by a review seat
+in its handback becomes a beads_village issue with full detail in the bead body. **Master creates
+these beads** (`add()`); Reviewer seats and specialists never call `add()`.
 
 Referenced by: `skills/reviewer/references/review-agent-prompts.md`, `skills/reviewer/SKILL.md`
 
@@ -22,7 +23,7 @@ Referenced by: `skills/reviewer/references/review-agent-prompts.md`, `skills/rev
 Every review bead MUST have these tags:
 - `review` — identifies it as a review finding
 - `review-p1`, `review-p2`, or `review-p3` — severity tag
-- Source agent tag: `code-architecture`, `security-tests`, or `learnings-candidate`
+- Source seat tag: `code-architecture`, `security-tests`, or `learnings-candidate`
 
 Optional additional tags:
 - `known-pattern` — matches an entry in critical-patterns.md
@@ -80,7 +81,7 @@ Examples:
 
 ---
 
-## beads_village Create Commands
+## beads_village Create Commands (Master)
 
 ### P1 Finding (Blocking)
 
@@ -94,10 +95,11 @@ mcp__beads-village__add(
 )
 ```
 
-Source agent tags: `code-architecture`, `security-tests`
+Source seat tags: `code-architecture`, `security-tests`
 
 P1 beads block the feature from closing. They must be resolved during Phase 6
-before the Master can proceed to Phase 7.
+before the Master can proceed to Phase 7. Add the lines `Risk: R<0-3>` and `Disposition: Engineer`
+at the end of the description of every fix bead (P1) so the fix gets its own review plan.
 
 ### P2 Finding (Non-blocking follow-up)
 
@@ -140,9 +142,11 @@ mcp__beads-village__add(
 ## Review Bead Lifecycle
 
 ```
-Agent creates bead via add()
+Seat returns finding in its handback
+  → Master creates the bead via add()
   → P1: Must be resolved before feature closes
-     → Worker re-spawned to fix → Reviewer re-verifies → done()
+     → Worker resumed or spawned to fix → Master sends [REVIEW-PLAN] → seats review the new candidate
+       → Master records ACCEPT → done()
   → P2/P3: Tracked as follow-up work
      → Remain open after feature closes
      → Can be claimed in future sessions
@@ -155,4 +159,4 @@ Agent creates bead via add()
 Per-finding markdown files (`.md` in a findings/ directory) are retired.
 Review issues are now beads with full detail in the bead body.
 The only markdown artifact allowed is the learnings-synthesizer's
-session-level summary reported via `mcp__beads-village__msg()`.
+session-level summary returned in the handback.

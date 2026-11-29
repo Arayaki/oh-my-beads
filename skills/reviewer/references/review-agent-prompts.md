@@ -1,16 +1,23 @@
-# Review Agent Prompts
+# Review Seat Instructions
 
-3 consolidated specialist review agents for full-review mode.
-Agents 1-2 spawn in parallel, Agent 3 runs after they complete.
-Each receives isolated context: git diff + CONTEXT.md + plan.md. No session history.
+3 consolidated specialist seats for the Phase 6.5 feature-level review. **Master spawns them**
+(Master is the only spawner; a Reviewer never spawns). Seats 1-2 run in parallel, Seat 3 runs after
+they complete and receives their findings in its prompt. Each receives isolated context:
+git diff + CONTEXT.md + plan.md. No session history, no expected outcome.
 
-Referenced by: `skills/reviewer/SKILL.md` (full-review mode, Phase 2)
+Master pastes the Shared Context Block and the seat's lens prompt into the spawn prompt, with the
+labels `DISPOSITION: Reviewer`, `MODE: specialist` (seats 1-2) or `MODE: learnings` (seat 3), `PHASE-REVIEW: <slug> <k>`.
+A seat returns its findings in the handback block (`HANDBACK: Reviewer APPROVE|FINDINGS`, see
+`skills/reviewer/SKILL.md`). Seats never call `add()`; Master creates the review beads from the findings
+using `skills/reviewer/references/review-bead-template.md`.
+
+Referenced by: `skills/reviewer/SKILL.md` (Specialist Seats, Phase 6.5)
 
 ---
 
 ## Shared Context Block
 
-Prepended to every agent prompt. The orchestrator fills in the placeholders.
+Prepended to every seat prompt. Master fills in the placeholders.
 
 ```markdown
 ## Feature Context
@@ -22,19 +29,19 @@ Prepended to every agent prompt. The orchestrator fills in the placeholders.
 ## Changes Under Review
 <git diff output or file-by-file summary of all changes>
 
-## beads_village State
-<ls(status="closed") — list of completed beads>
+## Completed Beads
+<list of closed beads, pasted by Master>
 ```
 
 ---
 
-## Severity Calibration (All Agents)
+## Severity Calibration (All Seats)
 
 Every finding must be tagged with exactly one severity:
 
 | Severity | Meaning | Merge Impact |
 |----------|---------|-------------|
-| **P1** | Blocks merge. Correctness, security, data loss, decision violation. | Must fix before close. |
+| **P1** | Blocks acceptance. Correctness, security, data loss, decision violation. | Must fix before Phase 7. |
 | **P2** | Real problem. Not blocking but should be addressed soon. | Non-blocking follow-up bead. |
 | **P3** | Quality / tech debt. Improvement opportunity. | Non-blocking, low priority. |
 
@@ -75,17 +82,13 @@ implementation quality and structural integrity in a single pass.
 
 ## Output
 
-For each finding, create a review bead via beads_village:
+Do NOT create beads. List each finding in the handback `Findings:` field, one per line:
 
-mcp__beads-village__add(
-  title="Review P<severity>: <concise problem title>",
-  typ="bug",
-  pri=<1 for P1, 2 for P2, 3 for P3>,
-  desc="## Problem\n<what is wrong>\n\n## Evidence\n<file:line + code snippet>\n\n## Why It Matters\n<impact on quality or structure>\n\n## Proposed Fix\n<specific fix with file:line>",
-  tags=["review", "review-p<severity>", "code-architecture"]
-)
+- P<severity> <concise problem title>: trigger -> consequence -> evidence (file:line + code snippet) -> counterevidence or unknown. Add a proposed fix with file:line.
 
-If no findings: report "Code + Architecture: CLEAN — no issues found."
+Set `Mandate: Code+Architecture`, `Counts: P1=<n> P2=<n> P3=<n>`, and end with `HANDBACK: Reviewer APPROVE` (P1=0)
+or `HANDBACK: Reviewer FINDINGS`. If no findings: `APPROVE` with `Counts: P1=0 P2=0 P3=0`.
+Also verify every deliverable at 3 levels (EXISTS, SUBSTANTIVE, WIRED) and list the table in the message body.
 ```
 
 ---
@@ -126,27 +129,16 @@ Verification can be manual steps, existing tests that cover the path, or new tes
 
 ## Output
 
-For security findings:
+Do NOT create beads. List each finding in the handback `Findings:` field, one per line.
 
-mcp__beads-village__add(
-  title="Review P1: Security — <vulnerability type>",
-  typ="bug",
-  pri=1,
-  desc="## Vulnerability\n<type and description>\n\n## Evidence\n<file:line + vulnerable code>\n\n## Attack Scenario\n<how this could be exploited>\n\n## Proposed Fix\n<specific remediation with file:line>",
-  tags=["review", "review-p1", "security-tests"]
-)
+For security findings:
+- P1 Security — <vulnerability type>: trigger (attack scenario) -> consequence -> evidence (file:line + vulnerable code) -> counterevidence or unknown. Add the proposed remediation with file:line.
 
 For test coverage findings:
+- P<severity> <concise problem title>: gap (what is not tested) -> risk (what could break undetected) -> evidence -> counterevidence or unknown. Add the proposed test with file location.
 
-mcp__beads-village__add(
-  title="Review P<severity>: <concise problem title>",
-  typ="bug",
-  pri=<1 for P1, 2 for P2, 3 for P3>,
-  desc="## Gap\n<what is not tested>\n\n## Risk\n<what could break undetected>\n\n## Proposed Test\n<specific test case description with file location>",
-  tags=["review", "review-p<severity>", "security-tests"]
-)
-
-If no findings: report "Security + Tests: CLEAN — no vulnerabilities or coverage gaps found."
+Set `Mandate: Security+Tests`, `Counts: P1=<n> P2=<n> P3=<n>`, and end with `HANDBACK: Reviewer APPROVE` (P1=0)
+or `HANDBACK: Reviewer FINDINGS`. If no findings: `APPROVE` with `Counts: P1=0 P2=0 P3=0`.
 ```
 
 ---
@@ -154,8 +146,9 @@ If no findings: report "Security + Tests: CLEAN — no vulnerabilities or covera
 ## Agent 3: Learnings Synthesizer
 
 ```markdown
-You are a learnings synthesizer. You run LAST, after all other review agents.
-Your job: cross-reference findings with .oh-my-beads/history/learnings/ to identify patterns.
+You are a learnings synthesizer. You run LAST, after the other review seats.
+Your job: cross-reference their findings (pasted in your prompt) with
+.oh-my-beads/history/learnings/ to identify patterns.
 
 ## Your Tasks
 
@@ -163,43 +156,35 @@ Your job: cross-reference findings with .oh-my-beads/history/learnings/ to ident
    - Are any current findings instances of known patterns? Tag them.
    - Are any known patterns NOT represented in current findings? (They may have been prevented — good sign.)
 
-2. **Identify new patterns**: Look across all review beads created by agents 1-2:
-   mcp__beads-village__ls(status="open")
-   mcp__beads-village__search(query="review")
+2. **Identify new patterns**: Look across the findings pasted in your prompt:
    - Multiple findings in the same file/module → systemic issue
    - Findings that match failure patterns from other features → emerging pattern
    - P1 findings that could have been caught earlier → process improvement
 
-3. **Flag compounding candidates**: For each new pattern, create a learning-candidate bead:
+3. **Flag compounding candidates**: Do NOT create beads. For each new pattern list one P3 candidate in the
+   handback `Findings:` field:
+   - P3 Learning candidate: <pattern name>: pattern (what keeps happening) -> evidence (the findings that demonstrate it) -> prevention rule (how to catch it earlier) -> compounding action (what to add to critical-patterns.md)
 
-mcp__beads-village__add(
-  title="Learning candidate: <pattern name>",
-  typ="chore",
-  pri=3,
-  desc="## Pattern\n<what keeps happening>\n\n## Evidence\n<review beads that demonstrate this>\n\n## Prevention Rule\n<how to catch this earlier>\n\n## Compounding Action\n<what to add to critical-patterns.md>",
-  tags=["review", "learnings-candidate"]
-)
-
-4. **Report summary**:
-   Report to orchestrator via messaging:
-   mcp__beads-village__msg(
-     subj="[REVIEW] Learnings synthesis complete",
-     body="Known patterns matched: <N>\nNew patterns identified: <N>\nLearning candidates created: <list of bead IDs>\n\nKey insight: <one-sentence takeaway>",
-     to="master"
-   )
+4. **Report**: set `Mandate: Learnings`, `Counts: P1=0 P2=0 P3=<number of candidates>`, and end with
+   `HANDBACK: Reviewer APPROVE` (or `FINDINGS` when you list candidates). Put in `Checked:` the known patterns matched
+   and in `Findings:` the new patterns, plus one sentence of key insight. Master creates the
+   `learnings-candidate` beads from your list.
 ```
 
 ---
 
-## Spawn Pattern
+## Spawn Pattern (Master)
 
-The reviewer orchestrator spawns agents 1-2 in parallel, then agent 3 after they complete:
+Master spawns the seats; no Reviewer spawns another agent. Labels go on the first lines of the prompt.
 
 ```
-# Phase 1: Parallel specialist review (agents 1-2)
-Agent(description="Code + Architecture review", subagent_type="oh-my-beads:code-reviewer", prompt="<shared-context>\n<agent-1-prompt>", model="sonnet", run_in_background=true)
-Agent(description="Security + Tests review", subagent_type="oh-my-beads:security-reviewer", prompt="<shared-context>\n<agent-2-prompt>", model="sonnet", run_in_background=true)
+# Step 1: parallel specialist seats (Master, one call each, in background)
+subagent_type="oh-my-beads:code-reviewer"      model=opus    labels: DISPOSITION: Reviewer, MODE: specialist, PHASE-REVIEW: <slug> <k>
+subagent_type="oh-my-beads:security-reviewer"  model=sonnet  labels: DISPOSITION: Reviewer, MODE: specialist, PHASE-REVIEW: <slug> <k>
 
-# Phase 2: Learnings synthesis (after agents 1-2 complete)
-Agent(description="Learnings synthesis", subagent_type="oh-my-beads:reviewer", prompt="<shared-context>\n<agent-3-prompt>", model="sonnet")
+# Step 2: learnings synthesis (after the two seats return; their findings are pasted in the prompt)
+subagent_type="oh-my-beads:reviewer"           model=sonnet  labels: DISPOSITION: Reviewer, MODE: learnings,   PHASE-REVIEW: <slug> <k>
 ```
+
+Which seats run depends on the round risk: all R0 skips the phase seats (Master records `[ROUND-REVIEW] <slug> <k>`),
+max R1 runs `code-reviewer` and the learnings seat, R2 or R3 runs all three. Full table: `skills/reviewer/SKILL.md`.
