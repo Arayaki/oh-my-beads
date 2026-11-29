@@ -13,7 +13,7 @@
  * | Scout            | Edit, reserve, claim, done (Write→CONTEXT.md) |
  * | Fast Scout       | Edit, reserve, claim, done, Agent (Write only BRIEF.md) |
  * | Architect        | Edit, reserve, claim, done (Write→plans/ only)       |
- * | Worker           | ls, assign, graph, done, Agent, AskUserQuestion      |
+ * | Worker           | ls, graph, add, assign, done, Agent, AskUserQuestion |
  * | Reviewer         | Write, Edit, reserve, release, claim, done, Agent    |
  * | Explorer         | Write, Edit, Agent                                   |
  * | Executor         | Agent, AskUserQuestion                               |
@@ -52,6 +52,10 @@ function canonicalToolName(toolName) {
   return cmd ? BV(cmd) : toolName;
 }
 
+// Only Master (main thread) closes, creates or assigns beads (PR-01). Every Peer role
+// carries these in its deny list; runGates denies them for any subagent as a second layer.
+const MASTER_ONLY = [BV("done"), BV("add"), BV("assign")];
+
 const ROLE_RESTRICTIONS = {
   master: {
     deny: ["Edit", "MultiEdit"],
@@ -64,25 +68,25 @@ const ROLE_RESTRICTIONS = {
     },
   },
   scout: {
-    deny: ["Edit", "Agent", BV("reserve"), BV("claim"), BV("done")],
+    deny: ["Edit", "Agent", BV("reserve"), BV("claim"), ...MASTER_ONLY],
     msg: "Scout is read-only except for CONTEXT.md output. Master spawns Explorers.",
     fileRestriction: /CONTEXT\.md$/,
   },
   architect: {
-    deny: ["Edit", "Agent", BV("add"), BV("reserve"), BV("claim"), BV("done")],
+    deny: ["Edit", "Agent", BV("reserve"), BV("claim"), ...MASTER_ONLY],
     msg: "Architect does not write code, only plans. Master spawns Explorers and creates beads.",
     fileRestriction: /(?:^|[/\\])\.oh-my-beads[/\\]plans?[/\\]/,
   },
   worker: {
-    deny: [BV("ls"), BV("assign"), BV("graph"), BV("done"), "Agent", "AskUserQuestion"],
+    deny: [BV("ls"), BV("graph"), ...MASTER_ONLY, "Agent", "AskUserQuestion"],
     msg: "Worker must not orchestrate or close beads.",
   },
   reviewer: {
-    deny: ["Write", "Edit", BV("reserve"), BV("release"), BV("claim"), BV("done"), BV("add"), BV("assign"), "Agent"],
+    deny: ["Write", "Edit", BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY, "Agent"],
     msg: "Reviewer is read-only.",
   },
   explorer: {
-    deny: ["Write", "Edit", "Agent"],
+    deny: ["Write", "Edit", "Agent", ...MASTER_ONLY],
     msg: "Explorer is read-only.",
   },
   executor: {
@@ -90,15 +94,15 @@ const ROLE_RESTRICTIONS = {
     msg: "Executor must not spawn sub-agents or ask user questions.",
   },
   verifier: {
-    deny: ["Write", "Edit", "Agent"],
+    deny: ["Write", "Edit", "Agent", ...MASTER_ONLY],
     msg: "Verifier is read-only.",
   },
   "code-reviewer": {
-    deny: ["Write", "Edit", "Agent"],
+    deny: ["Write", "Edit", "Agent", ...MASTER_ONLY],
     msg: "Code Reviewer is read-only.",
   },
   "security-reviewer": {
-    deny: ["Write", "Edit", "Agent"],
+    deny: ["Write", "Edit", "Agent", ...MASTER_ONLY],
     msg: "Security Reviewer is read-only.",
   },
   "fast-scout": {
@@ -108,7 +112,7 @@ const ROLE_RESTRICTIONS = {
     fileRestriction: /BRIEF\.md$/,
   },
   "test-engineer": {
-    deny: ["Agent"],
+    deny: ["Agent", ...MASTER_ONLY],
     msg: "Test Engineer must not spawn sub-agents.",
     // Note: test-engineer CAN use Write/Edit, but only on test files.
     // The fileRestriction is checked separately below.
@@ -116,7 +120,7 @@ const ROLE_RESTRICTIONS = {
   },
   supervisor: {
     deny: ["Edit", "MultiEdit", "Agent", "AskUserQuestion",
-      BV("reserve"), BV("release"), BV("claim"), BV("done"), BV("add"), BV("assign")],
+      BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY],
     msg: "Supervisor observes only. It writes its report and nothing else.",
     fileRestriction: /(?:^|[/\\])supervisor-\d+\.md$/,
   },
@@ -268,10 +272,13 @@ function runGates(data, rawToolName, toolName) {
     if (command && CLOSE_BYPASS_RE.test(command)) return { type: "deny", reason: "CLOSE-BYPASS: use done() after ACCEPT" };
   }
 
-  // 3. Done gate.
+  // 3. Done gate. A subagent that calls done() gets the gate's own reason when the gate
+  //    denies; otherwise (gate passes, warns or is blind) it is still denied (PR-01).
   if (toolName === BV("done")) {
+    const peer = !!data.agent_id; // only the main thread has no agent_id (spike U6)
+    const onlyMaster = { type: "deny", reason: "DONE-GATE: only Master closes beads" };
     let mode = getEnforceConfig().doneGate;
-    if (mode === "off") return null;
+    if (mode === "off") return peer ? onlyMaster : null;
     const id = String(input.id ?? "");
     const blind = (readHealth(S).msg_seen || 0) === 0;
     if (blind) {
@@ -279,8 +286,14 @@ function runGates(data, rawToolName, toolName) {
       if (mode === "deny") mode = "warn";
     }
     const r = evaluateDoneGate(S, cwd, id);
-    if (r.ok) return r.warn ? { type: "warn", reason: r.warn } : null;
+    if (r.ok) return peer ? onlyMaster : r.warn ? { type: "warn", reason: r.warn } : null;
+    if (peer && mode !== "deny") return onlyMaster;
     return { type: mode === "deny" ? "deny" : "warn", reason: blind ? `${r.reason} (gate-blind: no msg seen by PostToolUse)` : r.reason };
+  }
+
+  // 3b. Master-only bead authority for add/assign (PR-01), any subagent, known role or not.
+  if ((toolName === BV("add") || toolName === BV("assign")) && data.agent_id) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: only Master creates or assigns beads" };
   }
 
   // 4. Spawn rule and review spawn gate.

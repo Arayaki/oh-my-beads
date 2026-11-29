@@ -6064,6 +6064,50 @@ test("supervisor role: report file only, no Edit, no beads writes; forced by OMB
   assertContains(forced, "Supervisor observes only", "forced supervisor table even with another agent_type");
 });
 
+// ---- PR-01: only Master closes, creates or assigns beads ----
+
+console.log("\n=== PR-01: done/add/assign are Master-only ===\n");
+
+const MASTER_ONLY = ["done", "add", "assign"];
+const PEER_ROLES = ["verifier", "code-reviewer", "security-reviewer", "explorer", "test-engineer", "reviewer", "scout", "architect", "worker"];
+
+test("PR-01: every Peer role is denied done, add and assign (both tool prefixes, Mr.Beads session)", () => {
+  slpReset();
+  acceptedBead("bd-1");
+  for (const role of PEER_ROLES) {
+    for (const c of MASTER_ONLY) {
+      for (const tool of [BVT(c), BVP(c)]) {
+        const t = denyText(pre(tool, { id: "bd-1", title: "t" }, SEAT(role)));
+        assert(t !== "", `${role} ${tool} must be denied`);
+      }
+    }
+  }
+});
+
+test("PR-01: role table alone denies done/add/assign (OMB_AGENT_ROLE, no session)", () => {
+  resetState();
+  for (const role of PEER_ROLES) {
+    for (const c of MASTER_ONLY) {
+      assertContains(denyText(pre(BVT(c), { id: "x", title: "t" }, {}, { OMB_AGENT_ROLE: role })), `not allowed for ${role} role`, `${role} ${c}`);
+    }
+  }
+});
+
+test("PR-01: a seat cannot close a gate-blind (no msg seen) or unplanned bead", () => {
+  slpReset(); // no msg seen yet: the done gate is blind and only warns for the main thread
+  assert(denyText(pre(BVT("done"), { id: "bd-7" }, SEAT("verifier"))) !== "", "blind done by verifier");
+  assert(denyText(pre(BVT("done"), { id: "bd-7" }, { agent_id: "x1", agent_type: "Explore" })) !== "", "unknown subagent type");
+});
+
+test("PR-01: Master (main thread) still closes, adds and assigns; Worker keeps claim, reserve, release, msg", () => {
+  slpReset();
+  acceptedBead("bd-1");
+  assert(denyText(pre(BVT("done"), { id: "bd-1" })) === "", "master done");
+  assert(denyText(pre(BVT("add"), { title: "t" })) === "", "master add");
+  assert(denyText(pre(BVT("assign"), { id: "bd-1" })) === "", "master assign");
+  for (const c of ["claim", "reserve", "release", "msg"]) assert(denyText(pre(BVT(c), {}, WORKER)) === "", `worker ${c}`);
+});
+
 // ---- State owner, Master write scope, close bypass ----
 
 console.log("\n=== SLP: state owner, Master write scope, close bypass ===\n");
