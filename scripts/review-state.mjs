@@ -283,6 +283,8 @@ export function applyWrite(rec, ev) {
     rec.status = "rewriting";
     return "rewriting";
   }
+  // Two writers on one exclusive path (AP-2) before any freeze.
+  if (ev.kind === "exclusive") addAp(rec, "AP-2");
   return "logged";
 }
 
