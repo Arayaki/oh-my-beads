@@ -68,7 +68,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase 
 
 <Spawn_Table>
 Every Peer prompt starts with label lines: `DISPOSITION: <name>`, `FEATURE: <slug>`, then `BEAD: <id>` (per-bead only),
-`MODE: <mode>`, `PHASE-REVIEW: <slug> <k>` (phase-level only), and for seats `CANDIDATE: sha256:<hex>` and `ROUND: <n>`.
+`MODE: <mode>`, `PHASE-REVIEW: <slug> <k>` (phase-level only; `<k>` is the 1-based phase counter, the same `<k>` as in `[ROUND-REVIEW]` and `[ROUND-CLOSE]`), and for seats `CANDIDATE: sha256:<hex>` and `ROUND: <n>`.
 Existing `## Mode: Exploration|Synthesis` headings (Scout) and `MODE: planning|decomposition|planning-revision` (Architect) stay.
 Pass the model alias from `getModelForRole(role)`; the column below is the default.
 
