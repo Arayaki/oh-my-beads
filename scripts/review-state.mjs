@@ -292,7 +292,8 @@ export function applyWrite(rec, ev) {
 export function applyPlan(rec, ev) {
   const now = nowIso(ev);
   const r = ev.round;
-  const valid = Number.isInteger(r) && (r === rec.round + 1 || (r === 1 && rec.status === "open"));
+  // Spec: r == round + 1, or r == 1 on an open bead. A fresh bead has round 1, so `open` takes only r == 1.
+  const valid = Number.isInteger(r) && (rec.status === "open" ? r === 1 : r === rec.round + 1);
   if (!valid) {
     ignore(rec, "PLAN", `invalid round ${r} (current ${rec.round}, status ${rec.status})`, now);
     return false;

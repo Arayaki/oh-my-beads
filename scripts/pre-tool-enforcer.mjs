@@ -343,6 +343,8 @@ process.stdin.on("end", () => {
   const rawToolName = data.tool_name ?? "";
   const toolName = canonicalToolName(rawToolName);
 
+  let pendingWarn = null;
+
   // --- Bash safety checks (all roles, always active) ---
   if (toolName === "Bash") {
     const command = extractBashCommand(data);
@@ -368,11 +370,13 @@ process.stdin.on("end", () => {
     try { gate = runGates(data, rawToolName, toolName); } catch (err) {
       process.stderr.write(`[oh-my-beads] gate error ignored: ${err?.message}\n`);
     }
-    if (gate) {
-      emitDecision(gate.type === "deny" ? "block" : "warn", gate.reason);
+    if (gate?.type === "deny") {
+      emitDecision("block", gate.reason);
       return;
     }
+    if (gate) pendingWarn = gate.reason; // a warning still lets the role table deny
   }
+  const allow = () => (pendingWarn ? emitDecision("warn", pendingWarn) : emitDecision("allow"));
 
   // --- Role detection ---
   // Subagent roles come from hook input agent_type (OMB_AGENT_ROLE is a fallback).
@@ -381,7 +385,7 @@ process.stdin.on("end", () => {
 
   // No role detected → allow
   if (!role) {
-    emitDecision("allow");
+    allow();
     return;
   }
 
@@ -393,7 +397,7 @@ process.stdin.on("end", () => {
     const { stateDir } = resolveStateDir(directory, data);
     const session = readJson(join(stateDir, "session.json"));
     if (!session || !session.active) {
-      emitDecision("allow");
+      allow();
       return;
     }
   }
@@ -428,5 +432,5 @@ process.stdin.on("end", () => {
     }
   }
 
-  emitDecision("allow");
+  allow();
 });

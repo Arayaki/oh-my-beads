@@ -322,9 +322,16 @@ export function questionText(toolInput) {
   return "";
 }
 
-/** Whole question text including later questions and options, for the report-path and P1 checks. */
+/** Every string in the tool input, once each (later questions and options included). */
 function fullQuestionText(toolInput) {
-  try { return JSON.stringify(toolInput) + "\n" + questionText(toolInput); } catch { return questionText(toolInput); }
+  const out = [];
+  const walk = (v) => {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") Object.values(v).forEach(walk);
+  };
+  walk(toolInput);
+  return out.join("\n");
 }
 
 export function parseGate(text) {
