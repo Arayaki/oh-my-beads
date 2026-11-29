@@ -40,6 +40,11 @@ decision and why it's the right call for this codebase.>
 | <e.g., State management> | <e.g., Zustand> | <e.g., Locked in CONTEXT.md D3> |
 | <e.g., Error strategy> | <e.g., Result type> | <e.g., Matches existing pattern> |
 
+For every major decision, also record:
+
+- **Strongest-Counterargument:** <the best case against this choice, stated fairly>
+- **Reversal-Conditions:** <what evidence would make us change it>
+
 ---
 
 ## 3. Alternatives Considered
@@ -107,6 +112,14 @@ Otherwise                → MEDIUM
 **File scope:** <file> (new/modify), <file> (new/modify)
 **Dependencies:** None
 **Complexity:** Low | Medium | High
+
+Bead lines (copied into the bead description at decomposition, one per line, exact keys):
+```
+Risk: R0|R1|R2|R3
+Disposition: Engineer|TestEngineer|TestcaseAuthor
+```
+R0 docs/config text, one file, no behavior. R1 single code bead, no shared interface. R2 3+ files,
+shared interface, data format or migration. R3 auth, secrets, crypto, permissions, external effects, hook or enforcement code.
 
 #### Story 2: <Name>
 ...
