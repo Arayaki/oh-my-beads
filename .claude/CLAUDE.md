@@ -257,7 +257,7 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 Run tests: `node test/run-tests.mjs`
 
-482 tests across 60+ suites covering:
+500 tests across 60+ suites covering:
 - keyword-detector (10 tests): keyword detection, informational filtering (±80 char window), cancel with signal file, CC prompt field
 - persistent-mode (15 tests): block/allow, circuit breaker, staleness, CC-format stop hook, cancel signal TTL, awaiting_confirmation
 - post-tool-verifier (8 tests): failure detection (word-boundary patterns), file tracking, counters
