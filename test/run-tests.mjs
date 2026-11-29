@@ -6146,7 +6146,7 @@ test("close bypass: br/bd close, done, update --status closed are denied in a Mr
   for (const cmd of ["br close bd-1", "bd done bd-2", "br update bd-1 --status closed", "bd update bd-3 --priority 1 --status=closed", "cd x && br close bd-4 --reason ok"]) {
     assertContains(denyText(pre("Bash", { command: cmd })), "[oh-my-beads] CLOSE-BYPASS: use done() after ACCEPT", cmd);
   }
-  assertContains(denyText(pre("Bash", { command: "br close bd-1" }, WORKER)), "CLOSE-BYPASS", "worker");
+  assertContains(denyText(pre("Bash", { command: "br close bd-1" }, WORKER)), "BEAD-AUTHORITY: only Master closes, creates or assigns beads", "worker (RR-01: a Peer is denied every bead write, not only close)");
 });
 
 test("close bypass: other br/bd commands and look-alikes pass; Mr.Fast untouched", () => {
@@ -6219,6 +6219,63 @@ test("PR-07: a subagent cannot write or clear state through Bash; reads and Mast
   assert(denyText(pre("Bash", { command: `${bridge} clear` }, WORKER)) === "", "mr.fast");
 });
 
+test("RR-02: state-bridge write/clear with options before the verb, and a globbed state path, are denied for a subagent", () => {
+  slpReset();
+  const bridge = "node /p/scripts/state-tools/state-bridge.cjs";
+  for (const cmd of [`${bridge} --session-id s1 write --active false`, `${bridge} --active false write`, `${bridge} --session-id s1 clear`, "rm -rf ~/.oh-my-beads/projects/*/sessions", "echo '{}' > /home/x/.oh-my-beads/projects/abc/sessions/s1/session.json"]) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), "STATE-OWNER: system state is hook-owned", cmd);
+  }
+  for (const cmd of [`${bridge} --session-id s1 read`, `${bridge} list`, "ls ~/.oh-my-beads/projects"]) assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", cmd);
+  assert(denyText(pre("Bash", { command: `${bridge} --active false write --phase cancelled` })) === "", "Master main thread (cancel flow)");
+});
+
+// RR-01: a Peer may only read beads from Bash. One entry per bypass spelling; every one is allowed by the pre-fix regex.
+const PEER_BEAD_WRITES = [
+  "br --json close b1", "br -q close b1", "br close b1", "bd close b1", "BR close b1", "br --db x.db close b1", "br --actor bob --json close b1",
+  "br update b1 -s closed", "br update b1 --status closed", "br update b1 --assignee bob", "br delete b1", "br reopen b1",
+  "br create 'x'", "br add x", "br q x", "bd create x", "br --json create x", "br dep add a b", "br comments add b1 hi", "br sync", "br config set x y", "br defer b1", "br close", "br --weird x close b1",
+  "env FOO=1 br close b1", "FOO=1 BAR=2 br close b1", "/usr/local/bin/br close b1", "~/.cargo/bin/br close b1", "./node_modules/.bin/br close b1",
+  "npx br close b1", "npx -y beads-village done b1", "npx beads-village add x", "npm exec -- br close b1", "pnpm dlx br close b1",
+  "sudo -u bob br close b1", "nohup br close b1 &", "timeout 5 br close b1", "time br close b1", "command br close b1", "exec br close b1",
+  "sh -c 'br close b1'", 'bash -c "br --json close b1"', "bash -lc 'br close b1'", "eval 'br close b1'", "eval br close b1", `sh -c 'sh -c "br close b1"'`,
+  "echo hi && br close b1", "echo hi; br close b1", "false || br close b1", "cat x | br close b1", "(br close b1)", "{ br close b1; }",
+  "$(br close b1)", 'echo "$(br close b1)"', "echo `br close b1`", "find . -name x -exec br close b1 \\;", "echo b1 | xargs br close",
+  "'br' close b1", 'b""r close b1', "\\br close b1", "true\nbr close b1", 'bash <<< "br close b1"', "bash <<EOF\nbr close b1\nEOF",
+  `python3 -c "import os; os.system('br close b1')"`, `node -e "require('child_process').execSync('br create x')"`,
+  `python3 -c "import subprocess; subprocess.run(['br','close','b1'])"`, '$BR close b1', '"$BR" create x',
+];
+const PEER_BEAD_READS = [
+  "br list", "br --json list", "br list --json", "br show b1", "br --json show b1", "br ready --json", "br blocked", "br stats", "br count", "br search foo", "br graph b1",
+  "br version", "br --version", "br --help", "br", "bd list", "bd show x", "br --db x.db list", "br --actor me --json ready", "br --no-color list", "npx br list", "env X=1 br show b1",
+  "sh -c 'br list --json'", "br list | head", "br list --json | jq .", "br list; br show b1",
+  "git log --oneline", "git log --grep br", "echo br close", "grep -rn 'br close' docs", "npm test", "ls .beads", "cat .beads/issues.jsonl", `python3 -c "print('hi')"`,
+];
+
+test("RR-01: a Peer cannot close, create, update or delete beads through the br/bd CLI, in any spelling (verifier, worker)", () => {
+  slpReset();
+  for (const peer of [WORKER, { agent_id: "v1", agent_type: "oh-my-beads:verifier" }]) {
+    for (const cmd of PEER_BEAD_WRITES) {
+      assertContains(denyText(pre("Bash", { command: cmd }, peer)), "BEAD-AUTHORITY: only Master closes, creates or assigns beads", `${peer.agent_type}: ${JSON.stringify(cmd)}`);
+    }
+  }
+});
+
+test("RR-01: read-only br/bd commands stay allowed for a Peer; Master keeps list/create/update and is denied close in every spelling", () => {
+  slpReset();
+  for (const cmd of PEER_BEAD_READS) assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `peer read: ${cmd}`);
+  for (const cmd of ["br list --json", "br create x", "br update b1 --assignee x", "br show b1"]) assert(denyText(pre("Bash", { command: cmd })) === "", `master: ${cmd}`);
+  for (const cmd of ["br close b1", "br --json close b1", "env X=1 br close b1", "br update b1 --status closed", "br delete b1", "bash -c 'br close b1'"]) {
+    assertContains(denyText(pre("Bash", { command: cmd })), "CLOSE-BYPASS: use done() after ACCEPT", `master: ${cmd}`);
+  }
+});
+
+test("RR-01: Mr.Fast is untouched (no bead gate outside an active mr.beads session)", () => {
+  slpReset();
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  assert(denyText(pre("Bash", { command: "br --json close b1" }, WORKER)) === "", "peer");
+  assert(denyText(pre("Bash", { command: "br close b1" })) === "", "main");
+});
+
 test("PR-07: state-bridge write ignores mode and active in --data unless --allow-mode", () => {
   resetState();
   writeState({ active: true, mode: "mr.beads", current_phase: "p" });
@@ -6242,13 +6299,13 @@ test("PR-04: `Seats: none (R0 skip)` is no seats and the plan freezes", () => {
   assert(rec("bd-1").seats.length === 0 && rec("bd-1").status === "frozen", JSON.stringify(rec("bd-1").seats));
 });
 
-test("PR-04: unknown seat tokens are dropped with a warning; all-unknown rejects the plan with feedback", () => {
+test("PR-04/RR-05: any unknown seat token rejects the plan with feedback; `(R2)` comments are ignored", () => {
   slpReset();
   doReserve("bd-1", ["src/bd-1.txt"]); doWrite("src/bd-1.txt", "v1\n");
-  const c = planCtx("bd-1", planBody(1, "reviewer, bogus"));
-  assertContains(c, "Candidate frozen: bd-1", "frozen");
-  assertContains(c, "unknown seats dropped: bogus", "warning");
-  assert(JSON.stringify(rec("bd-1").seats) === '["reviewer"]', "seats");
+  assertContains(planCtx("bd-1", planBody(1, "reviewer, verifer")), "REVIEW-PLAN ignored for bd-1: unknown seats \"verifer\"", "RR-05: typo beside a valid seat");
+  assert(rec("bd-1").status !== "frozen", "not frozen");
+  assertContains(planCtx("bd-1", planBody(1, "reviewer, verifier (R2)")), "Candidate frozen: bd-1", "comment ignored");
+  assert(JSON.stringify(rec("bd-1").seats) === '["reviewer","verifier"]', "seats");
   slpReset();
   doReserve("bd-2", ["src/bd-2.txt"]); doWrite("src/bd-2.txt", "v1\n");
   assertContains(planCtx("bd-2", planBody(1, "revewer")), "REVIEW-PLAN ignored for bd-2: unknown seats \"revewer\"", "rejected");
@@ -6547,6 +6604,23 @@ test("R-04: `GATE 3 1` and `GATE 3 2` start two runs; the same key reuses one", 
   assertContains(denyText(ask("GATE 3 1\nq", { STUB_MODE: "sleep" })), "run 1 started for gate-3-1", "same key");
   const sj = supJson();
   assert(sj.runs.length === 2 && sj.runs[0].denials === 2 && sj.runs[1].denials === 1, JSON.stringify(sj.runs.map((r) => r.denials)));
+  supMod.killRuns(TEMP_DIR, STATE_DIR, "test-cleanup");
+});
+
+test("RR-03: a stale wrapper of a deleted supervisor.json cannot end the new run with the same number", () => {
+  slpReset(GATE_CFG());
+  writeStub();
+  ask("GATE 1\nq", { STUB_MODE: "sleep" });
+  assert(waitFor(() => supJson().runs[0].pid > 0, 4000), "old pid recorded");
+  const oldPid = supJson().runs[0].pid;
+  slpReset(GATE_CFG()); // state dir wiped, as between two tests; the old wrapper is still alive
+  ask("GATE 1\nq", { STUB_MODE: "sleep" });
+  assert(waitFor(() => supJson().runs[0]?.pid > 0, 4000), "new pid recorded");
+  assert(supJson().runs[0].pid !== oldPid, "new run has its own child");
+  try { process.kill(-oldPid, "SIGKILL"); } catch { process.kill(oldPid, "SIGKILL"); }
+  assert(waitFor(() => { try { process.kill(oldPid, 0); return false; } catch { return true; } }, 3000), "old child dead");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); // let the old wrapper conclude
+  assert(runStatus(1) === "running", `new run 1 must stay running, got ${runStatus(1)}`);
   supMod.killRuns(TEMP_DIR, STATE_DIR, "test-cleanup");
 });
 

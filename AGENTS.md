@@ -50,7 +50,7 @@ Peers: Engineer | Architect | Reviewer | Scout | TestEngineer | TestcaseAuthor  
 | Human | the user | the 3 gates, scope, cost, cancel | |
 | Supervisor | `agents/supervisor.md`, started by a hook or by the user (`/oh-my-beads:supervise`) | read state, transcripts and `.beads/`; write only its own `supervisor-<n>.md` | spawn, edit code, `reserve/claim/done/add/assign`, accept, give a verdict |
 | Lead | Master (main thread) | spawn Peers, create beads, record verdicts, call `done()`, talk to the user, update `session.json` through `state-bridge.cjs` | write source code, review code, spawn the Supervisor. A prompt rule: the hook enforces it (Edit/MultiEdit denied, Write only under `<cwd>/.oh-my-beads/`) only when Master runs as `--agent oh-my-beads:master`; on a plain main thread nothing denies a source edit, and the candidate void plus the Supervisor are what catch it |
-| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, `add` or `assign` (the enforcer denies these for every subagent), accept their own work, widen scope |
+| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, `add` or `assign` (the enforcer denies these for every subagent, as MCP tools and as `br`/`bd` CLI through `Bash`: a Peer may only run read subcommands such as `list`, `show`, `ready`), accept their own work, widen scope |
 
 A **disposition** in the spawn prompt (`DISPOSITION: Engineer|Architect|Reviewer|Scout|TestEngineer|TestcaseAuthor`) types the work. It is not a new agent file.
 
@@ -646,12 +646,13 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── helpers.cjs                     # CJS shim of shared helpers (for persistent-mode)
 │   ├── config.mjs                      # User config loader (models, supervisor, enforce, review keys)
 │   ├── review-state.mjs               # Per-bead review state: candidate hash, W4 transitions, done-gate evaluation
+│   ├── bash-beads.mjs                 # Bash tokenizer: finds br/bd calls and subcommands (Peer bead-write guard)
 │   ├── supervisor-launch.mjs          # Supervisor launcher: pre-flight, facts file, detached run, gate handshake
 │   ├── project-memory.mjs             # Project Memory: auto-detect tech stack, hot paths, directives, notes
 │   ├── skill-injector.mjs             # UserPromptSubmit: auto-discover and inject learned skills
 │   ├── keyword-detector.mjs            # UserPromptSubmit: keyword detection + intent classification + directive detection
 │   ├── session-start.mjs              # SessionStart: bootstrap + resume + project memory + priority context
-│   ├── pre-tool-enforcer.mjs          # PreToolUse: state-owner, close-bypass, done gate, review spawn, spawn rule, supervisor gate, then role tables (role from hook input agent_type)
+│   ├── pre-tool-enforcer.mjs          # PreToolUse: state-owner, bead CLI parser (`bash-beads.mjs`), done gate, review spawn, spawn rule, supervisor gate, then role tables (role from hook input agent_type)
 │   ├── post-tool-verifier.mjs         # PostToolUse: failure detection, tracking, hot paths, <remember> tags, review state (reserve, writes, W2 messages, AP counters, round-close launch)
 │   ├── post-tool-use-failure.mjs      # PostToolUseFailure: retry tracking & escalation
 │   ├── persistent-mode.cjs            # Stop: autonomy engine (blocks premature stops)
@@ -711,7 +712,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── cancel/SKILL.md               # Cancel active session
 │   └── doctor/SKILL.md               # Diagnose workspace health
 ├── test/
-│   └── run-tests.mjs                  # Hook simulation test harness (500 tests)
+│   └── run-tests.mjs                  # Hook simulation test harness (505 tests)
 ├── .oh-my-beads/                       # Project workspace (committed to repo)
 │   ├── priority-context.md             # Critical context loaded every session (max 500 chars)
 │   ├── plans/plan.md                   # Approved implementation plan

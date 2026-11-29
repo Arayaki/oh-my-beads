@@ -41,6 +41,7 @@ import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "
 import { getEnforceConfig, getSupervisorConfig } from "./config.mjs";
 import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "./review-state.mjs";
 import { gateCheck } from "./supervisor-launch.mjs";
+import { beadCliCalls, BEAD_READ_SUBS } from "./bash-beads.mjs";
 
 // --- Role Restrictions ---
 // Canonical beads-village tool name. Incoming names are canonicalised with
@@ -237,10 +238,12 @@ function emitDecision(decision, reason) {
 
 // --- Mr.Beads gates (spec W7) ---
 
-// shortcut: PR-17, a guard for an honest model, not a boundary. `br --json close x`, `-s closed`,
-// `br delete` or a script still get through; upgrade only if a real bypass shows up in Supervisor facts.
-const CLOSE_BYPASS_RE = /\b(?:br|bd)\s+(?:close|done)\b|\b(?:br|bd)\s+update\b[^\n]*--status[ =]closed/;
-const STATE_BRIDGE_WRITE_RE = /state-bridge\.cjs["']?\s+(?:write|clear)\b/;
+// RR-01: bead CLI calls in Bash are parsed (scripts/bash-beads.mjs), not matched by literal string.
+// shortcut: a guard for an honest model, not a boundary. A script file, a variable program name or a
+// direct edit of `.beads/*` is not seen; upgrade only with an OS sandbox.
+const MASTER_BASH_DENY_SUBS = new Set(["close", "done", "delete"]);
+// RR-02: the verb may follow options (`--session-id s1 write`), so match it anywhere in the segment.
+const STATE_BRIDGE_WRITE_RE = /state-bridge\.cjs\b[^\n;&|]*\b(?:write|clear)\b/;
 const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
 const AP1_RE = /expected verdict|should (?:pass|approve)|prior findings:/i;
 
@@ -275,15 +278,24 @@ function runGates(data, rawToolName, toolName) {
   if (toolName === "Bash" && data.agent_id) {
     const command = extractBashCommand(data) || "";
     const root = getProjectStateRoot(cwd);
-    if (STATE_BRIDGE_WRITE_RE.test(command) || (command.includes(root) && BASH_WRITE_RE.test(command))) {
+    // RR-02: also a path with a glob or `~` in place of the literal state root.
+    const touchesRoot = command.includes(root) || /\.oh-my-beads\/projects\b/.test(command);
+    if (STATE_BRIDGE_WRITE_RE.test(command) || (touchesRoot && BASH_WRITE_RE.test(command))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
     }
   }
 
-  // 2. Close bypass: closing beads outside done().
+  // 2. Bead CLI through Bash (RR-01). A Peer (agent_id) may only read beads: close, create, update,
+  //    assign, delete and every unknown subcommand are denied. Master may not close outside done().
   if (toolName === "Bash") {
-    const command = extractBashCommand(data);
-    if (command && CLOSE_BYPASS_RE.test(command)) return { type: "deny", reason: "CLOSE-BYPASS: use done() after ACCEPT" };
+    const calls = beadCliCalls(extractBashCommand(data));
+    if (data.agent_id) {
+      if (calls.some((c) => c.sub !== null && !BEAD_READ_SUBS.has(c.sub))) {
+        return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
+      }
+    } else if (calls.some((c) => MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=)?closed$/i.test(x))))) {
+      return { type: "deny", reason: "CLOSE-BYPASS: use done() after ACCEPT" };
+    }
   }
 
   // 3. Done gate. A subagent that calls done() gets the gate's own reason when the gate

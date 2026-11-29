@@ -19,6 +19,7 @@
  */
 
 import { spawn, spawnSync } from "child_process";
+import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, openSync, closeSync, accessSync, realpathSync, constants } from "fs";
 import { join, dirname, isAbsolute, delimiter } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -218,11 +219,11 @@ export function buildArgv({ brief, pluginRoot, transcript, S, model, maxBudgetUs
   return argv;
 }
 
-function runEnv(n, slug, S) {
+function runEnv(n, slug, S, token) {
   return {
     ...process.env,
     OMB_SUPERVISOR_RUN: "1", OMB_AGENT_ROLE: "supervisor",
-    OMB_SUPERVISOR_N: String(n), OMB_FEATURE: slug, OMB_STATE_DIR: S,
+    OMB_SUPERVISOR_N: String(n), OMB_FEATURE: slug, OMB_STATE_DIR: S, OMB_RUN_TOKEN: token,
   };
 }
 
@@ -244,7 +245,7 @@ export function startRun({ cwd, S, trigger, transcript, cfg }) {
     while (existsSync(join(cwd, reportRel(slug, n)))) n++;
     sup.next_n = n + 1;
     const run = {
-      n, trigger, status: pf.ok ? "running" : "FAILED", pid: 0, started_at: now,
+      n, token: randomUUID(), trigger, status: pf.ok ? "running" : "FAILED", pid: 0, started_at: now,
       ended_at: pf.ok ? null : now, denials: 0, report: reportRel(slug, n), p1: pf.ok ? null : 0,
     };
     if (!pf.ok) run.reason = `preflight: ${pf.reason}`;
@@ -263,7 +264,7 @@ export function startRun({ cwd, S, trigger, transcript, cfg }) {
     const args = [SELF, "--run", String(run.n)];
     if (transcript) args.push("--transcript", transcript);
     const child = spawn(process.execPath, args, {
-      detached: true, stdio: "ignore", cwd, env: runEnv(run.n, slug, S),
+      detached: true, stdio: "ignore", cwd, env: runEnv(run.n, slug, S, run.token),
     });
     child.unref();
   } catch (err) {
@@ -273,11 +274,15 @@ export function startRun({ cwd, S, trigger, transcript, cfg }) {
   return { run, started: true };
 }
 
-/** Terminal state for a still-running run. Returns false when it was already terminal. */
-function finishRun(cwd, S, n, { status, reason, slug, trigger, p1 }) {
+/**
+ * Terminal state for a still-running run. Returns false when it was already terminal.
+ * RR-03: a wrapper passes its run `token`; a stale wrapper whose supervisor.json was deleted and
+ * recreated (same number n, new token) must not end the new run.
+ */
+function finishRun(cwd, S, n, { status, reason, slug, trigger, p1, token }) {
   const res = updateSupervisor(S, (sup) => {
     const run = sup.runs.find((r) => r.n === n);
-    if (!run || TERMINAL.has(run.status)) return false;
+    if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) return false;
     run.status = status;
     run.ended_at = new Date().toISOString();
     run.p1 = p1 ?? 0;
@@ -417,8 +422,9 @@ function runWrapper(n, transcript) {
   const slug = process.env.OMB_FEATURE || "unknown";
   if (!S) process.exit(1);
   const cfg = getSupervisorConfig();
+  const token = process.env.OMB_RUN_TOKEN || null;
   const run = readSupervisor(S).runs.find((r) => r.n === n);
-  if (!run || TERMINAL.has(run.status)) process.exit(0);
+  if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) process.exit(0);
 
   const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT || dirname(SCRIPT_DIR);
   const brief = buildBrief({ cwd, S, n, trigger: run.trigger, slug, transcripts: transcriptPaths(S, transcript) });
@@ -437,13 +443,13 @@ function runWrapper(n, transcript) {
     clearTimeout(timer);
     const cls = classifyReport(cwd, run.report, n);
     if (cls.status === "COMPLETE") {
-      finishRun(cwd, S, n, { status: "COMPLETE", slug, trigger: run.trigger, p1: cls.p1 });
+      finishRun(cwd, S, n, { token, status: "COMPLETE", slug, trigger: run.trigger, p1: cls.p1 });
     } else if (timedOut) {
-      finishRun(cwd, S, n, { status: "TIMEOUT", reason: `no complete report after ${cfg.timeoutSec}s`, slug, trigger: run.trigger });
+      finishRun(cwd, S, n, { token, status: "TIMEOUT", reason: `no complete report after ${cfg.timeoutSec}s`, slug, trigger: run.trigger });
     } else if (cls.status === "PARTIAL") {
-      finishRun(cwd, S, n, { status: "PARTIAL", slug, trigger: run.trigger, p1: cls.p1 });
+      finishRun(cwd, S, n, { token, status: "PARTIAL", slug, trigger: run.trigger, p1: cls.p1 });
     } else {
-      finishRun(cwd, S, n, { status: "FAILED", reason: `child exited early (code ${code}, signal ${signal})`, slug, trigger: run.trigger });
+      finishRun(cwd, S, n, { token, status: "FAILED", reason: `child exited early (code ${code}, signal ${signal})`, slug, trigger: run.trigger });
     }
     try { closeSync(logFd); } catch { /* ignore */ }
     process.exit(0);
@@ -453,16 +459,16 @@ function runWrapper(n, transcript) {
   try {
     child = spawn(cfg.bin, argv, { detached: true, stdio: ["ignore", logFd, logFd], env: process.env, cwd });
   } catch (err) {
-    finishRun(cwd, S, n, { status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger });
+    finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger });
     process.exit(0);
   }
   child.on("error", (err) => {
-    finishRun(cwd, S, n, { status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger });
+    finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger });
     process.exit(0);
   });
   if (child.pid) {
     try { writeFileSync(join(S, "supervisor", `${n}.pid`), String(child.pid)); } catch { /* best effort */ }
-    updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === n); if (r) r.pid = child.pid; });
+    updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === n); if (r && (!token || r.token === token)) r.pid = child.pid; });
   }
   timer = setTimeout(() => {
     timedOut = true;
