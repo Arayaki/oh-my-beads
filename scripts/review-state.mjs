@@ -238,6 +238,27 @@ export function normSeat(s) {
   return String(s || "").trim().toLowerCase().replace(/_/g, "-").replace(/^oh-my-beads:/, "");
 }
 
+export const SEAT_NAMES = new Set(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
+
+/**
+ * Parse the `Seats:` line of a [REVIEW-PLAN] (PR-04). `none` as the first token means no
+ * seats (trailing text such as "(R0 skip)" is ignored). Unknown tokens are dropped and
+ * listed; when every token is unknown the plan is rejected (`seats` is null), so a typo
+ * can never become a silent R0 skip.
+ * @returns {{ seats: string[]|null, dropped: string[] }}
+ */
+export function parsePlanSeats(text) {
+  const tokens = String(text || "").toLowerCase().split(/[,\s]+/).filter(Boolean);
+  if (tokens.length === 0 || tokens[0] === "none") return { seats: [], dropped: [] };
+  const seats = [];
+  const dropped = [];
+  for (const t of tokens) {
+    const n = normSeat(t);
+    if (SEAT_NAMES.has(n)) { if (!seats.includes(n)) seats.push(n); } else dropped.push(t);
+  }
+  return { seats: seats.length ? seats : null, dropped };
+}
+
 /** Does a write by agentId to relPath belong to this bead? kind: "agent" | "exclusive" | null */
 export function writeAffectsBead(rec, agentId, relPath) {
   if (agentId && agentIds(rec).has(agentId)) return "agent";

@@ -20,7 +20,7 @@ import { join, dirname } from "path";
 import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, hookOutput as _hookOutput, getQuietLevel, beadsVillageCommand, stripAgentPrefix } from "./helpers.mjs";
 import {
-  updateReview, readAllReviews, updateHealth, computeCandidate, toRelPath, writeDigest, writeAffectsBead, normSeat,
+  updateReview, readAllReviews, updateHealth, computeCandidate, toRelPath, writeDigest, writeAffectsBead, normSeat, parsePlanSeats,
   applyReserve, applyWrite, applyPlan, applyVerdict, applyAccept, applyChangesRequested, applyBlock,
 } from "./review-state.mjs";
 import { getSupervisorConfig } from "./config.mjs";
@@ -189,9 +189,13 @@ function handleReviewState(data, S, directory, toolName) {
         updateReview(S, id, (rec) => { rec.ignored.push({ event: "PLAN", reason: "REVIEW-PLAN from a Peer", at: now }); });
         return;
       }
-      const seatsText = (bodyField(body, "Seats") ?? "").toLowerCase();
-      const seats = seatsText === "none" || !seatsText ? [] : [...new Set(seatsText.split(/[,\s]+/).map(normSeat).filter((x) => x && x !== "none"))];
+      const { seats, dropped } = parsePlanSeats(bodyField(body, "Seats"));
       const downgrade = bodyField(body, "Downgrade-Reason");
+      if (!seats) {
+        updateReview(S, id, (rec) => { rec.ignored.push({ event: "PLAN", reason: `unknown seats: ${dropped.join(" ")}`, at: now }); });
+        slpContext = `REVIEW-PLAN ignored for ${id}: unknown seats "${dropped.join(" ")}". Use none or a list of reviewer, verifier, code-reviewer, security-reviewer, then send it again.`;
+        return;
+      }
       const res = updateReview(S, id, (rec) => {
         const cand = computeCandidate(directory, rec);
         const ok = applyPlan(rec, {
@@ -199,9 +203,14 @@ function handleReviewState(data, S, directory, toolName) {
           downgrade_reason: downgrade === "none" ? "" : downgrade, seats, reason: bodyField(body, "Reason"),
           candidate: cand.candidate, facts: cand.facts, now,
         });
-        return ok ? { round: rec.round, candidate: rec.candidate } : null;
+        return ok ? { round: rec.round, candidate: rec.candidate } : { rejected: rec.ignored[rec.ignored.length - 1]?.reason };
       });
-      if (res.ok && res.value) slpContext = `Candidate frozen: ${id} round ${res.value.round} ${res.value.candidate}`;
+      if (res.ok && res.value?.rejected) {
+        slpContext = `REVIEW-PLAN ignored for ${id}: ${res.value.rejected}. Send it again with a valid Round.`;
+      } else if (res.ok && res.value) {
+        slpContext = `Candidate frozen: ${id} round ${res.value.round} ${res.value.candidate}` +
+          (dropped.length ? `\nREVIEW-PLAN warning: unknown seats dropped: ${dropped.join(" ")}` : "");
+      }
       return;
     }
     case "APPROVE":

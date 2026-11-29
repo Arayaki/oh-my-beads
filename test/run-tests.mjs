@@ -6229,6 +6229,40 @@ test("PR-07: state-bridge write ignores mode and active in --data unless --allow
   assert(readState().mode === "mr.fast", "allow-mode");
 });
 
+// ---- PR-04: REVIEW-PLAN seat validation ----
+
+console.log("\n=== PR-04: REVIEW-PLAN validation ===\n");
+
+const planCtx = (id, body) => parseOutput(sendMsg(`[REVIEW-PLAN] ${id}`, body).output)?.hookSpecificOutput?.additionalContext || "";
+
+test("PR-04: `Seats: none (R0 skip)` is no seats and the plan freezes", () => {
+  slpReset();
+  doReserve("bd-1", ["src/bd-1.txt"]); doWrite("src/bd-1.txt", "v1\n");
+  assertContains(planCtx("bd-1", planBody(1, "none (R0 skip)", "docs only")), "Candidate frozen: bd-1 round 1", "frozen");
+  assert(rec("bd-1").seats.length === 0 && rec("bd-1").status === "frozen", JSON.stringify(rec("bd-1").seats));
+});
+
+test("PR-04: unknown seat tokens are dropped with a warning; all-unknown rejects the plan with feedback", () => {
+  slpReset();
+  doReserve("bd-1", ["src/bd-1.txt"]); doWrite("src/bd-1.txt", "v1\n");
+  const c = planCtx("bd-1", planBody(1, "reviewer, bogus"));
+  assertContains(c, "Candidate frozen: bd-1", "frozen");
+  assertContains(c, "unknown seats dropped: bogus", "warning");
+  assert(JSON.stringify(rec("bd-1").seats) === '["reviewer"]', "seats");
+  slpReset();
+  doReserve("bd-2", ["src/bd-2.txt"]); doWrite("src/bd-2.txt", "v1\n");
+  assertContains(planCtx("bd-2", planBody(1, "revewer")), "REVIEW-PLAN ignored for bd-2: unknown seats \"revewer\"", "rejected");
+  assert(rec("bd-2").status !== "frozen", "not frozen");
+  assertContains(planCtx("bd-2", planBody(1, "reviewer")), "Candidate frozen: bd-2", "a corrected plan is taken");
+});
+
+test("PR-04: an invalid Round is reported, not silent", () => {
+  slpReset();
+  doReserve("bd-1", ["src/bd-1.txt"]); doWrite("src/bd-1.txt", "v1\n");
+  assertContains(planCtx("bd-1", planBody("x", "reviewer")), "REVIEW-PLAN ignored for bd-1: invalid round", "NaN round");
+  assertContains(planCtx("bd-1", planBody(3, "reviewer")), "REVIEW-PLAN ignored for bd-1: invalid round 3", "skipped round");
+});
+
 // ---- W1 handback (subagent-stop.mjs) ----
 
 console.log("\n=== SLP: handback block (subagent-stop.mjs, W1) ===\n");
