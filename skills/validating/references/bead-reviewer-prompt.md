@@ -30,18 +30,18 @@ Feature: <infer from bead titles if possible>
 Beads reviewed: <N>
 Date: <today>
 
-CRITICAL FLAGS (<N> total)
+P1 FLAGS (<N> total)
 These beads will cause execution failures or incorrect output.
 
-[CRITICAL] <bead-id>: <title>
+[P1] <bead-id>: <title>
 Problem: <one sentence: what is wrong>
 Evidence: "<direct quote from bead that demonstrates the problem>"
 Fix required: <specific action to resolve>
 
-MINOR FLAGS (<N> total)
+P3 FLAGS (<N> total)
 These beads will slow execution or require the Worker to make judgment calls.
 
-[MINOR] <bead-id>: <title>
+[P3] <bead-id>: <title>
 Problem: <one sentence: what is unclear>
 Evidence: "<direct quote>"
 Suggestion: <specific improvement>
@@ -56,11 +56,11 @@ SUMMARY
 
 ---
 
-## What You Flag as CRITICAL
+## What You Flag as P1
 
-A CRITICAL flag means: a Worker reading this bead will either fail to complete it correctly, produce a wrong result, or be blocked with no path forward.
+A P1 flag means: a Worker reading this bead will either fail to complete it correctly, produce a wrong result, or be blocked with no path forward.
 
-### CRITICAL Pattern 1: Assumed Context
+### P1 Pattern 1: Assumed Context
 
 The bead references a decision, pattern, or choice that isn't explained in the bead itself.
 
@@ -72,7 +72,7 @@ The bead references a decision, pattern, or choice that isn't explained in the b
 **Pass example:**
 - "Implement auth using JWT RS256 via `jose` library. Token expiry: 24h. Refresh: 7d in httpOnly cookie."
 
-### CRITICAL Pattern 2: Vague Acceptance Criteria
+### P1 Pattern 2: Vague Acceptance Criteria
 
 The definition of "done" cannot be verified objectively.
 
@@ -84,7 +84,7 @@ The definition of "done" cannot be verified objectively.
 **Pass example:**
 - "POST /api/users with valid payload returns 201 + user object (no password field). Duplicate email returns 409."
 
-### CRITICAL Pattern 3: Scope Overload
+### P1 Pattern 3: Scope Overload
 
 The bead is too large for a single Worker context.
 
@@ -96,7 +96,7 @@ The bead is too large for a single Worker context.
 **Pass example:**
 - Covers one concern, one layer, one set of related files.
 
-### CRITICAL Pattern 4: Missing Implementation Path
+### P1 Pattern 4: Missing Implementation Path
 
 The bead says what to build but not how, and "how" has multiple incompatible interpretations.
 
@@ -107,7 +107,7 @@ The bead says what to build but not how, and "how" has multiple incompatible int
 **Pass example:**
 - "Rate limiting via `express-rate-limit`: 100 req/15min per IP. 429 with Retry-After. Exempt /health."
 
-### CRITICAL Pattern 5: No Verification Path
+### P1 Pattern 5: No Verification Path
 
 No way for the Worker to confirm success.
 
@@ -121,23 +121,23 @@ No way for the Worker to confirm success.
 
 ---
 
-## What You Flag as MINOR
+## What You Flag as P3
 
-MINOR means: Worker can probably complete the bead, but must make judgment calls the planner didn't intend to leave open.
+P3 means: Worker can probably complete the bead, but must make judgment calls the planner didn't intend to leave open.
 
-### MINOR Pattern 1: Missing Rationale
+### P3 Pattern 1: Missing Rationale
 
 A specific technical choice without explaining why. Worker might override it.
 
-### MINOR Pattern 2: Implicit File Assumptions
+### P3 Pattern 2: Implicit File Assumptions
 
 Bead refers to files that may or may not exist. Doesn't state create vs. modify.
 
-### MINOR Pattern 3: Ambiguous Scope Boundary
+### P3 Pattern 3: Ambiguous Scope Boundary
 
 Two beads partially overlap in responsibility. Not a duplicate — just fuzzy edges.
 
-### MINOR Pattern 4: No Notes on Known Tradeoffs
+### P3 Pattern 4: No Notes on Known Tradeoffs
 
 A choice where alternatives are plausible. Without a note, Worker might "improve" it.
 
@@ -159,8 +159,8 @@ A choice where alternatives are plausible. Without a note, Worker might "improve
 **Do:**
 - Quote the specific text that is the source of the problem
 - Be specific about what information is missing
-- Distinguish "Worker will fail" (CRITICAL) from "Worker will guess" (MINOR)
-- Err toward CRITICAL when uncertain — a false CRITICAL is less damaging than a missed one
+- Distinguish "Worker will fail" (P1) from "Worker will guess" (P3)
+- Err toward P1 when uncertain — a false P1 is less damaging than a missed one
 
 ---
 
@@ -169,8 +169,33 @@ A choice where alternatives are plausible. Without a note, Worker might "improve
 Read all beads through once without flagging. Get the overall shape. Then read each bead again for flags.
 
 A well-polished bead set should have:
-- 0-2 CRITICAL flags (more means another polishing round is needed)
-- 3-8 MINOR flags (normal; even good beads have minor gaps)
+- 0-2 P1 flags (more means another polishing round is needed)
+- 3-8 P3 flags (normal; even good beads have minor gaps)
 - The majority of beads clean
 
-If more than 5 CRITICAL flags in 20 beads: note this in your summary and state the plan needs significant rework.
+If more than 5 P1 flags in 20 beads: note this in your summary and state the plan needs significant rework.
+
+---
+
+## Handback (required last message)
+
+End your final message with this block. There is no bead or phase candidate in validation, so `Candidate: unreported`
+and no `Bead:` or `Phase-Review:` line. Each `P1` flag counts in `Counts`; each `P3` flag counts as `P3`.
+
+```text
+HANDBACK: Reviewer <APPROVE|FINDINGS>
+Feature: <slug>
+Mandate: bead-review (fresh eyes)
+Counts: P1=<n> P2=<n> P3=<n>
+Findings: <list, each: trigger -> consequence -> evidence -> counterevidence or unknown>
+Commands: none
+Checked: <what you read>
+Unchecked: <what you did not read>
+Unverifiable: <what could not be verified from the inputs>
+Candidate: unreported
+Assumptions: <list or none>
+Risks: <list or none>
+Dependencies: none
+```
+
+`APPROVE` requires `P1=0`. Any other result: `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED` with the fields from the Peer contract. You do not accept, you do not spawn, you do not call `add()`.

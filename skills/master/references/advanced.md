@@ -1,10 +1,10 @@
 # Master — Advanced Reference
 
-Moved out of SKILL.md to keep it under 500 lines. Workflow semantics are unchanged.
+Moved out of SKILL.md to keep it short. Workflow semantics are in SKILL.md; this file is reference only.
 
 ## State Transitions
 
-On every phase transition, update `state/session.json` and write `handoffs/<phase>.md`:
+On every phase transition, update session.json with `node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase <phase> --session-id <id> --data '<json>'` (never Write/Edit on the state dir) and write `handoffs/<phase>.md`:
 
 ```markdown
 ## Handoff: Phase N -> Phase N+1
@@ -26,14 +26,17 @@ Phase state values (session.json `current_phase`):
 
 | Phase | Agent | Context Given |
 |-------|-------|--------------|
-| 1 (Step 1) | Scout (Exploration) | User request + slug + LEARNINGS_CONTEXT |
+| 1 (map) | Explorer (1-2, spawned by Master) | User request + area to map |
+| 1 (Step 1) | Scout (Exploration) | User request + slug + `## Explorer Findings` + LEARNINGS_CONTEXT |
 | 1 (Step 3) | Scout (Synthesis) | Exploration findings + locked decisions + slug |
-| 2 | Architect | CONTEXT.md + handoff + LEARNINGS_CONTEXT |
+| 2 (research) | Explorer (spawned by Master) | One research area from CONTEXT.md decisions |
+| 2 | Architect | CONTEXT.md + handoff + `## Explorer Findings` + LEARNINGS_CONTEXT |
 | 3 | Architect | plan.md + CONTEXT.md + phase scope |
 | 4 | Validating | Current phase beads + plan + CONTEXT.md |
 | 5 | Worker | Single bead + referenced decisions ONLY (from worker-{bead-id}.md) |
 | 5 | Swarming | Current phase beads + reservations (parallel mode) |
-| 6 | Reviewer | Single bead + worker output |
+| 6 | Reviewer seats | Bead id, `CANDIDATE`, `ROUND`, mandate, acceptance criteria, facts, falsifiable questions. Never the Worker's name, an expected verdict or earlier findings (first review) |
+| 6 batch / 6.5 | verifier, code-reviewer, security-reviewer, reviewer | `PHASE-REVIEW` label, build commands, CONTEXT.md, plan.md, phase diff |
 
 ## Phase-at-a-Time Loop
 
@@ -41,7 +44,7 @@ Phase state values (session.json `current_phase`):
 Phase 3 (decompose current phase)
   → Phase 4 (validate current phase)
     → Phase 5 (execute current phase)
-      → Phase 6 (review current phase)
+      → Phase 6 (review current phase, then [ROUND-CLOSE] <slug> <k> when supervisor.at has round)
         → is_final_phase?
           NO  → back to Phase 3 (next phase)
           YES → Phase 7 (summary)
@@ -57,8 +60,11 @@ This loop ensures:
 
 | Error | Action |
 |-------|--------|
-| Worker fails | Resume via SendMessage, else re-spawn (max 2) then escalate |
-| Review rejects | Resume Worker via SendMessage, else re-spawn (max 2) then escalate |
+| Worker fails | Resume via SendMessage, else re-spawn (max 2) then debugging skill, then escalate |
+| Master records `CHANGES_REQUESTED` | Resume Worker via SendMessage, else re-spawn (max 2) then debugging skill, then escalate. New `[REVIEW-PLAN]` with `Round + 1` after the rewrite |
+| Peer returns `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED` | Master decides: fix the premise, spawn the missing owner, or escalate |
+| `done()` denied (`DONE-GATE: ...`) | Fix what the reason names (plan, ACCEPT, changed candidate, seat, candidate mismatch); never bypass with `br close` |
+| Supervisor report `Status: FAILED` or `TIMEOUT` | Show it at the gate and continue |
 | Validation fails 3x | Escalate to user with failing dimensions |
 | Spike returns NO | Full stop, approach needs replanning |
 | beads_village error | doctor() then retry then report |
