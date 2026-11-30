@@ -25,11 +25,15 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { execFileSync } from "child_process";
 import { getSystemRoot, getProjectStateRoot, resolveHandoffsDir, ensureRuntimeDirs, readJsonSafe } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, hookOutput as _hookOutput } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, hookOutput as _hookOutput } from "./helpers.mjs";
 import { loadMemory, needsRescan, rescan, saveMemory, formatSummary } from "./project-memory.mjs";
 import { loadConfig, DEFAULT_MODELS } from "./config.mjs";
 
-const PLUGIN_VERSION = "v1.3.0";
+const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Last-resort banner version, used only when neither .claude-plugin/plugin.json nor package.json is readable.
+const PLUGIN_VERSION = "unknown";
+// A session in one of these phases is finished; it is never restored and gets no INACTIVE warning.
+const TERMINAL_PHASES = new Set(["complete", "completed", "failed", "cancelled", "canceled", "fast_complete"]);
 
 const hookOutput = (additionalContext) => {
   _hookOutput("SessionStart", additionalContext);
@@ -79,12 +83,37 @@ function formatElapsed(startedAt) {
   } catch { return null; }
 }
 
-function getPluginVersion(cwd) {
-  try {
-    const pluginJson = readJson(join(cwd, ".claude-plugin", "plugin.json"));
-    if (pluginJson && pluginJson.version) return `v${pluginJson.version}`;
-  } catch { /* ignore */ }
+/** Plugin version for the banner: the plugin's own manifest (not the user's project), then its package.json. */
+function getPluginVersion() {
+  for (const rel of [join(".claude-plugin", "plugin.json"), "package.json"]) {
+    try {
+      const v = readJson(join(PLUGIN_ROOT, rel))?.version;
+      if (typeof v === "string" && v) return `v${v}`;
+    } catch { /* try the next file */ }
+  }
   return PLUGIN_VERSION;
+}
+
+/**
+ * B1: SessionEnd sets active:false (deactivated_reason "session_ended") so a closed session does not
+ * keep gating. `claude --continue` / `--resume` reopens the SAME session_id (source "resume"), so a
+ * Mr.Beads session in that state comes back with its phase intact. Everything else stays inactive:
+ * another deactivated_reason (a cancel, max_reinforcements_reached), a terminal phase, a source that
+ * starts a new conversation (startup, clear), another session_id (its own state file is never this one).
+ * `compact` keeps the conversation, so it restores too.
+ * Returns { state, restored } where state is the session after any restore.
+ */
+function restoreEndedSession(stateFile, source, sessionId) {
+  const st = readJson(stateFile);
+  if (!sessionId || !st || st.active) return { state: st, restored: false };
+  const resumable = st.mode === "mr.beads" && st.deactivated_reason === "session_ended"
+    && st.current_phase && !TERMINAL_PHASES.has(st.current_phase);
+  if (!resumable || (source !== "resume" && source !== "compact")) return { state: st, restored: false };
+  const now = new Date().toISOString();
+  const restored = { ...st, active: true, last_checked_at: now, resumed_at: now, resumed_from: "session_ended" };
+  delete restored.deactivated_reason;
+  try { writeJsonAtomic(stateFile, restored); } catch { return { state: st, restored: false }; }
+  return { state: restored, restored: true };
 }
 
 /**
@@ -174,7 +203,7 @@ process.stdin.on("end", () => {
   const LEGACY_STATE_FILE = join(cwd, ".oh-my-beads", "state", "session.json");
 
   const parts = [];
-  const version = getPluginVersion(cwd);
+  const version = getPluginVersion();
 
   // Prerequisite checks (only on startup/resume, not on compact)
   if (source !== "compact") {
@@ -237,8 +266,11 @@ process.stdin.on("end", () => {
   // Enhanced plugin banner (compact, max 5 lines)
   let bannerLine = `oh-my-beads ${version} loaded.`;
 
+  // B1: bring back a Mr.Beads session that SessionEnd deactivated (resume of the same session_id).
+  const { state: ownState, restored } = restoreEndedSession(STATE_FILE, source, sessionId);
+
   // Check for active session state (system-level first, then legacy fallback)
-  let activeState = readJson(STATE_FILE);
+  let activeState = ownState;
   if (!activeState?.active) {
     activeState = readJson(LEGACY_STATE_FILE);
   }
@@ -258,6 +290,16 @@ process.stdin.on("end", () => {
   // except an active Mr.Fast one.
   if (sessionId && activeState?.mode !== "mr.fast") {
     parts.push(`OMB-STATE: session_id=${sessionId} dir=${stateDir}`);
+  }
+  if (restored) {
+    parts.push(`[oh-my-beads] Mr.Beads session ${sessionId} restored after session end (phase ${activeState.current_phase}); gates are ON again.`);
+  } else if (sessionId && ownState && !ownState.active && ownState.mode === "mr.beads"
+      && ownState.current_phase && !TERMINAL_PHASES.has(ownState.current_phase)) {
+    // Gates (CLOSE-BYPASS, DONE-GATE, SPAWN-RULE) only run for an active session: say loudly that they are off.
+    parts.push(
+      `OMB-STATE: INACTIVE session_id=${sessionId} phase=${ownState.current_phase} reason=${ownState.deactivated_reason || "none"} ` +
+      `(source=${source}). Mr.Beads gates are OFF for this session. Say "omb" to resume it or "cancel omb" to drop it.`
+    );
   }
   parts.push(`Modes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'`);
 

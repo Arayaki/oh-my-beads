@@ -198,6 +198,20 @@ delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add 
 `mcpServers` key in `.mcp.json`), or use the plugin's own server. Then run `/reload-plugins` and rerun 'doctor omb'.
 Do not edit the plugin's `hooks/hooks.json` in the plugin cache: an update overwrites it.
 
+### Step A12: Check the `bv` Binary Is on PATH
+
+The beads-village tools `bv_insights`, `bv_plan` and `bv_priority` run the `bv` binary. The server lists them even when
+`bv` is missing, so a call fails at run time and Master skips the graph-health step of Phase 4 (bead polishing).
+
+```bash
+command -v bv || which bv
+```
+- A path is printed: PASS. Show it.
+- Nothing is printed: WARN, "`bv` is not on PATH; `bv_insights`, `bv_plan` and `bv_priority` need it. Phase 4 graph health,
+  priority alignment and execution tracks will be skipped." Fix to tell the user: install `bv` (beads viewer, shipped with the
+  beads tooling: `br`/`bd` and `bv` are separate binaries) and make sure its directory is on PATH, then restart Claude Code.
+  This is WARN, not ERROR: Mr.Beads still runs, and `ls`, `claim`, `done` and `graph` do not need it.
+
 ---
 
 ## Section B: Session Diagnostics
@@ -311,6 +325,7 @@ Present a structured health report:
 | A9 | Version consistency | OK/WARN | v{version} |
 | A10 | Supervisor pre-flight | OK/WARN | which test passed, `supervisor.at` |
 | A11 | beads server name vs hook matcher | OK/ERROR | server names, matcher `mcp__.*beads.*` |
+| A12 | `bv` binary on PATH | OK/WARN | path, or "bv_insights/bv_plan/bv_priority need bv" |
 
 ### Session Diagnostics
 | # | Check | Status | Details |

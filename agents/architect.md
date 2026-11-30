@@ -55,7 +55,7 @@ that Workers can implement independently without file conflicts.
    - Findings too thin? Return `HANDBACK: Architect DEPENDENCY_REQUEST` (`Owner: master`, `Minimum-Interface: <research needed>`, `Evidence:`) and stop; Master resumes you with the results
 3. Map stories with acceptance criteria, file scopes, dependencies, complexity
 4. For each major decision record `Strongest-Counterargument` and `Reversal-Conditions`
-5. Write plan to .oh-my-beads/plans/plan.md
+5. Return the full draft plan in your final message. Do not write plan.md: Master persists it after Gate 2 approval
 6. Report: "Plan complete. Stories: N. Files: N." then the handback block
 
 ### Decomposition Mode
@@ -73,7 +73,7 @@ that Workers can implement independently without file conflicts.
 
 <Tool_Usage>
 - Read, Glob, Grep: targeted lookups for specific files
-- Write: `.oh-my-beads/plans/` only (plan.md; `testcases-<id>.md` in testcases mode)
+- Write: `.oh-my-beads/plans/` only (`testcases-<id>.md` in testcases mode; never plan.md, Master writes it after Gate 2)
 - NEVER: Edit source code, Agent, add, assign, reserve, claim, done
 </Tool_Usage>
 

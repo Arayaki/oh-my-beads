@@ -5,6 +5,9 @@
 Master parses the questions from Scout's exploration output, then asks them one at a time
 at the top level (where interactive dialogue with the user works).
 
+**One question per AskUserQuestion call. Never batch.** The `questions` array holds exactly one entry; wait for the answer before
+asking the next. Several questions in one call (for example 4 at once) break the Scout's "one question at a time" rule.
+
 ```
 DECISIONS = []
 decision_counter = 1

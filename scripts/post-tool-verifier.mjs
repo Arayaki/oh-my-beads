@@ -237,13 +237,45 @@ function handleReviewState(data, S, directory, toolName) {
 
 const writeJson = (path, data) => writeJsonAtomic(path, data);
 
-function detectFailure(output) {
+function scanKeywords(output) {
   if (!output || typeof output !== "string") return null;
   for (const pattern of FAILURE_KEYWORDS) {
     const match = output.match(pattern);
     if (match) return match[0];
   }
   return null;
+}
+
+const EXIT_FIELDS = ["exit_code", "exitCode", "returncode", "returnCode"];
+
+/**
+ * Did the call itself say it errored? Looks only at the structured response (and the hook input),
+ * never at the words in stdout: `ls` of a log that mentions ENOENT succeeded.
+ * Returns a short label ("is_error", "interrupted", "exit code 2") or null.
+ */
+function errorFlag(resp, data) {
+  if (data?.is_error === true || data?.isError === true) return "is_error";
+  if (resp && typeof resp === "object" && !Array.isArray(resp)) {
+    if (resp.is_error === true || resp.isError === true) return "is_error";
+    if (resp.interrupted === true) return "interrupted";
+    for (const k of EXIT_FIELDS) {
+      const n = resp[k];
+      if (typeof n === "number" && Number.isFinite(n) && n !== 0) return `exit code ${n}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * B2: a Bash call counts as failed when its response says so (is_error, interrupted, non-zero exit
+ * field). Output text is scanned for failure keywords only for such a response, to name the cause.
+ * A bare string tool_response is Claude Code's form for an errored call (a successful Bash call is an
+ * object {stdout, stderr, interrupted, ...}), so a string is scanned as before.
+ */
+function detectFailure(resp, data, text) {
+  const flag = errorFlag(resp, data);
+  if (typeof resp === "string") return scanKeywords(text) ?? flag;
+  return flag ? (scanKeywords(text) ?? flag) : null;
 }
 
 /**
@@ -330,7 +362,7 @@ process.stdin.on("end", async () => {
   // Detect failures in Bash output
   let failureDetected = null;
   if (toolName === BASH_TOOL) {
-    failureDetected = detectFailure(toolResult);
+    failureDetected = detectFailure(data.tool_response, data, toolResult);
     if (failureDetected) {
       const failure = {
         tool: toolName,

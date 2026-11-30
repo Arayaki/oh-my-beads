@@ -167,6 +167,12 @@ Jump to Phase 2 with inline planning:
 
    Before Phase 1 read `skills/master/references/phase-1-requirements.md` (Explorers map, Scout explores, Master runs Q&A,
    Scout synthesizes). The Q&A loop protocol is `skills/master/references/phase1-qa-loop.md`.
+
+   <HARD-GATE>
+   **ONE question per AskUserQuestion call, never batched.** The `questions` array holds exactly one entry. Ask the
+   next question only after the user answered the previous one (it may change or drop the rest). This is the Scout's rule
+   ("one question at a time, never batched") and it binds you while you run the Q&A loop.
+   </HARD-GATE>
    **HITL Gate 1:** first line `GATE 1`; see Gates. Approve to proceed to planning.
 
    Update session.json: `current_phase: "gate_1_pending"` → `current_phase: "phase_2_planning"`
