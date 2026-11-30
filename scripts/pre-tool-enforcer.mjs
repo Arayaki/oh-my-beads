@@ -36,13 +36,14 @@
  */
 
 import { join, resolve, sep } from "path";
+import { statSync } from "fs";
 import { homedir } from "os";
 import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "./helpers.mjs";
 import { getEnforceConfig, getSupervisorConfig } from "./config.mjs";
 import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "./review-state.mjs";
 import { gateCheck } from "./supervisor-launch.mjs";
-import { beadCliCalls, isBeadRead } from "./bash-beads.mjs";
+import { beadCliCalls, isBeadRead, beadsWriteTarget } from "./bash-beads.mjs";
 
 // --- Role Restrictions ---
 // Canonical beads-village tool name. Incoming names are canonicalised with
@@ -56,7 +57,8 @@ function canonicalToolName(toolName) {
 
 // Only Master (main thread) closes, creates, assigns, defers or deletes beads (PR-01, RR2-08). Every Peer
 // role carries these in its deny list; runGates denies them for any subagent as a second layer.
-const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer")];
+// #17: also `sync` (flushes and imports the JSONL) and `doctor` (may repair the database).
+const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer"), BV("sync"), BV("doctor")];
 
 const ROLE_RESTRICTIONS = {
   master: {
@@ -138,6 +140,9 @@ function inside(child, parent) {
 }
 
 const FILE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+// #16b: `Monitor` (Claude Code 2.1.332) runs `tool_input.command` as a shell command and follows the Bash permission
+// rules. A `ws` input (WebSocket watch) has no command. Every Bash check below also applies to Monitor.
+const isShellTool = (toolName) => toolName === "Bash" || toolName === "Monitor";
 
 // --- Dangerous Bash Commands ---
 const BASH_BLOCKLIST = [
@@ -252,7 +257,7 @@ const stateBridgeWrite = (command) => command.split(/[\n;&|]/).some((seg) => seg
 const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
 // RR2-06: `.beads` (the bead database) is Master-only for a Peer; reads stay allowed.
 const BEADS_PATH_RE = /\.beads(?![\w-])/;
-const BEADS_BASH_WRITE_RE = /\bsqlite3?\b|\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset|clean)\b/;
+const BEADS_BASH_WRITE_RE = /\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset|clean)\b/;
 // RR2-10: the user-level state home (`~/.oh-my-beads`, `$OMB_HOME`), not the project's own `.oh-my-beads/`.
 const OMB_HOME_RE = /\bOMB_HOME\b|(?:~|\$\{?HOME\}?|\/home\/[^/\s]+|\/Users\/[^/\s]+|\/root)\/\.oh-my-beads/;
 const FIND_DELETE_RE = /\bfind\b[^\n]*-delete\b/;
@@ -294,7 +299,7 @@ function runGates(data, rawToolName, toolName) {
 
   // 1b. State owner through Bash (PR-07): a subagent may not write or clear hook-owned state.
   //     Reads stay allowed (the Supervisor reads state). A guard for an honest model, not a boundary.
-  if (toolName === "Bash" && data.agent_id) {
+  if (isShellTool(toolName) && data.agent_id) {
     const command = extractBashCommand(data) || "";
     const root = getProjectStateRoot(cwd);
     // RR-02: also a path with a glob or `~` in place of the literal state root.
@@ -305,15 +310,16 @@ function runGates(data, rawToolName, toolName) {
     if (stateBridgeWrite(command) || (touchesRoot && (BASH_WRITE_RE.test(command) || FIND_DELETE_RE.test(command)))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
     }
-    // RR2-06: a Peer may read `.beads` but not write it by shell, `sqlite3` or a git restore.
-    if (BEADS_PATH_RE.test(command) && (BASH_WRITE_RE.test(command) || BEADS_BASH_WRITE_RE.test(command))) {
+    // RR2-06 / #19: a Peer may read `.beads` but not write it: only a write TARGET is denied (see beadsWriteTarget),
+    // plus a git restore of it. `br` imports a hand-edited `.beads/issues.jsonl`, so no write case may open.
+    if ((BEADS_PATH_RE.test(command) && BEADS_BASH_WRITE_RE.test(command)) || beadsWriteTarget(command)) {
       return { type: "deny", reason: "BEAD-AUTHORITY: .beads is Master-only" };
     }
   }
 
   // 2. Bead CLI through Bash (RR-01). A Peer (agent_id) may only read beads: close, create, update,
   //    assign, delete and every unknown subcommand are denied. Master may not close outside done().
-  if (toolName === "Bash") {
+  if (isShellTool(toolName)) {
     const calls = beadCliCalls(extractBashCommand(data), { cwd });
     if (data.agent_id) {
       if (calls.some((c) => !isBeadRead(c))) {
@@ -349,6 +355,9 @@ function runGates(data, rawToolName, toolName) {
   }
   if ((toolName === BV("cleanup") || toolName === BV("defer") || toolName === BV("undefer")) && data.agent_id) {
     return { type: "deny", reason: "BEAD-AUTHORITY: only Master cleans up, defers or undefers beads" };
+  }
+  if ((toolName === BV("sync") || toolName === BV("doctor")) && data.agent_id) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: only Master syncs or repairs the bead database" };
   }
 
   // 4. Spawn rule and review spawn gate.
@@ -411,6 +420,34 @@ function runGates(data, rawToolName, toolName) {
   return null;
 }
 
+// --- Master write scope on the plain main thread (#4) ---
+// The main thread has no agent_type, so detectRole() gives it no role and it is unrestricted. In an active Mr.Beads
+// session it is Master and must not edit source. `enforce.masterScope` = deny | warn (default) | off.
+// A session untouched for more than 12 h is ignored, so a crash that left `active: true` cannot lock anyone out.
+const MASTER_SCOPE_MAX_AGE_MS = 12 * 3600 * 1000;
+function masterScopeCheck(data, toolName) {
+  if (data.agent_type || data.agent_id) return null; // a subagent: its own role table applies
+  if (!FILE_WRITE_TOOLS.has(toolName)) return null;
+  const cwd = data.cwd || process.cwd();
+  const fp = extractFilePath(data);
+  const editTool = toolName === "Edit" || toolName === "MultiEdit";
+  if (!editTool && (!fp || ROLE_RESTRICTIONS.master.fileRestriction(fp, cwd))) return null; // Write inside .oh-my-beads/ is Master's own
+  const { stateDir } = resolveStateDir(cwd, data);
+  const file = join(stateDir, "session.json");
+  const session = readJson(file);
+  if (!session?.active || session.mode !== "mr.beads") return null;
+  let touched = 0;
+  try { touched = statSync(file).mtimeMs; } catch { /* keep 0 */ }
+  for (const k of ["last_checked_at", "started_at"]) { const t = Date.parse(session[k]); if (t > touched) touched = t; }
+  if (Date.now() - touched > MASTER_SCOPE_MAX_AGE_MS) return null;
+  const mode = getEnforceConfig().masterScope;
+  if (mode === "off") return null;
+  const reason = editTool
+    ? `MASTER-SCOPE: Master never edits source (${toolName}); delegate to a Worker.`
+    : `MASTER-SCOPE: Master writes only under .oh-my-beads/ (${fp}); delegate to a Worker.`;
+  return { type: mode === "deny" ? "deny" : "warn", reason };
+}
+
 // --- Main ---
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -429,8 +466,8 @@ process.stdin.on("end", () => {
 
   let pendingWarn = null;
 
-  // --- Bash safety checks (all roles, always active) ---
-  if (toolName === "Bash") {
+  // --- Bash safety checks (all roles, always active; Monitor runs the same shell) ---
+  if (isShellTool(toolName)) {
     const command = extractBashCommand(data);
     if (command) {
       for (const { pattern, reason } of BASH_BLOCKLIST) {
@@ -468,8 +505,17 @@ process.stdin.on("end", () => {
   // Main thread (no agent_type) → no role → unrestricted.
   const { role, fromAgentType, omb } = detectRole(data);
 
-  // No role detected → allow
+  // No role detected: the plain main thread (Master, #4) or an unknown agent type
   if (!role) {
+    let scope = null;
+    try { scope = masterScopeCheck(data, toolName); } catch (err) {
+      process.stderr.write(`[oh-my-beads] masterScope error ignored: ${err?.message}\n`);
+    }
+    if (scope?.type === "deny") {
+      emitDecision("block", scope.reason);
+      return;
+    }
+    if (scope) pendingWarn = pendingWarn ? `${pendingWarn} ${scope.reason}` : scope.reason;
     allow();
     return;
   }

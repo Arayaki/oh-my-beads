@@ -23,10 +23,15 @@ import { resolve } from "path";
 export const BEAD_READ_SUBS = new Set([
   "list", "show", "ready", "blocked", "search", "stats", "status", "count", "graph", "version",
   "where", "info", "stale", "lint", "changelog", "capabilities", "robot-docs", "schema", "help", "orphans",
+  "scheduler", // #21: ranks ready work, writes nothing
 ]);
 // RR2-09: read-only second words of command groups (`br dep tree b1`, `br comments b1`).
 const READ_SECOND = new Set(["list", "tree", "cycles", "status", "show", "get"]);
 const GROUPS = new Set(["dep", "label", "epic", "query", "history", "config"]);
+// #21: `br doctor` is read-only only without a repair flag and with no subcommand or a read one (`br doctor --help`:
+// `undo`, `migrate-schema` and `unblock` write). `br coordination` reads only with `status` (`reclaim` writes).
+const DOCTOR_READ = new Set(["capabilities", "robot-docs", "health", "ls", "explain", "help"]);
+const DOCTOR_WRITE_FLAG_RE = /^--(?:repair|repair-indexes|fix|unsafe-auto-fix|allow-repeated-repair|only|skip)(?:=|$)/;
 
 /** True when a parsed call only reads beads. A loose (inline-code) call never gets the group/help allowances. */
 export function isBeadRead(c) {
@@ -34,6 +39,8 @@ export function isBeadRead(c) {
   if (c.loose || c.doubt) return false;
   if (c.rest.some((x) => x === "-h" || x === "--help")) return true;
   const second = c.rest.find((x) => !x.startsWith("-"));
+  if (c.sub === "doctor") return !c.rest.some((x) => DOCTOR_WRITE_FLAG_RE.test(x)) && (second === undefined || DOCTOR_READ.has(String(second).toLowerCase()));
+  if (c.sub === "coordination") return String(second).toLowerCase() === "status";
   if (c.sub === "comments") return second === undefined || !/^(?:add|delete|rm|remove|edit|update)$/i.test(second);
   return GROUPS.has(c.sub) && READ_SECOND.has(String(second).toLowerCase());
 }
@@ -52,7 +59,8 @@ const INTERPRETERS = new Set(["python", "python2", "python3", "node", "nodejs", 
 const EXEC_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 // RR2-04: programs that only print or read text; a `br close` word in their arguments is not a call.
 const TEXT_CMDS = new Set(["echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "sed", "head", "tail", "less", "more", "git", "man", "wc", "sort", "diff", "ls", "cd", "stat", "file", "which", "type", "whereis"]);
-const WRITE_VERB_RE = /^(?:close|done|create|add|assign|update|delete|reopen|q)$/i;
+// #21: also the write forms of `br doctor` / `br coordination` / `br sync`, so `$(which br) doctor --repair` is a doubt too.
+const WRITE_VERB_RE = /^(?:close|done|create|add|assign|update|delete|reopen|q|sync|undo|reclaim|migrate-schema|unblock|--repair)$/i;
 // RR2-05: a command that also writes a file (redirect, tee, heredoc, cp ...) and runs one gets a whole-text scan.
 const WRITES_FILE_RE = /(?<![0-9&>])>|\btee\b|<<|\b(?:cp|mv|install|ln|dd|touch|chmod|sed\s+-[a-z]*i)\b/;
 const MAX_DEPTH = 25;
@@ -60,7 +68,8 @@ const MAX_FILES = 8;
 const MAX_FILE_BYTES = 64 * 1024;
 
 // A heredoc whose command is not a shell or interpreter carries data (`cat > notes.md <<'EOF'`, a commit message).
-const HEREDOC_CODE_RE = /\b(?:sh|bash|zsh|dash|ksh|ash|fish|eval|source|python[23]?|node|nodejs|deno|perl|ruby|php|lua|awk|gawk|xargs|env)\b|\|\s*\.\s*$/;
+// #18: `at`, `batch`, `tmux`, `screen`, `ssh`, `su` and `parallel` also run their text as a command.
+const HEREDOC_CODE_RE = /\b(?:sh|bash|zsh|dash|ksh|ash|fish|eval|source|python[23]?|node|nodejs|deno|perl|ruby|php|lua|awk|gawk|xargs|env|at|batch|tmux|screen|ssh|su|parallel|crontab)\b|\|\s*\.\s*$/;
 
 /** Remove the body and delimiter line of data heredocs, so words in a note or a message are not read as commands. */
 function dropHeredocData(src) {
@@ -207,6 +216,10 @@ function scanFile(path, out, depth, ctx, shellSyntax = true) {
   looseScan(text, out, depth + 1);
 }
 
+// #18: programs that hand a quoted argument to a shell (`npm test -- --grep 'br close'` only passes text, so it is not here).
+const STDIN_RUNNERS = new Set(["at", "batch", "crontab", "parallel"]);
+const STRING_RUNNERS = new Set(["tmux", "screen", "ssh", "mosh", "at", "batch", "su", "sg", "runuser", "parallel", "watch", "script", "flock", "systemd-run", "dtach", "abduco", "crontab"]);
+
 function scanSegment(toks, out, depth, ctx) {
   // verbAfter[k]: some token at index >= k is a bead write verb (suffix scan, so the loop stays linear).
   const verbAfter = new Array(toks.length + 1).fill(false);
@@ -215,6 +228,10 @@ function scanSegment(toks, out, depth, ctx) {
   let head = null; // the ordinary program that heads this segment; after it only argument scanning remains
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
+    // #18: a quoted argument of a program that runs it (`tmux new -d 'br close b1'`, `at now <<< 'br close b1'`,
+    // `ssh host 'cd x && br close b1'`) is a command line of its own.
+    // Only after a program that runs its argument (STRING_RUNNERS); `echo 'br close'` and `npm test -- --grep 'br close'` stay allowed.
+    if (/\s/.test(t) && toks.slice(0, i).some((x) => STRING_RUNNERS.has(base(x)))) { scan(t, out, depth + 1, ctx); continue; }
     if (/^[A-Za-z_]\w*=/.test(t)) continue; // env assignment prefix
     if (head === null && KEYWORDS.has(t)) continue;
     // A `-c 'cmd'` style option of any other program carries a nested command line (`su -c '...'`, `script -qc '...'`).
@@ -270,6 +287,7 @@ function scanSegment(toks, out, depth, ctx) {
       if (wrapped || t.startsWith("-")) continue; // wrapper options and their values: keep looking
       // An ordinary program. A path (`./x.sh`, `/tmp/x`) is a script to read (RR2-05).
       if (TEXT_CMDS.has(b)) return;
+      if (STDIN_RUNNERS.has(b)) ctx.full = true; // #18: `echo 'br close b1' | at now` runs text from stdin: look at the whole command
       if (/\//.test(t)) scanFile(t, out, depth, ctx);
       head = b; // RR2-04: any other program may wrap a bead CLI in its arguments (`flock f br close`, `yarn br close`).
       continue;
@@ -302,4 +320,185 @@ export function beadCliCalls(command, opts = {}) {
     try { looseScan(text, out, 0); } catch { /* the caller denies or allows on its own rule */ }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// #19: is `.beads` (the bead database) a WRITE TARGET of this command?
+//
+// A Peer may read `.beads` (`jq ... .beads/issues.jsonl`, `cat .beads/issues.jsonl > /tmp/f`,
+// `cp -r .beads /tmp/bk`, `echo .beads/ >> .gitignore`, `node script.mjs .beads/issues.jsonl`) but
+// not write it: `br` imports a hand-edited `.beads/issues.jsonl`, so a write there is a bead write.
+// Denied: a redirect target; an operand of tee/rm/touch/mv/ln/...; the last operand (or -t value) of
+// cp/install/rsync; `dd of=`; `sed -i`; `curl -o`; `tar -C`; `find ... -delete|-exec`; `sqlite3` without
+// `-readonly`; an interpreter with inline code (`node -e`, `python3 -c`) or a heredoc that mentions it;
+// any write after `cd .beads`; a quoted shell command (`sh -c '...'`, `tmux new '...'`) that does one of these.
+// Deny on doubt: a target built with `$`, a backtick or a glob while the command mentions `.beads`.
+// shortcut: a blocklist for an honest model. Not seen: a path built at run time without a `$`, `sed 'w file'`,
+// `awk 'print > f'`, a program that writes by itself (`vim`, `git apply`, `patch`). Upgrade only with a sandbox.
+// ---------------------------------------------------------------------------------------------
+
+const BEADS_RE = /\.beads(?![\w-])/;
+
+/** Glob match of one path component against `str`, without RegExp (linear, no backtracking blow-up). A `[...]` matches any one character (conservative). */
+function globMatches(pat, str) {
+  const t = [];
+  for (let i = 0; i < pat.length; i++) {
+    const c = pat[i];
+    if (c === "*") { if (t[t.length - 1] !== "*") t.push("*"); }
+    else if (c === "?") t.push("?");
+    else if (c === "[" && pat.indexOf("]", i + 2) > 0) { i = pat.indexOf("]", i + 2); t.push("?"); }
+    else t.push(c);
+  }
+  let pi = 0, si = 0, star = -1, mark = 0;
+  while (si < str.length) {
+    if (pi < t.length && (t[pi] === "?" || t[pi] === str[si])) { pi++; si++; }
+    else if (pi < t.length && t[pi] === "*") { star = pi++; mark = si; }
+    else if (star >= 0) { pi = star + 1; si = ++mark; }
+    else return false;
+  }
+  while (pi < t.length && t[pi] === "*") pi++;
+  return pi === t.length;
+}
+
+/** Could the word name `.beads` once the shell expands it? (a `$VAR` or `$(...)` at the start of a path, or a glob that matches `.beads`) */
+function doubtful(w) {
+  const i = w.search(/[$`]/);
+  if (i >= 0) {
+    const pre = w.slice(0, i);
+    if (pre === "" || /^(?:\.{1,2}\/)+$/.test(pre) || (!/^[/~]/.test(pre) && pre.endsWith("/"))) return true;
+  }
+  // `*` does not match a leading dot, so only a component that starts with a literal dot can expand to `.beads`
+  return w.split("/").some((c) => c.startsWith(".") && /[*?[]/.test(c) && globMatches(c, ".beads"));
+}
+
+// Every operand is written (or removed, or aliased).
+const WRITE_ALL = new Set(["rm", "touch", "truncate", "shred", "unlink", "mv", "chmod", "chown", "mkdir", "rmdir", "tee", "sponge", "ln"]);
+const WRITE_LAST = new Set(["cp", "install", "rsync", "scp"]);
+const INLINE = new Map([
+  ["node", /^(?:-[A-Za-z]*[ep]|--eval|--print)/], ["nodejs", /^(?:-[A-Za-z]*[ep]|--eval|--print)/], ["bun", /^(?:-[ep]|--eval|--print)/],
+  ["deno", /^eval$/], ["python", /^-[A-Za-z]*c/], ["python2", /^-[A-Za-z]*c/], ["python3", /^-[A-Za-z]*c/],
+  ["perl", /^-[A-Za-z]*[eEi]/], ["ruby", /^-[A-Za-z]*[ei]/], ["php", /^-[A-Za-z]*r/], ["lua", /^-[A-Za-z]*e/],
+]);
+const NO_RECURSE = new Set(["echo", "printf", "cat", "grep", "egrep", "fgrep", "rg", "git", "jq", "head", "tail", "less", "more", "wc", "sort", "diff", "ls", "stat", "file", "which", "man", "awk", "gawk", "sed"]);
+
+/** Split into segments of words. A word is { w, q: had quotes, target: follows an unquoted redirect operator }. */
+function shellWords(src, inners) {
+  const segs = [];
+  let seg = [];
+  let w = "", has = false, quoted = false, nextTarget = false, sepBefore = "";
+  const pushW = () => { if (has) { seg.push({ w, q: quoted, target: nextTarget }); nextTarget = false; } w = ""; has = false; quoted = false; };
+  const pushSeg = (sep) => { pushW(); if (seg.length) { segs.push({ words: seg, sepBefore }); seg = []; } sepBefore = sep; };
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === "\\") { if (src[i + 1] === "\n") { i += 2; continue; } if (i + 1 < src.length) { w += src[i + 1]; has = true; quoted = true; i += 2; } else i++; continue; }
+    if (c === "'") { const j = src.indexOf("'", i + 1); const e = j < 0 ? src.length : j; w += src.slice(i + 1, e); has = true; quoted = true; i = e + 1; continue; }
+    if (c === '"') {
+      i++; has = true; quoted = true;
+      while (i < src.length && src[i] !== '"') { if (src[i] === "\\" && i + 1 < src.length) { w += src[i + 1]; i += 2; } else w += src[i++]; }
+      i++; continue;
+    }
+    if (c === "$" && (src[i + 1] === "(" || src[i + 1] === "{")) {
+      const open = src[i + 1];
+      const end = matchClose(src, i + 1, open, open === "(" ? ")" : "}");
+      inners.push(src.slice(i + 2, end)); w += "$?"; has = true; i = end + 1; continue;
+    }
+    if (c === "`") {
+      let end = i + 1;
+      while (end < src.length && src[end] !== "`") end += src[end] === "\\" ? 2 : 1;
+      inners.push(src.slice(i + 1, Math.min(end, src.length))); w += "$?"; has = true; i = end + 1; continue;
+    }
+    if (c === "#" && !has) { while (i < src.length && src[i] !== "\n") i++; continue; }
+    if (c === " " || c === "\t") { pushW(); i++; continue; }
+    if (c === ">" || (c === "&" && src[i + 1] === ">")) {
+      // redirect: `>`, `>>`, `>|`, `&>`, `N>`; `>&N` duplicates a descriptor and has no target
+      if (has && !quoted && /^\d+$/.test(w)) { w = ""; has = false; } else pushW();
+      if (c === "&") i++;
+      i++;
+      while (src[i] === ">" || src[i] === "|") i++;
+      if (src[i] === "&" && /\d|-/.test(src[i + 1] || "")) { i += 2; continue; }
+      if (src[i] === "&") i++;
+      nextTarget = true; continue;
+    }
+    if (c === "\n" || c === ";" || c === "&" || c === "|" || c === "(" || c === ")" || c === "{" || c === "}") {
+      pushSeg(c === "|" ? "|" : ""); i++; continue;
+    }
+    w += c; has = true; i++;
+  }
+  pushSeg("");
+  return segs;
+}
+
+function writesBeads(src, depth, any, st) {
+  if (typeof src !== "string" || !src || depth > 6) return depth > 6;
+  const inners = [];
+  let pipeBeads = false;
+  for (const { words, sepBefore } of shellWords(src, inners)) {
+    if (sepBefore !== "|") pipeBeads = false;
+    const hit = (x) => BEADS_RE.test(x.w) || st.inBeads || doubtful(x.w);
+    const mentions = words.some((x) => BEADS_RE.test(x.w));
+    // a redirect target
+    if (words.some((x) => x.target && hit(x))) return true;
+    // the program: after env assignments and wrappers
+    let h = 0;
+    let wrapped = false;
+    while (h < words.length) {
+      const x = words[h].w;
+      if (/^[A-Za-z_]\w*=/.test(x)) { h++; continue; }
+      if (WRAPPERS.has(base(x)) || KEYWORDS.has(x)) { wrapped = wrapped || WRAPPERS.has(base(x)); h++; continue; }
+      if (wrapped && (x.startsWith("-") || /^\d+$/.test(x))) { h++; continue; }
+      break;
+    }
+    if (h >= words.length) { pipeBeads = pipeBeads || mentions; continue; }
+    const cmd = base(words[h].w);
+    const args = words.slice(h + 1);
+    const flags = args.filter((x) => x.w.startsWith("-") && !x.target).map((x) => x.w);
+    const ops = args.filter((x) => !x.w.startsWith("-") && !x.target);
+    const hasFlag = (re) => flags.some((f) => re.test(f));
+    const valueOf = (re) => { for (let k = 0; k < args.length; k++) { const a = args[k].w; const m = re.exec(a); if (m) { return m[1] !== undefined && m[1] !== "" ? { w: m[1] } : args[k + 1]; } } return null; };
+
+    if (cmd === "cd" || cmd === "pushd") { if (ops.some((x) => BEADS_RE.test(x.w))) st.inBeads = true; }
+    else if (/^sqlite3?$/.test(cmd)) { if ((mentions || st.inBeads || any) && (!hasFlag(/^-readonly$/) || args.some((x) => /^\.(?:shell|system|output|once|import|backup|save|restore|read)\b/.test(x.w)))) return true; }
+    else if (INLINE.has(cmd)) { if (((mentions || st.inBeads) && args.some((x) => INLINE.get(cmd).test(x.w))) || args.some((x) => /^<</.test(x.w))) return true; }
+    else if (SHELLS.has(cmd)) {
+      if (cmd === "eval" && writesBeads(args.map((x) => x.w).join(" "), depth + 1, any, st)) return true;
+      for (const x of args) if (!x.w.startsWith("-") && /\s/.test(x.w) && writesBeads(x.w, depth + 1, any, st)) return true;
+    }
+    else if (WRITE_ALL.has(cmd)) {
+      if (ops.some(hit)) return true;
+      if (wrapped && pipeBeads && !ops.length) return true; // `ls .beads | xargs rm`
+    }
+    else if (WRITE_LAST.has(cmd)) {
+      if (ops.length && hit(ops[ops.length - 1])) return true;
+      const t = valueOf(/^(?:-t|--target-directory=?)(.*)$/);
+      if (t && hit(t)) return true;
+    }
+    else if (cmd === "dd") { if (args.some((x) => /^of=/.test(x.w) && hit({ w: x.w.slice(3) }))) return true; }
+    else if (cmd === "sed" || cmd === "gsed") { if ((hasFlag(/^-[A-Za-z]*i/) || hasFlag(/^--in-place/)) && ops.some(hit)) return true; }
+    else if (cmd === "curl" || cmd === "wget") { const o = valueOf(/^(?:-[oO]|--output(?:-document)?=?)(.*)$/); if (o && hit(o)) return true; }
+    else if (cmd === "tar") { const o = valueOf(/^(?:-C|--directory=?)(.*)$/); if (o && hit(o)) return true; }
+    else if (cmd === "unzip") { const o = valueOf(/^-d(.*)$/); if (o && hit(o)) return true; }
+    else if (cmd === "find") { if (mentions && (args.some((x) => x.w === "-delete") || args.some((x) => EXEC_FLAGS.has(x.w)) && args.some((x) => WRITE_ALL.has(base(x.w)) || WRITE_LAST.has(base(x.w)) || SHELLS.has(base(x.w))))) return true; }
+    // a quoted command line handed to a program that runs it (`tmux new '...'`, `ssh h '...'`): look inside
+    if (!NO_RECURSE.has(cmd) && !SHELLS.has(cmd) && !INLINE.has(cmd)) {
+      for (const x of args) if (x.q && /\s/.test(x.w) && (BEADS_RE.test(x.w) || st.inBeads) && writesBeads(x.w, depth + 1, any, st)) return true;
+    }
+    pipeBeads = pipeBeads || mentions;
+  }
+  for (const inner of inners) if (writesBeads(inner, depth + 1, any, st)) return true;
+  return false;
+}
+
+/** True when `.beads` is (or may be) a write target of the Bash command. See the block comment above. */
+export function beadsWriteTarget(command) {
+  const text = String(command || "");
+  try {
+    // `any`: the unquoted words mention `.beads` somewhere (a `.be""ads` spelling counts too).
+    const probe = [];
+    const any = shellWords(text, probe).some((s) => s.words.some((x) => BEADS_RE.test(x.w) || (x.w.includes(".") && doubtful(x.w)))) || BEADS_RE.test(text);
+    if (!any) return false;
+    return writesBeads(dropHeredocData(text), 0, true, { inBeads: false });
+  } catch {
+    return BEADS_RE.test(text); // parser error: deny on doubt
+  }
 }
