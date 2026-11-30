@@ -38,7 +38,7 @@
 import { join, resolve, sep, dirname, basename } from "path";
 import { statSync, lstatSync, realpathSync, readlinkSync } from "fs";
 import { homedir } from "os";
-import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
+import { resolveStateDir, getProjectStateRoot, getSystemRoot } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "./helpers.mjs";
 import { getEnforceConfig, getSupervisorConfig } from "./config.mjs";
 import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "./review-state.mjs";
@@ -327,12 +327,37 @@ function runGates(data, rawToolName, toolName) {
     }
   }
 
+  // 1-peer. P2-3: a Peer file tool may not write the hook's own configuration or the user's Claude settings: the state
+  //    home (all of OMB_HOME: config.json, doneGate off), ~/.claude, the plugin itself, `<cwd>/.claude/settings*.json`
+  //    and `<cwd>/.mcp.json`. Wider than the project state root on purpose, for a Peer only; Master is not touched.
+  if (FILE_WRITE_TOOLS.has(toolName) && data.agent_id) {
+    const fp = extractFilePath(data);
+    if (fp) {
+      const abs = resolve(cwd, fp);
+      const real = realResolve(abs);
+      const roots = [getSystemRoot(), join(homedir(), ".claude"), process.env.CLAUDE_PLUGIN_ROOT].filter(Boolean);
+      const claudeDir = realResolve(join(cwd, ".claude"));
+      if (roots.some((r) => insideReal(abs, r))
+        || (dirname(real) === claudeDir && /^settings.*\.json$/.test(basename(real)))
+        || real === realResolve(join(cwd, ".mcp.json"))) {
+        return { type: "deny", reason: "STATE-OWNER: a Peer may not write hook state, hook config, Claude settings or the plugin" };
+      }
+    }
+  }
+
   // 1a. RR2-06: a Peer never edits the bead database (`<cwd>/.beads`) with a file tool; Master may.
   if (FILE_WRITE_TOOLS.has(toolName) && data.agent_id) {
     const fp = extractFilePath(data);
     if (fp && insideReal(resolve(cwd, fp), join(cwd, ".beads"))) {
       return { type: "deny", reason: "BEAD-AUTHORITY: .beads is Master-only" };
     }
+  }
+
+  // 1c. P2-2: PowerShell is not bash and the bead parser cannot read it, so a Peer gets no PowerShell at all; Master is warned.
+  if (toolName === "PowerShell") {
+    return data.agent_id
+      ? { type: "deny", reason: "BEAD-AUTHORITY: a Peer may not use PowerShell (the bead guards read bash only); use Bash" }
+      : { type: "warn", reason: "PowerShell: the bead guards (CLOSE-BYPASS, state owner) read bash only and do not check this call." };
   }
 
   // 1b. State owner through Bash (PR-07): a subagent may not write or clear hook-owned state.

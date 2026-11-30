@@ -5143,7 +5143,7 @@ test("exactly one Stop hook is wired (persistent-mode only)", () => {
 
 test("PreToolUse matcher is narrowed but covers every tool the enforcer inspects", () => {
   const m = new RegExp(`^(?:${HOOKS_JSON.hooks.PreToolUse[0].matcher})$`);
-  for (const t of ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "Monitor", "Agent", "AskUserQuestion", "mcp__beads-village__done", "mcp__plugin_oh-my-beads_beads-village__done"]) {
+  for (const t of ["Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "Monitor", "PowerShell", "Agent", "AskUserQuestion", "mcp__beads-village__done", "mcp__plugin_oh-my-beads_beads-village__done"]) {
     assert(m.test(t), `${t} must match`);
   }
   for (const t of ["Read", "Grep", "Glob"]) assert(!m.test(t), `${t} should not spawn the enforcer`);

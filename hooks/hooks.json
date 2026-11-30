@@ -34,7 +34,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|Agent|AskUserQuestion|mcp__.*beads.*",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|PowerShell|Agent|AskUserQuestion|mcp__.*beads.*",
         "hooks": [
           {
             "type": "command",

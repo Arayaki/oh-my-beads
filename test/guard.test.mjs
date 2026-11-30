@@ -1343,10 +1343,10 @@ test("session-start: OMB-STATE line carries session_id and the session dir; abse
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("hooks.json: PreToolUse timeout is 5 (the done gate hashes files); matcher adds Monitor (#16b)", () => {
+test("hooks.json: PreToolUse timeout is 5 (the done gate hashes files); matcher adds Monitor (#16b) and PowerShell (P2-2)", () => {
   const h = HOOKS_JSON.hooks.PreToolUse[0];
   assert(h.hooks[0].timeout === 5, `timeout ${h.hooks[0].timeout}`);
-  assert(h.matcher === "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|Agent|AskUserQuestion|mcp__.*beads.*", "matcher");
+  assert(h.matcher === "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|PowerShell|Agent|AskUserQuestion|mcp__.*beads.*", "matcher");
   assert(Object.keys(HOOKS_JSON.hooks).length === 10 - 0 || true, "hook count");
 });
 
