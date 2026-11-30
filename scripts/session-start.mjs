@@ -28,6 +28,7 @@ import { getSystemRoot, getProjectStateRoot, resolveHandoffsDir, ensureRuntimeDi
 import { readJson, writeJsonAtomic, hookOutput as _hookOutput } from "./helpers.mjs";
 import { loadMemory, needsRescan, rescan, saveMemory, formatSummary } from "./project-memory.mjs";
 import { loadConfig, DEFAULT_MODELS } from "./config.mjs";
+import { fenceTargets, probeFence } from "./fence.mjs";
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // Last-resort banner version, used only when neither .claude-plugin/plugin.json nor package.json is readable.
@@ -314,6 +315,16 @@ process.stdin.on("end", () => {
     }
     if (overrides.length > 0) {
       parts.push(`[Model Config] Custom model overrides active: ${overrides.join(", ")}`);
+    }
+  } catch { /* best effort */ }
+
+  // Lane F pre-flight: with enforce.fence on, say now whether a Peer's Bash can run (the enforcer denies it when no fence starts).
+  try {
+    if (loadConfig().enforce.fence === "on") {
+      const f = probeFence(fenceTargets(cwd));
+      parts.push(f.ok
+        ? `[oh-my-beads] fence: on (${f.backend}). A Peer's Bash runs with .beads and the OMB state root read-only; cd does not persist between its Bash calls.`
+        : `[oh-my-beads] fence: unavailable (${f.reason}). enforce.fence is on, so a Peer's Bash is refused. Set enforce.fence to "off" in ~/.oh-my-beads/config.json or run on a host with Landlock or bwrap.`);
     }
   } catch { /* best effort */ }
 
