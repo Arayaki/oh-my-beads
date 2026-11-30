@@ -257,7 +257,7 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 Run tests: `npm test` (runs every `test/*.test.mjs` and `test/run-tests.mjs` in parallel through `test/run-all.mjs`, about 100 s). One file: `node test/<file>`.
 
-622 tests in 7 files (`run-tests.mjs` 388, `guard.test.mjs` 133, `supervisor.test.mjs` 28, `e2e-fix.test.mjs` 28, `docs.test.mjs` 8, `g3-residuals.test.mjs` 16, `h-residuals.test.mjs` 21). The SLP entries below now live in `guard.test.mjs` and `supervisor.test.mjs`. Suites:
+630 tests in 7 files (`run-tests.mjs` 388, `guard.test.mjs` 133, `supervisor.test.mjs` 28, `e2e-fix.test.mjs` 28, `docs.test.mjs` 9, `g3-residuals.test.mjs` 22, `h-residuals.test.mjs` 22). The SLP entries below now live in `guard.test.mjs` and `supervisor.test.mjs`. Suites:
 - keyword-detector (10 tests): keyword detection, informational filtering (±80 char window), cancel with signal file, CC prompt field
 - persistent-mode (15 tests): block/allow, circuit breaker, staleness, CC-format stop hook, cancel signal TTL, awaiting_confirmation
 - post-tool-verifier (8 tests): failure detection (word-boundary patterns), file tracking, counters

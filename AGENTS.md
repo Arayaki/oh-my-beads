@@ -717,15 +717,15 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── cancel/SKILL.md               # Cancel active session
 │   └── doctor/SKILL.md               # Diagnose workspace health
 ├── test/
-│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (622 tests)
+│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (630 tests)
 │   ├── helpers.mjs                    # Shared test harness and fixtures
 │   ├── run-tests.mjs                  # Hook simulation tests (388)
 │   ├── guard.test.mjs                 # Enforcer, Bash guard, done gate, candidate hash (133)
 │   ├── supervisor.test.mjs            # Supervisor launcher and gate handshake (28)
 │   ├── e2e-fix.test.mjs               # E2E-1 fixes B1-B8 and the resume x masterScope seam (28)
-│   ├── docs.test.mjs                  # Checks of skill docs (8)
-│   ├── g3-residuals.test.mjs          # Guard residuals of PR #3: F1, F2, PR3V-06, PR3-04..06, B1 warning, Monitor pin, R4 fixes: `$'..'`, `<>`, git config routes (16)
-│   └── h-residuals.test.mjs           # Flow residuals of PR #3: BUG-2..5, PR3-03, doctor Step B1, late-phase-seat (21)
+│   ├── docs.test.mjs                  # Checks of skill docs (9)
+│   ├── g3-residuals.test.mjs          # Guard residuals of PR #3: F1, F2, PR3V-06, PR3-04..06, B1 warning, Monitor pin, R4 fixes: `$'..'`, `<>`, git config routes, R5 fixes: alias args, glued `<`, HOME, include.path (22)
+│   └── h-residuals.test.mjs           # Flow residuals of PR #3: BUG-2..5, PR3-03, doctor Step B1, late-phase-seat, skip-to negator (22)
 ├── .oh-my-beads/                       # Project workspace (committed to repo)
 │   ├── priority-context.md             # Critical context loaded every session (max 500 chars)
 │   ├── plans/plan.md                   # Approved implementation plan
