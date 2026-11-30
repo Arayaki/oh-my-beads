@@ -209,7 +209,7 @@ const AGENT_CODES = {
   master: "M", scout: "S", "fast-scout": "F", architect: "A",
   worker: "W", reviewer: "R", explorer: "e", executor: "x",
   verifier: "V", "code-reviewer": "CR", "security-reviewer": "K",
-  "test-engineer": "T",
+  "test-engineer": "T", supervisor: "Sv",
 };
 
 function getAgentCode(role) {

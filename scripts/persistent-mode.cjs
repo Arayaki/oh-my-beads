@@ -36,6 +36,9 @@
  * - Pre-compact checkpoint writing for session recovery
  */
 
+// Headless Supervisor child: this hook is not wrapped by run.cjs, so guard here (W13).
+if (process.env.OMB_SUPERVISOR_RUN === "1") process.exit(0);
+
 const { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, openSync, fstatSync, readSync, closeSync } = require("fs");
 const { join, dirname } = require("path");
 const { createHash } = require("crypto");

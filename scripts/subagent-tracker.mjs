@@ -21,18 +21,26 @@ const ROLE_DESCRIPTIONS = {
   scout: "CONTEXT.md with locked decisions",
   "fast-scout": "Analysis summary with root cause and affected files",
   architect: "Implementation plan or bead decomposition",
-  worker: "Bead completion message to Master via msg()",
-  reviewer: "Review verdict (PASS/MINOR/FAIL) message to Master",
+  worker: "HANDBACK: Engineer DONE and [DONE] <id> message to Master",
+  reviewer: "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
+  // Reviewer dispositions on their own agent files share the Reviewer handback (W1).
+  verifier: "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
+  "code-reviewer": "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
+  "security-reviewer": "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
+  "test-engineer": "HANDBACK: TestEngineer DONE",
 };
+
+const KNOWN_ROLES = [
+  "fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier",
+  "code-reviewer", "security-reviewer", "test-engineer", "supervisor",
+];
 
 // --- Helpers ---
 function detectRole(data) {
   // Documented SubagentStart field: agent_type (plugin agents: "oh-my-beads:scout")
   const stripped = stripAgentPrefix(data.agent_type);
   if (stripped) {
-    for (const r of ["fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier"]) {
-      if (stripped === r) return r;
-    }
+    if (KNOWN_ROLES.includes(stripped)) return stripped;
   }
   return "unknown";
 }

@@ -18,6 +18,7 @@ domain: <primary domain tag>               # e.g., security, architecture, testi
 categories: [pattern, decision, failure, exit-audit]   # include only categories present
 severity: critical | standard              # use "critical" if ANY entry is critical
 tags: [tag1, tag2, tag3]                   # domains covered
+anti_patterns: [AP-1, AP-4]                # anti-pattern ids hit in this feature (AP-1..AP-8); [] when none
 # --- Optional fields (omit if not applicable) ---
 phase_origin: <phase name>                 # e.g., "phase_5_execution", "phase_6_review"
 story_context: <story name from plan.md>   # e.g., "Story 2: Token Refresh Endpoint"
@@ -29,6 +30,12 @@ The `domain` field is the primary technical area this learning applies to. Use s
 tags where possible: `security`, `architecture`, `testing`, `performance`, `database`, `auth`,
 `api`, `ui`, `devops`, `agent-coordination`, `bead-decomposition`. Custom domain tags are
 allowed for project-specific areas.
+
+`anti_patterns` lists the ids from the shipped set: `AP-1` authority gradient, `AP-2` moving-scope collision,
+`AP-3` parachute patches, `AP-4` self-acceptance or status as acceptance, `AP-5` test-shaped proof,
+`AP-6` polling and loop debt, `AP-7` over-engineering (scope inflation), `AP-8` ceremony capture.
+Sources: `reviews/<id>.json` `ap[]`, the `supervisor-<n>.md` reports, the analysts' findings.
+Older learnings files without this field remain valid.
 
 The last three fields (`phase_origin`, `story_context`, `decisions_referenced`) are optional.
 Existing learnings files without `domain` or these fields remain valid.
@@ -88,6 +95,7 @@ domain: auth
 categories: [pattern, failure]
 severity: critical
 tags: [auth, database, testing]
+anti_patterns: [AP-5]
 phase_origin: phase_5_execution
 story_context: "Story 2: Token Refresh Endpoint"
 decisions_referenced: [D3]

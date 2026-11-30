@@ -9,6 +9,8 @@
  * Exports:
  *   loadConfig()        — Read config.json, returns defaults if missing/invalid.
  *   getModelForRole(role) — Returns the configured model for a given agent role.
+ *   getSupervisorConfig() — `supervisor` keys (at, timeoutSec, maxBudgetUsd, bin), validated.
+ *   getEnforceConfig()    — `enforce` keys (doneGate: deny|warn|off), validated.
  *   DEFAULT_MODELS      — Default model mapping for all agent roles.
  */
 
@@ -34,7 +36,38 @@ export const DEFAULT_MODELS = {
   "code-reviewer": "opus",
   "security-reviewer": "sonnet",
   "test-engineer": "sonnet",
+  "supervisor": "opus",
 };
+
+/** Defaults for the non-model keys (spec W6). */
+export const DEFAULT_SUPERVISOR = { at: ["round"], timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" };
+export const DEFAULT_ENFORCE = { doneGate: "deny" };
+export const DEFAULT_REVIEW = { skipMaxFiles: 1 };
+
+const isPosInt = (v) => Number.isInteger(v) && v > 0;
+
+/** Merge user values over defaults key by key; an invalid value keeps the default. */
+function mergeSupervisor(user) {
+  const out = { ...DEFAULT_SUPERVISOR, at: [...DEFAULT_SUPERVISOR.at] };
+  if (!user || typeof user !== "object") return out;
+  if (Array.isArray(user.at) && user.at.every((x) => x === "gate" || x === "round")) out.at = [...new Set(user.at)];
+  if (isPosInt(user.timeoutSec)) out.timeoutSec = Math.min(user.timeoutSec, 86400); // PR-15: setTimeout overflows above 2147483 s
+  if (typeof user.maxBudgetUsd === "number" && user.maxBudgetUsd > 0) out.maxBudgetUsd = user.maxBudgetUsd;
+  if (typeof user.bin === "string" && user.bin.trim()) out.bin = user.bin;
+  return out;
+}
+
+function mergeEnforce(user) {
+  const out = { ...DEFAULT_ENFORCE };
+  if (user && ["deny", "warn", "off"].includes(user.doneGate)) out.doneGate = user.doneGate;
+  return out;
+}
+
+function mergeReview(user) {
+  const out = { ...DEFAULT_REVIEW };
+  if (user && Number.isInteger(user.skipMaxFiles) && user.skipMaxFiles >= 0) out.skipMaxFiles = user.skipMaxFiles;
+  return out;
+}
 
 /**
  * Get the OMB system root directory.
@@ -47,31 +80,48 @@ function getSystemRoot() {
 
 /**
  * Load user configuration from config.json.
- * Returns a config object with `models` key merged over defaults.
- * Returns defaults if file is missing or invalid.
+ * Returns `{ models, supervisor, enforce, review }` with user values merged over defaults.
+ * Returns defaults if file is missing or invalid; an invalid value keeps its default.
  *
- * @returns {{ models: Record<string, string> }} Configuration object.
+ * @returns {{ models: Record<string, string>, supervisor: object, enforce: object, review: object }}
  */
 export function loadConfig() {
   const configPath = join(getSystemRoot(), "config.json");
-  const defaults = { models: { ...DEFAULT_MODELS } };
+  const defaults = () => ({
+    models: { ...DEFAULT_MODELS },
+    supervisor: mergeSupervisor(null),
+    enforce: mergeEnforce(null),
+    review: mergeReview(null),
+  });
 
   try {
-    if (!existsSync(configPath)) return defaults;
+    if (!existsSync(configPath)) return defaults();
     const raw = readFileSync(configPath, "utf8");
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return defaults();
 
+    const out = defaults();
     // Merge user models over defaults
-    if (parsed && typeof parsed.models === "object" && parsed.models !== null) {
-      return {
-        ...defaults,
-        models: { ...defaults.models, ...parsed.models },
-      };
+    if (typeof parsed.models === "object" && parsed.models !== null) {
+      out.models = { ...out.models, ...parsed.models };
     }
-    return defaults;
+    out.supervisor = mergeSupervisor(parsed.supervisor);
+    out.enforce = mergeEnforce(parsed.enforce);
+    out.review = mergeReview(parsed.review);
+    return out;
   } catch {
-    return defaults;
+    return defaults();
   }
+}
+
+/** @returns {{ at: string[], timeoutSec: number, maxBudgetUsd: number, bin: string }} */
+export function getSupervisorConfig() {
+  return loadConfig().supervisor;
+}
+
+/** @returns {{ doneGate: "deny"|"warn"|"off" }} */
+export function getEnforceConfig() {
+  return loadConfig().enforce;
 }
 
 /**

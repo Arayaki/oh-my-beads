@@ -32,6 +32,15 @@ Complex features require coordinated phases: requirements gathering, planning, d
 parallel implementation, per-task review, and compounding learnings. Oh-My-Beads orchestrates
 all phases through specialized agents (Scout, Architect, Worker, Reviewer) under a Master
 Orchestrator, with beads_village providing concurrency-safe task tracking.
+
+**Roles (13 agent files).** The user is the Human and owns the 3 gates, scope, cost and cancel.
+Master is the Lead: it frames work, spawns Peers, rules on their handbacks, records the verdict
+(`ACCEPT`, `CHANGES_REQUESTED`, `BLOCKED`) and calls `done()`. The other 11 existing agents are Peers
+(Engineer, Architect, Reviewer, Scout, TestEngineer, TestcaseAuthor are dispositions named in the spawn prompt,
+not separate files). The 13th file, `supervisor`, observes Master and writes a report; it has no write, verdict,
+close or accept power, and Master never spawns it. Hooks start it at round close (and at the gates when the user opts in),
+and the user can run `/oh-my-beads:supervise` in a second terminal. A Peer's verdict is not acceptance, and `done()`
+is refused unless Master recorded `ACCEPT` for a frozen candidate. Mr.Fast is unchanged.
 </Why_This_Exists>
 
 <Execution_Policy>
@@ -140,7 +149,8 @@ Why bad: Trivial fix. Oh-My-Beads is overkill — just fix it directly.
 | `oh-my-beads:architect` | 2-4 | Planning, decomposition |
 | `oh-my-beads:worker` | 6 | Implementation |
 | `oh-my-beads:reviewer` | 5, 7 | Validation, code review |
-| `oh-my-beads:cancel` | Any | Session cancellation |
+| `oh-my-beads:supervise` | Any | User-run Supervisor report (second terminal) |
+| `oh-my-beads:cancel` | Any | Session cancellation (also stops a running Supervisor) |
 | `oh-my-beads:doctor` | Any | Workspace diagnostics |
 
 ## Error Recovery

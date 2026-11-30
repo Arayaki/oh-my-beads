@@ -6,17 +6,17 @@
 ## Project Overview
 
 Oh-My-Beads (OMB) is a Claude Code plugin with two execution modes:
-- **Mr.Beads** — autonomous 7-phase workflow with intent classification, 3 HITL gates, phase-at-a-time decomposition, and consolidated reviews for complex features
+- **Mr.Beads** — autonomous 7-phase workflow run as Supervisor-Lead-Peer (SLP): Master is the Lead and the only spawner, Peers return a `HANDBACK:` block, `done()` is hook-gated on a verdict bound to a frozen candidate, and a Supervisor (hook-started or user-run) writes observation reports. Intent classification, 3 HITL gates, phase-at-a-time decomposition, and risk-selected reviews for complex features
 - **Mr.Fast** — lightweight tiered workflow with 3 paths: turbo (single Executor), standard (Fast Scout → Executor), complex (suggest Mr.Beads)
 
 Both modes use **beads_village** MCP for task tracking, dependency management, and file locking.
 
-**Agents**: Master, Scout, Fast Scout, Architect, Worker, Reviewer, Explorer, Executor,
-Verifier, Code Reviewer, Security Reviewer, Test Engineer.
+**Agents** (13): Master, Scout, Fast Scout, Architect, Worker, Reviewer, Explorer, Executor,
+Verifier, Code Reviewer, Security Reviewer, Test Engineer, Supervisor.
 
 **Skills**: master, scout, fast-scout, architect, worker, reviewer, validating, swarming,
 compounding, debugging, prompt-leverage, learner, external-context, cancel, doctor, setup,
-mr-fast, using-oh-my-beads, statusline, update-plugin.
+mr-fast, using-oh-my-beads, statusline, update-plugin, supervise.
 
 **Power Features**: Project Memory (cross-session knowledge), Skill Injector (auto-injects
 learned skills), Learner (extracts reusable knowledge), Configurable Agent Models
@@ -50,8 +50,8 @@ Mr.Beads (full flow, phase-at-a-time):
   → Architect planning + plan persistence (Phase 2) → HITL Gate 2
   → Architect decomposition for current phase (Phase 3)
   → Validation (Phase 4) → HITL Gate 3
-  → Worker execution (Phase 5) + Reviewer review (Phase 6/6.5)
-  → [loop back to Phase 3 if not final phase]
+  → Worker execution (Phase 5) → per-bead [REVIEW-PLAN] + Reviewer seats + [ACCEPT] + done() (Phase 6/6.5)
+  → [ROUND-CLOSE → Supervisor report] → [loop back to Phase 3 if not final phase]
   → Final summary + compounding + skill promotion (Phase 7)
 
 Mr.Fast (turbo path):
@@ -65,8 +65,8 @@ Mr.Fast (standard path):
 
 - `scripts/` — Hook scripts (Node.js, `.mjs`/`.cjs`) + shared helpers (`helpers.mjs`/`helpers.cjs`)
 - `scripts/state-tools/` — State bridge CLI + shared state resolver (`resolve-state-dir.mjs`)
-- `agents/` — Agent role definitions (12 agents)
-- `skills/` — Skill definitions (22 skills, including validating, swarming, compounding, debugging, prompt-leverage, learner, external-context)
+- `agents/` — Agent role definitions (13 agents)
+- `skills/` — Skill definitions (21 skills, including validating, swarming, compounding, debugging, prompt-leverage, learner, external-context, supervise)
 - `hooks/` — Hook configuration (`hooks.json`)
 - `test/` — Test harness
 
@@ -128,6 +128,13 @@ Additional state files (system-level):
 - `project-memory.json` — auto-detected tech stack, hot paths, directives, notes (Project Memory)
 - `injected-skills.json` — tracks which skills have been injected this session (Skill Injector dedup)
 
+Mr.Beads session directory `sessions/{sessionId}/` (hook-owned: the enforcer denies `Write`/`Edit`/`MultiEdit` there for every role, and a subagent's `Bash` that writes there or runs `state-bridge.cjs write|clear`; `state-bridge.cjs write` ignores `mode`/`active` in `--data` unless `--allow-mode`. The Bash check is a guard for an honest model, not a sandbox; Master updates `session.json` with `state-bridge.cjs`):
+- `reviews/{bead-id}.json` — per-bead review state: plan, seats returned, frozen candidate hash, decision, void flag, AP flags (`scripts/review-state.mjs`)
+- `hook-health.json` — `msg_seen` counter (done gate warns instead of denying when no `msg` was ever seen), polling counter
+- `supervisor.json`, `supervisor/{n}.facts.json|pid|log` — Supervisor runs started by `scripts/supervisor-launch.mjs`
+- Reports go to `{cwd}/.oh-my-beads/history/{feature}/supervisor-{n}.md`
+- `session-start.mjs` adds the line `OMB-STATE: session_id=<id> dir=<S>` so Master can pass `--session-id` to `state-bridge.cjs`
+
 ### State Path Resolution
 
 All hooks use `resolveStateDir(baseDir, data)` from `scripts/state-tools/resolve-state-dir.mjs` (ESM)
@@ -162,14 +169,14 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 | UserPromptSubmit | keyword-detector.mjs | 5s | Detect "omb"/"mr.fast"/"mr.beads"/"setup"/"doctor"/"learn"/"fetch docs", classify Mr.Fast intent (turbo/standard/complex), route to mode, detect user directives |
 | UserPromptSubmit | skill-injector.mjs | 5s | Auto-discover learned skills from .oh-my-beads/skills/ and ~/.oh-my-beads/skills/, inject matching skills into prompt |
 | SessionStart | session-start.mjs | 5s | Banner, resume detection (both modes), post-compaction auto-resume (checkpoint + project memory + priority context), copies statusline.mjs to `${CLAUDE_PLUGIN_DATA}` when set |
-| PreToolUse | pre-tool-enforcer.mjs | 3s | Matcher `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|Agent\|AskUserQuestion\|mcp__.*beads.*`. Role from hook input `agent_type` (`oh-my-beads:` prefix stripped; `OMB_AGENT_ROLE` is a fallback only; main thread = unrestricted) + Bash safety. Deny via `hookSpecificOutput.permissionDecision`. beads-village tools match by suffix (`mcp__beads-village__X` and `mcp__plugin_oh-my-beads_beads-village__X`). |
-| PostToolUse | post-tool-verifier.mjs | 5s | Reads `tool_response` (string or object). Failure detection, file tracking, output clipping, hot path tracking (Project Memory), `<remember>` tag processing. Matches all tools (tags can appear in any output). Early-returns for inactive sessions. |
+| PreToolUse | pre-tool-enforcer.mjs | 5s | Order: Bash safety, state-owner, bead CLI parser (`scripts/bash-beads.mjs`: a Peer's `br`/`bd` may only read; Master may not close outside `done()`; a blocklist for ordinary commands, a guard for an honest model and not a sandbox: it reads a script file the segment runs only when it is 64 KB or less, and does not see a program name built at run time, an alias or function, a remote shell, or a non-`br`/`bd` tool that writes `.beads/*`; a Peer's `Write`/`Edit`/`MultiEdit` and common shell writes, `sqlite3` and `git checkout/restore` on `.beads` are denied, `cleanup`/`defer`/`undefer` are Master-only), done gate (`DONE-GATE:`), review spawn (`REVIEW-SPAWN:`), spawn rule (`SPAWN-RULE:`), supervisor gate (`GATE-SUPERVISOR:`), then role tables. Matcher `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|Agent\|AskUserQuestion\|mcp__.*beads.*` (a beads server registered under a name without `beads` never reaches the hook, so no Peer gate or done gate runs: keep `beads` in the name). Role from hook input `agent_type` (`oh-my-beads:` prefix stripped; `OMB_AGENT_ROLE` is a fallback only; main thread = unrestricted) + Bash safety. Deny via `hookSpecificOutput.permissionDecision`. beads-village tools match by suffix (`mcp__beads-village__X` and `mcp__plugin_oh-my-beads_beads-village__X`). |
+| PostToolUse | post-tool-verifier.mjs | 5s | Reads `tool_response` (string or object). Failure detection, file tracking, output clipping, hot path tracking (Project Memory), `<remember>` tag processing. Mr.Beads sessions also record `reserve`, writes and W2 messages (`[REVIEW-PLAN]`, `[APPROVE]`, `[FINDINGS]`, `[ACCEPT]`, `[CHANGES_REQUESTED]`, `[ROUND-CLOSE]`) into the per-bead review state, freeze the candidate, and start Supervisor runs. Matches all tools (tags can appear in any output). Early-returns for inactive sessions. |
 | PostToolUseFailure | post-tool-use-failure.mjs | 3s | Track tool failures (`error` field), retry counts, escalation at 5 retries (2 for beads-village). Skips `is_interrupt`. |
 | Stop | persistent-mode.cjs | 5s | Only Stop hook. Block premature stops, write checkpoints, best-effort context-pressure allow. Allows stop when `stop_hook_active` and no tool ran since last block, or when `background_tasks` has a running `oh-my-beads:` subagent. |
 | PreCompact | pre-compact.mjs | 5s | Save checkpoint + handoff; plain stdout = compaction-summary instructions (`systemMessage` is discarded). Re-injection happens in SessionStart `source:"compact"`. |
 | SubagentStart | subagent-tracker.mjs | 3s | Track subagent lifecycle (role, start time) |
-| SubagentStop | subagent-stop.mjs | 5s | Update tracking; verify deliverables using `agent_type`, `last_assistant_message`. Emits `{decision:"block",reason}` only when missing; silent on success; honours `stop_hook_active`. |
-| SessionEnd | session-end.mjs | 2s | Clean up state, mark stale sessions, clear transient files. No output (Claude Code allows ~1.5s and discards output). Run directly, not via run.cjs. |
+| SubagentStop | subagent-stop.mjs | 5s | Update tracking; verify the `HANDBACK: <Disposition> <RESULT>` block (and Reviewer `Counts`, Engineer `Commands`) using `agent_type`, `last_assistant_message`. Emits `{decision:"block",reason}` only when missing; silent on success; honours `stop_hook_active`. |
+| SessionEnd | session-end.mjs | 2s | Clean up state, mark stale sessions, clear transient files, kill a running Supervisor. No output (Claude Code allows ~1.5s and discards output). Run directly, not via run.cjs. |
 
 ### Safety Mechanisms
 
@@ -183,6 +190,10 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 | **User abort respect** | isUserAbort() | Ctrl+C / manual cancel |
 | **Checkpoint on compact** | writeCheckpoint() | Context limit stop |
 | **Role enforcement** | pre-tool-enforcer.mjs | Wrong agent uses wrong tool |
+| **Done gate** | pre-tool-enforcer.mjs + review-state.mjs | `done()` without `[REVIEW-PLAN]`, `[ACCEPT]` or with a candidate changed after review (`enforce.doneGate`: deny, warn, off) |
+| **Spawn rule** | pre-tool-enforcer.mjs | Non-Master spawns, `Agent` without `subagent_type`, review seat not in the plan, brief that states an expected verdict |
+| **Handback check** | subagent-stop.mjs | Peer ends without a valid `HANDBACK:` block (blocks once) |
+| **Supervisor recursion guard** | `OMB_SUPERVISOR_RUN=1` | Every hook except the enforcer exits silently inside the headless Supervisor |
 | **Bash blocklist** | BASH_BLOCKLIST[] | rm -rf /, DROP DATABASE, etc. |
 | **File tracking** | post-tool-verifier.mjs | Worker modifies files |
 | **Failure detection** | FAILURE_KEYWORDS[] | Build/test/compile errors |
@@ -218,18 +229,19 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 | Agent | Write | Edit | Agent | beads_village mutations | Notes |
 |-------|-------|------|-------|------------------------|-------|
-| Master | YES | YES | YES | init/ls/show/done/assign/graph/bv_plan/bv_insights/reservations/doctor/msg/inbox | Prefers delegating to sub-agents |
+| Master (Lead) | `<cwd>/.oh-my-beads/` only (prompt rule; hook-enforced only when Master runs as `--agent oh-my-beads:master`) | NO (same condition) | YES (only spawner) | init/add/ls/show/done/assign/graph/bv_plan/bv_insights/reservations/doctor/msg/inbox | Records ACCEPT / CHANGES_REQUESTED / BLOCKED; delegates all code |
 | Scout | CONTEXT.md only | NO | NO | none | Read-only exploration (Mr.Beads) |
 | Fast Scout | BRIEF.md only | NO | NO | none | Rapid analysis, writes BRIEF.md (Mr.Fast) |
-| Architect | plans/ only | NO | NO | add (via Master) | Plans only |
+| Architect | plans/ only | NO | NO | none | Proposes beads, Master `add()`s |
 | Worker | YES | YES | NO | init/claim/show/reserve/release/msg | Single bead |
-| Reviewer | NO | NO | NO | ls/show/msg | Read-only quality |
+| Reviewer | NO | NO | NO | ls (validate)/show/msg | Read-only seat: APPROVE or FINDINGS |
 | Explorer | NO | NO | NO | none | Fast search |
 | Executor | YES | YES | NO | reserve/release | General impl |
 | Verifier | NO | NO | NO | none | Independent checks |
 | Code Reviewer | NO | NO | NO | none | Deep review (Opus) |
 | Security Reviewer | NO | NO | NO | none | Security audit |
 | Test Engineer | Tests only | Tests only | NO | none | *.test.* files |
+| Supervisor | `supervisor-<n>.md` only | NO | NO | none (`msg` only in the user-run skill) | Observes; no verdict, no spawn |
 
 ## Development Rules
 
@@ -245,7 +257,7 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 Run tests: `node test/run-tests.mjs`
 
-339 tests across 55+ suites covering:
+505 tests across 60+ suites covering:
 - keyword-detector (10 tests): keyword detection, informational filtering (±80 char window), cancel with signal file, CC prompt field
 - persistent-mode (15 tests): block/allow, circuit breaker, staleness, CC-format stop hook, cancel signal TTL, awaiting_confirmation
 - post-tool-verifier (8 tests): failure detection (word-boundary patterns), file tracking, counters
@@ -311,6 +323,10 @@ Run tests: `node test/run-tests.mjs`
 - skill-injector project overrides global (1 test): same-name override
 - config.mjs (4 tests): loadConfig defaults, merges overrides, getModelForRole configured, default fallback
 - SubagentStop Mr.Fast agents (4 tests): fast-scout, executor, role detection
+- SLP review state (94 tests): candidate hash, W4 transitions per status, two-process lock, reserve grant parsing
+- SLP enforcer gates: done gate (5 denies, warn/off modes), review spawn, spawn rule, state owner, close bypass, supervisor role
+- SLP handback (SubagentStop): header, Reviewer Counts, Engineer Commands, verifier exit codes, loop guard
+- SLP Supervisor: gate handshake, pre-flight, timeout kill, report-number reuse, round-close launch, recursion guard, session-end kill
 
 ### Adding a New Agent
 

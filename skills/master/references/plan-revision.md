@@ -2,7 +2,7 @@
 
 **Structured Revision Protocol:**
 
-If user says "revise" or provides feedback at HITL Gate 2:
+If user says "revise" or provides feedback at HITL Gate 2 (the question's first line is `GATE 2`, and `GATE 2 <revision>` on each revision):
 
 1. **Capture feedback explicitly** — extract the user's specific revision requests
    as a structured list of constraints.
@@ -14,16 +14,16 @@ If user says "revise" or provides feedback at HITL Gate 2:
    Agent(
      description="Architect revision (attempt <N>/<max 3>)",
      subagent_type="oh-my-beads:architect",
-     prompt="MODE: planning-revision\n\n## CONTEXT.md\n<content>\n\n<LEARNINGS_CONTEXT>\n\n## Original Plan\n<previous plan.md content>\n\n## User Feedback (MUST address all points)\n<structured feedback list>\n\n## Revision Constraints\n- This is revision <N> of max 3\n- Address ALL feedback points explicitly\n- Preserve approved aspects of the original plan\n- Mark changed sections with [REVISED] prefix",
+     prompt="DISPOSITION: Architect\nFEATURE: <slug>\nMODE: planning-revision\n\n## CONTEXT.md\n<content>\n\n<LEARNINGS_CONTEXT>\n\n## Original Plan\n<previous plan.md content>\n\n## User Feedback (MUST address all points)\n<structured feedback list>\n\n## Revision Constraints\n- This is revision <N> of max 3\n- Address ALL feedback points explicitly\n- Preserve approved aspects of the original plan\n- Mark changed sections with [REVISED] prefix",
      model="opus"
    )
    ```
 
-4. **Present revised plan** at HITL Gate 2 again. Show what changed.
+4. **Present revised plan** at HITL Gate 2 again (first line `GATE 2 <revision>`, Supervisor rules as in the Gates section of SKILL.md). Show what changed.
 
 5. **Max 3 revisions** — if `revision_count` reaches 3 and user still wants changes:
    ```
-   AskUserQuestion: "Maximum revision limit (3) reached. Choose how to proceed:"
+   AskUserQuestion: "GATE 2 <revision>\nMaximum revision limit (3) reached. Choose how to proceed:"
    Options: [Accept plan as-is, Cancel session]
    ```
    On "Accept as-is": proceed with current plan.

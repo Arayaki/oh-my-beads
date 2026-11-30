@@ -136,6 +136,9 @@ function cmdWrite(args) {
   if (args.data) {
     try {
       const extra = JSON.parse(args.data);
+      // PR-07: `mode` and `active` decide whether the gates run; set them through the
+      // dedicated hooks or `--active`, not by a free-form --data merge (unless --allow-mode).
+      if (!args["allow-mode"]) { delete extra.mode; delete extra.active; }
       Object.assign(existing, extra);
     } catch { /* ignore bad JSON */ }
   }
