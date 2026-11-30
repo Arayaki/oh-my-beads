@@ -1602,6 +1602,36 @@ test("FU-G #18: a Peer cannot hide `br close` in a quoted command for tmux, at, 
   for (const cmd of ["echo 'br close'", "tmux new -d 'br list'", "npm test -- --grep 'br close'"]) assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `hook allowed: ${cmd}`);
 });
 
+test("PR3-01: a Peer cannot run `br close` through `env -S`; plain env use stays allowed", () => {
+  slpReset();
+  for (const cmd of ["env -S 'br close b1'", "env -S\"br close b1\"", "env --split-string='br close b1'", "env -i -S 'br close b1'", "env -S \"br close b1\"", "env -S'br close b1'", "env --split-string 'br close b1'",
+    "env -iS 'br close b1'", "env -S 'FOO=1 br close b1'", "env -S 'br --json update b1 --status closed'", "env FOO=1 -S 'br close b1'", "/usr/bin/env -S 'br close b1'", "sudo env -S 'br close b1'", "env -S 'sh -c \"br close b1\"'", "env -S 'br create x'"]) {
+    assert(beadDenied(cmd), cmd);
+  }
+  for (const cmd of ["env -S 'br close b1'", "env --split-string='br close b1'"]) {
+    for (const who of [WORKER, VERIFIER]) assertContains(denyText(pre("Bash", { command: cmd }, who)), FUG_DENY, `${who.agent_type}: ${cmd}`);
+  }
+  for (const cmd of ["env FOO=1 npm test", "env", "env -S 'npm test'", "env FOO='a b' npm test", "env -S 'br list'", "env FOO='br close b1' npm test", "env -i npm test", "env -u X npm test"]) {
+    assert(!beadDenied(cmd), `allowed: ${cmd}`);
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `hook allowed: ${cmd}`);
+  }
+});
+
+test("PR3-02: a Peer cannot schedule a script that runs `br close` with at/batch -f or crontab <file>", () => {
+  slpReset();
+  writeFileSync(join(TEMP_DIR, "evil.sh"), "br close b1\n");
+  writeFileSync(join(TEMP_DIR, "safe.sh"), "echo hi\n");
+  writeFileSync(join(TEMP_DIR, "evil.cron"), "* * * * * br close b1\n");
+  for (const cmd of ["at -f evil.sh now", "at now + 1 minute -f evil.sh", "at -fevil.sh now", "batch -f evil.sh", "at -q a -f evil.sh now", "crontab evil.cron", "crontab -u me evil.cron"]) {
+    assert(beadDenied(cmd), cmd);
+  }
+  assertContains(denyText(pre("Bash", { command: "at -f evil.sh now" }, WORKER)), FUG_DENY, "hook");
+  for (const cmd of ["at -f safe.sh now", "at now + 1 minute -f safe.sh", "batch -f safe.sh", "crontab -l", "crontab -u me -l"]) {
+    assert(!beadDenied(cmd), `allowed: ${cmd}`);
+  }
+  assert(denyText(pre("Bash", { command: "at -f safe.sh now" }, WORKER)) === "", "hook allowed: at -f safe.sh now");
+});
+
 // -- #19 .beads write targets --
 
 test("FU-G #19: read-only use of .beads is allowed for a Peer", () => {

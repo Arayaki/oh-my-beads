@@ -232,6 +232,13 @@ function scanSegment(toks, out, depth, ctx) {
     // `ssh host 'cd x && br close b1'`) is a command line of its own.
     // Only after a program that runs its argument (STRING_RUNNERS); `echo 'br close'` and `npm test -- --grep 'br close'` stay allowed.
     if (/\s/.test(t) && toks.slice(0, i).some((x) => STRING_RUNNERS.has(base(x)))) { scan(t, out, depth + 1, ctx); continue; }
+    // PR3-01: `env -S 'br close b1'`, `env -S"br close b1"`, `env --split-string='...'`: env splits the string and runs it.
+    // Only the -S value is a command line; `env FOO='a b' npm test` stays data.
+    if (/\s/.test(t) && toks.slice(0, i).some((x) => base(x) === "env")) {
+      const sv = /^(?:--split-string=|-[A-Za-z]*S)/.exec(t);
+      if (sv) { scan(t.slice(sv[0].length), out, depth + 1, ctx); continue; }
+      if (/^(?:--split-string|-[A-Za-z]*S)$/.test(toks[i - 1] ?? "")) { scan(t, out, depth + 1, ctx); continue; }
+    }
     if (/^[A-Za-z_]\w*=/.test(t)) continue; // env assignment prefix
     if (head === null && KEYWORDS.has(t)) continue;
     // A `-c 'cmd'` style option of any other program carries a nested command line (`su -c '...'`, `script -qc '...'`).
@@ -288,6 +295,15 @@ function scanSegment(toks, out, depth, ctx) {
       // An ordinary program. A path (`./x.sh`, `/tmp/x`) is a script to read (RR2-05).
       if (TEXT_CMDS.has(b)) return;
       if (STDIN_RUNNERS.has(b)) ctx.full = true; // #18: `echo 'br close b1' | at now` runs text from stdin: look at the whole command
+      // PR3-02: `at -f job.sh now`, `at now + 1 minute -f job.sh`, `batch -f job.sh`, `crontab job.cron` run a file later: read it like `bash job.sh`.
+      if (b === "at" || b === "batch" || b === "crontab") {
+        const a = toks.slice(i + 1);
+        const k = b === "crontab" ? a.findIndex((x, j) => !x.startsWith("-") && a[j - 1] !== "-u") : a.findIndex((x) => /^-f/.test(x));
+        if (k >= 0) {
+          const f = b === "crontab" ? a[k] : a[k].length > 2 ? a[k].slice(2) : a[k + 1];
+          if (f && f !== "-") scanFile(f, out, depth, ctx);
+        }
+      }
       if (/\//.test(t)) scanFile(t, out, depth, ctx);
       head = b; // RR2-04: any other program may wrap a bead CLI in its arguments (`flock f br close`, `yarn br close`).
       continue;

@@ -717,10 +717,10 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── cancel/SKILL.md               # Cancel active session
 │   └── doctor/SKILL.md               # Diagnose workspace health
 ├── test/
-│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (579 tests)
+│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (581 tests)
 │   ├── helpers.mjs                    # Shared test harness and fixtures
 │   ├── run-tests.mjs                  # Hook simulation tests (388)
-│   ├── guard.test.mjs                 # Enforcer, Bash guard, done gate, candidate hash (128)
+│   ├── guard.test.mjs                 # Enforcer, Bash guard, done gate, candidate hash (130)
 │   ├── supervisor.test.mjs            # Supervisor launcher and gate handshake (27)
 │   ├── e2e-fix.test.mjs               # E2E-1 fixes B1-B8 and the resume x masterScope seam (28)
 │   └── docs.test.mjs                  # Checks of skill docs (8)
