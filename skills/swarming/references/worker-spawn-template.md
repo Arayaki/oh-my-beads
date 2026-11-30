@@ -192,6 +192,7 @@ mcp__beads-village__reserve(
 - Do NOT wait silently if blocked — always report via msg() with thread
 - One bead. Finish, report, release, stop writing.
 - Prefer mode="shared" with a region when file scope overlaps
+- With `enforce.fence` on, each Bash call runs in its own fenced shell: `cd` and exported variables do not persist between calls. Use absolute paths or `cd <dir> && <cmd>` in one call.
 
 ## Startup Hint
 <STARTUP_HINT>

@@ -73,7 +73,7 @@ with a new handback block, and release.
 - beads_village: init, ls (status="ready" only), claim, show, reserve, release, msg (`to="all"`, `thread=<id>`)
 - Read, Glob, Grep: understand existing code
 - Edit, Write: implement code changes
-- Bash: run builds, tests, linters for self-verification
+- Bash: run builds, tests, linters for self-verification. With `enforce.fence` on, each Bash call runs in its own fenced shell: `cd` and exported variables do not persist between calls. Use absolute paths or `cd <dir> && <cmd>` in one call.
 - NEVER: assign, graph, done, Agent, AskUserQuestion (Agent is also denied in frontmatter)
 </Tool_Usage>
 
@@ -87,7 +87,7 @@ with a new handback block, and release.
 </Execution_Policy>
 
 <Output_Format>
-The last message of every turn ends with this block (full rules in `skills/worker/SKILL.md`):
+The last message of every turn ends with this block (full rules in the `oh-my-beads:worker` skill):
 ```
 HANDBACK: Engineer DONE
 Feature: <slug>

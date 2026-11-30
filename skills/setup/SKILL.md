@@ -330,7 +330,7 @@ Report: FIXED statusline ... HUD configured in ~/.claude/settings.json
 
 **Only if A12 was MISSING or UPDATE.**
 
-Read the OMB block content from `skills/setup/references/global-claude-md.md`.
+Read the OMB block content from `${CLAUDE_SKILL_DIR}/references/global-claude-md.md`.
 
 Read `~/.claude/CLAUDE.md` (if it exists).
 
@@ -345,6 +345,22 @@ of the file (before any existing content), followed by a blank line to separate 
 Preserve all other content in the file (user customizations, other plugin blocks).
 
 Report: FIXED Global CLAUDE.md ... OMB block injected/updated
+
+### B7. Offer a Deny Rule for `.beads` File Tools
+
+Optional, and always asked first (never part of "configure everything"). Claude Code's own permission rules can stop the
+Edit and Write tools from touching the bead database for every agent, Master included (Master never writes `.beads`).
+It does nothing for Bash: the Bash guard is the blocklist, and `enforce.fence` in `~/.oh-my-beads/config.json` (default `off`) adds an OS fence.
+
+Read the project `.claude/settings.json` (it may not exist) and ask:
+
+> "Add `permissions.deny: [\"Edit(.beads/**)\", \"Write(.beads/**)\"]` to this project's `.claude/settings.json`?"
+> 1. **Yes** — add the two rules, keep every other key and any existing `permissions.deny` entries
+> 2. **Show me the change first**
+> 3. **Skip**
+
+On Yes: merge the two entries into `permissions.deny` (no duplicates; create the file or the key if missing). If the file has invalid JSON,
+show the rules and let the user add them. Report: FIXED `.claude/settings.json` ... deny rules for .beads added, or SKIPPED.
 
 ---
 

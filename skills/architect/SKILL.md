@@ -54,7 +54,7 @@ inform later ones.
 ## Planning Mode (Phase 2)
 
 1. **Load** CONTEXT.md + handoff from Phase 1
-2. **Apply Learnings Retrieval Protocol** (`skills/compounding/references/learnings-retrieval-protocol.md`)
+2. **Apply Learnings Retrieval Protocol** (`learnings-retrieval-protocol.md` of the compounding skill; Master passes its absolute path in the spawn prompt as `LEARNINGS-PROTOCOL:`)
    - Read `.oh-my-beads/history/learnings/critical-patterns.md` (if exists)
    - Extract domain keywords from CONTEXT.md decisions and feature name
    - Grep `.oh-my-beads/history/learnings/` for matching tags
@@ -112,7 +112,7 @@ AI-slop flags.
    Sizing: max 5 files, max 5 criteria per story.
    For every major decision, record its `Strongest-Counterargument` and `Reversal-Conditions`
    (what evidence would make you change it) in the plan, using the template.
-5. **Draft the plan** with `skills/architect/references/approach-template.md`. Do NOT write `.oh-my-beads/plans/plan.md` (or `.oh-my-beads/plan.md`): the plan is unapproved until Gate 2. Return the full plan text in your final message, above the handback block:
+5. **Draft the plan** with `${CLAUDE_SKILL_DIR}/references/approach-template.md`. Do NOT write `.oh-my-beads/plans/plan.md` (or `.oh-my-beads/plan.md`): the plan is unapproved until Gate 2. Return the full plan text in your final message, above the handback block:
    ```markdown
    # Implementation Plan — <Feature>
    ## Context Reference

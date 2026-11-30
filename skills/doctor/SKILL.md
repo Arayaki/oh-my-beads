@@ -178,7 +178,7 @@ The command prints one JSON line: `{"ok":true|false,"bin":"...","test":"auth-sta
 
 ### Step A11: Check the beads Server Name Matches the Hook Matcher
 
-The PreToolUse hook (`hooks/hooks.json`) fires on tool names that match `Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|AskUserQuestion|mcp__.*beads.*`.
+The PreToolUse hook (`hooks/hooks.json`) fires on tool names that match `Bash|Monitor|PowerShell|mcp__.*beads.*` (this entry has `onFailure: "block"`) or `Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion`.
 An MCP tool is named `mcp__<server>__<tool>`, so the **server name must contain `beads`**. A beads server with another
 name (for example `bv`, `tasks` or `village`) is not seen by the hook: `done()`, `add()` and `msg()` run with no done gate,
 no bead-authority check and no `[REVIEW-PLAN]`/`[ACCEPT]` tracking.
@@ -211,6 +211,25 @@ command -v bv || which bv
   priority alignment and execution tracks will be skipped." Fix to tell the user: install `bv` (beads viewer, shipped with the
   beads tooling: `br`/`bd` and `bv` are separate binaries) and make sure its directory is on PATH, then restart Claude Code.
   This is WARN, not ERROR: Mr.Beads still runs, and `ls`, `claim`, `done` and `graph` do not need it.
+
+### Step A13: Check the Peer Bash Fence
+
+`enforce.fence` in `~/.oh-my-beads/config.json` (`off` default, `on`) runs a Peer's Bash inside an OS fence that keeps `.beads` and the
+OMB state root read-only (bwrap when it works, else Landlock). This check runs the fence once in a scratch project. WARN only, never ERROR.
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/fence.mjs" --check "$PWD"
+```
+
+It prints one JSON line: `{"fence":"on|off|unavailable","config":"on|off","backend":"bwrap|landlock|none","write_denied":..,"write_ok":..,"br_list":"ok|failed|skipped","reason":".."}`.
+Show it as `fence: on`, `fence: off` or `fence: unavailable`.
+- `on`: PASS. The fence works (`touch .beads/x` denied, a write elsewhere allowed). Show `backend` and `br_list`.
+  `br_list: failed` is WARN: `br list` did not run inside the fence in this project (check `br` and `BEADS_DIR`).
+- `off`: PASS, informational. The fence is available (show `backend`) but not enabled. To enable it, set `enforce.fence` to `"on"`.
+- `unavailable`: WARN with `reason`. If `config` is `on`, say that a Peer's Bash is refused until the fence is turned off or the host
+  supports Landlock (Linux 5.13+) or bwrap with user namespaces. macOS and Windows have no fence: the Bash blocklist is the only guard there.
+- With the fence on, a Worker's `cd` does not persist between Bash calls, and the Landlock backend cannot create, remove or rename an entry
+  directly inside the project root (use the Write tool for a new top-level file).
 
 ---
 
@@ -327,6 +346,7 @@ Present a structured health report:
 | A10 | Supervisor pre-flight | OK/WARN | which test passed, `supervisor.at` |
 | A11 | beads server name vs hook matcher | OK/ERROR | server names, matcher `mcp__.*beads.*` |
 | A12 | `bv` binary on PATH | OK/WARN | path, or "bv_insights/bv_plan/bv_priority need bv" |
+| A13 | Peer Bash fence | OK/WARN | `fence: on/off/unavailable`, backend |
 
 ### Session Diagnostics
 | # | Check | Status | Details |
@@ -357,7 +377,7 @@ If critical session issues found, recommend `cancel omb` as last resort for sess
 <Tool_Usage>
 - Read: Check state files, `hook-health.json`, CLAUDE.md, plugin.json, marketplace.json, setup.json
 - Glob: Verify directory structure, find scripts
-- Bash: Run `node --check` on scripts, `node --version`, `claude plugin list --json`, `claude mcp list`, `printenv`
+- Bash: Run `node --check` on scripts, `node --version`, `node scripts/fence.mjs --check`, `claude plugin list --json`, `claude mcp list`, `printenv`
 - mcp__plugin_oh-my-beads_beads-village__status / __doctor / __reservations (or the legacy `mcp__beads-village__*` names): connectivity, health, file locks
 - AskUserQuestion: Offer auto-repair via setup wizard
 </Tool_Usage>

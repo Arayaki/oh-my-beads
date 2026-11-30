@@ -1,6 +1,6 @@
 # Phase 0: Load Institutional Memory
 
-Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
+Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
    *(Complex path only — skipped for simple path)*
 

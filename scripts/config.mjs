@@ -10,7 +10,7 @@
  *   loadConfig()        — Read config.json, returns defaults if missing/invalid.
  *   getModelForRole(role) — Returns the configured model for a given agent role.
  *   getSupervisorConfig() — `supervisor` keys (at, timeoutSec, maxBudgetUsd, bin), validated.
- *   getEnforceConfig()    — `enforce` keys (doneGate: deny|warn|off), validated.
+ *   getEnforceConfig()    — `enforce` keys (doneGate, masterScope: deny|warn|off; fence: off|on), validated.
  *   DEFAULT_MODELS      — Default model mapping for all agent roles.
  */
 
@@ -41,7 +41,7 @@ export const DEFAULT_MODELS = {
 
 /** Defaults for the non-model keys (spec W6). */
 export const DEFAULT_SUPERVISOR = { at: ["round"], timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" };
-export const DEFAULT_ENFORCE = { doneGate: "deny", masterScope: "warn" };
+export const DEFAULT_ENFORCE = { doneGate: "deny", masterScope: "warn", fence: "off" };
 export const DEFAULT_REVIEW = { skipMaxFiles: 1 };
 
 const isPosInt = (v) => Number.isInteger(v) && v > 0;
@@ -61,6 +61,7 @@ function mergeEnforce(user) {
   const out = { ...DEFAULT_ENFORCE };
   if (user && ["deny", "warn", "off"].includes(user.doneGate)) out.doneGate = user.doneGate;
   if (user && ["deny", "warn", "off"].includes(user.masterScope)) out.masterScope = user.masterScope; // #4
+  if (user && ["off", "on"].includes(user.fence)) out.fence = user.fence; // lane F: opt-in OS fence for a Peer's Bash
   return out;
 }
 
@@ -120,7 +121,7 @@ export function getSupervisorConfig() {
   return loadConfig().supervisor;
 }
 
-/** @returns {{ doneGate: "deny"|"warn"|"off", masterScope: "deny"|"warn"|"off" }} */
+/** @returns {{ doneGate: "deny"|"warn"|"off", masterScope: "deny"|"warn"|"off", fence: "off"|"on" }} */
 export function getEnforceConfig() {
   return loadConfig().enforce;
 }

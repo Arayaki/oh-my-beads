@@ -202,7 +202,7 @@ and the list of closed beads. Seats read these; they do not call `ls` or `add`.
 
 ### Step 2: Seat prompts
 
-Seat instructions: `skills/reviewer/references/review-agent-prompts.md` (Code+Architecture, Security+Tests,
+Seat instructions: `${CLAUDE_SKILL_DIR}/references/review-agent-prompts.md` (Code+Architecture, Security+Tests,
 Learnings Synthesizer). Master pastes the shared context block and the lens prompt into each spawn.
 Code+Architecture and Security+Tests run in parallel. The Learnings Synthesizer runs after them and
 receives their findings in its prompt.
@@ -230,7 +230,7 @@ Artifacts that fail SUBSTANTIVE or WIRED checks are `P1` findings.
 ### Step 4: Summary and Gating (Master)
 
 Master collects the findings from the handbacks and creates the review beads from
-`skills/reviewer/references/review-bead-template.md` (`P1` = fix bead in the same round, `P2/P3` = follow-up beads).
+`${CLAUDE_SKILL_DIR}/references/review-bead-template.md` (`P1` = fix bead in the same round, `P2/P3` = follow-up beads).
 Seats do not call `add()`.
 
 ```markdown
@@ -395,7 +395,7 @@ Why bad: Reviewers cannot spawn or create beads. Findings go in the handback; Ma
 <Advanced>
 ## Review Bead Template
 
-Reference: `skills/reviewer/references/review-bead-template.md` (Master creates the beads)
+Reference: `${CLAUDE_SKILL_DIR}/references/review-bead-template.md` (Master creates the beads)
 
 Severity → Priority mapping:
 - P1 → pri=1, blocking — must fix before feature closes

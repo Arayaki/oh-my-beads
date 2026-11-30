@@ -1,6 +1,6 @@
 # Phase 3: Team Init & Task Decomposition (Phase-at-a-Time)
 
-Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
+Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
    ```
    mcp__beads-village__init(team="oh-my-beads", leader=true)

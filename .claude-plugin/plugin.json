@@ -19,5 +19,10 @@
   ],
   "engines": {
     "claude-code": ">=2.1.323"
+  },
+  "network": {
+    "hosts": [
+      "registry.npmjs.org"
+    ]
   }
 }

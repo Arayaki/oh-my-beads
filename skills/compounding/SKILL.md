@@ -234,7 +234,7 @@ Return the table in your handback `Facts:` field and end with `HANDBACK: Scout D
    ```
    .oh-my-beads/history/learnings/YYYYMMDD-<slug>.md
    ```
-   Use the format from `skills/compounding/references/learnings-template.md`.
+   Use the format from `${CLAUDE_SKILL_DIR}/references/learnings-template.md`.
 
    **Step 3.5 — Prune critical-patterns.md if oversized:**
 
@@ -339,7 +339,7 @@ Return the table in your handback `Facts:` field and end with `HANDBACK: Scout D
    ```
 
    The skill file MUST use the same format as the Learner skill
-   (see `skills/learner/references/skill-template.md`):
+   (see `skill-template.md` of the learner skill; Master passes its absolute path to whoever writes the file):
 
    ```yaml
    ---

@@ -66,7 +66,7 @@ serialize work unnecessarily.
 alerts, review plans, seat verdicts and Master verdicts MUST include `thread="bd-N"` (the bead ID) so that
 conversation threads per bead are preserved. The orchestrator uses `inbox(thread="bd-N")`
 to retrieve all messages related to a specific bead. Global broadcasts (swarm-wide) use
-no thread or a feature-level thread. Only the subjects in `skills/swarming/references/message-templates.md` are used.
+no thread or a feature-level thread. Only the subjects in `${CLAUDE_SKILL_DIR}/references/message-templates.md` are used.
 </HARD-GATE>
 
 <HARD-GATE>
@@ -147,7 +147,7 @@ Agent(
 )
 ```
 
-Load `skills/swarming/references/worker-spawn-template.md` for the full spawn template.
+Load `${CLAUDE_SKILL_DIR}/references/worker-spawn-template.md` for the full spawn template.
 
 **Worker self-routing (one bead per Worker):**
 1. `mcp__beads-village__init(team="oh-my-beads")`
@@ -177,7 +177,7 @@ mcp__beads-village__reservations()             # file lock state (includes mode/
 
 ### Handling Worker Completion Reports
 
-When a Worker reports `[DONE] <bead-id>`, run the per-bead flow in Phase 6 of `skills/master/SKILL.md` (it is the same in both modes):
+When a Worker reports `[DONE] <bead-id>`, run the per-bead flow in Phase 6 of the `oh-my-beads:master` skill (it is the same in both modes):
 
 1. Verify the bead state: `mcp__beads-village__show(id=<bead-id>)`, read the Worker's handback block, then `mcp__beads-village__ack_message(id=<msg-id>)`.
 2. Read `Risk:` from the bead and send the plan; this freezes the candidate and returns its hash:
@@ -289,7 +289,7 @@ When no beads remain `in_progress` and no `ready` beads exist:
      ```
 
 4. Handoff:
-   `Swarm execution complete. All beads accepted and closed. Proceed to batch verification and Phase 6.5 (Phase 6 of skills/master/SKILL.md).`
+   `Swarm execution complete. All beads accepted and closed. Proceed to batch verification and Phase 6.5 (Phase 6 of the oh-my-beads:master skill).`
 </Steps>
 
 <Tool_Usage>

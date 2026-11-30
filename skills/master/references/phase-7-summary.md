@@ -1,6 +1,6 @@
 # Phase 7: Final Summary & Compounding
 
-Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
+Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
    **Step 7.0 — Verify closure.** `ls(status="open")` can return nothing for an open issue, so do not rely on it alone. Check
    ```
