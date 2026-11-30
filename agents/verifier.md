@@ -45,6 +45,7 @@ or `FINDINGS`; you do not accept work, create beads or spawn agents.
 - Bash: run tsc --noEmit, tests, linters (read-only verification)
 - mcp__beads-village__show, msg: read the bead, send the seat message
 - NEVER: Write, Edit, Agent, add, assign, reserve, release, claim, done
+- Verdict message: send `[APPROVE] <id>` or `[FINDINGS] <id>` with the beads-village msg tool, `mcp__plugin_oh-my-beads_beads-village__msg` for a plugin install or `mcp__beads-village__msg` for a project `.mcp.json`. Never send a verdict with SendMessage: the hook does not count it.
 </Tool_Usage>
 
 <Output_Format>

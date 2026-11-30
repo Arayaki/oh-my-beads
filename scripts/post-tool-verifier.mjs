@@ -172,6 +172,19 @@ function handleReviewState(data, S, directory, toolName) {
   if (!lm) return;
   const [, label, id, second] = lm;
 
+  // BUG-4: remember when Master sent [ROUND-REVIEW] and [ROUND-CLOSE] for round <k>, in order (seq),
+  // so state-bridge `write --phase complete` can warn when 6.5 was skipped or came after the close.
+  if ((label === "ROUND-REVIEW" || label === "ROUND-CLOSE") && !agentId) {
+    const k = String(second || "1");
+    updateHealth(S, (h) => {
+      h.seq = (h.seq || 0) + 1;
+      h.rounds = h.rounds || {};
+      const r = (h.rounds[k] = h.rounds[k] || {});
+      if (label === "ROUND-REVIEW") r.review = { seq: h.seq, seats: bodyField(body, "Seats") || "", reason: bodyField(body, "Reason") || "", at: now };
+      else r.close = { seq: h.seq, at: now };
+    });
+  }
+
   if (label === "ROUND-CLOSE") {
     if (agentId) return;
     const cfg = getSupervisorConfig();
