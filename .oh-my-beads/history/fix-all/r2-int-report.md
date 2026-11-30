@@ -14,7 +14,7 @@ Worktree `/home/nhatsang/Working/Code/OhMyBeads-fa-int`, branch `feat/fix-all`, 
 | Fork pin, probe, session-start, doctor/setup/README, tests | `560f3a9` | see section 3 |
 | AGENTS.md, CLAUDE.md, closed.md, reports | `e1aba63` | see section 5 |
 
-No squash, rebase or history rewrite. Lane commit authors unchanged (fa-f and fa-e: `kyoshuke123@gmail.com`; fa-g4 and mine: `Arayaki <nhatsang.dev@gmail.com>`). No `Co-authored-by` (checked with `git log origin/main..HEAD --format=%B`). Files staged by name. The patch file is not committed (nothing reads it any more; the merge from fa-f had brought it in, I removed it in `e1aba63`).
+No squash, rebase or history rewrite. Lane commit authors unchanged (fa-f and fa-e: a second address (see `git log --format=%ae`); fa-g4 and mine: `Arayaki <nhatsang.dev@gmail.com>`). No `Co-authored-by` (checked with `git log origin/main..HEAD --format=%B`). Files staged by name. The patch file is not committed (nothing reads it any more; the merge from fa-f had brought it in, I removed it in `e1aba63`).
 
 ## 2. The patch fix
 

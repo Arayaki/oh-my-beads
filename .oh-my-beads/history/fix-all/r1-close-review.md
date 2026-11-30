@@ -91,7 +91,7 @@ N-items and rows with no test that fails on 508b534: **none among the fixed ones
 
 Scanned both branch diffs and the 7 report files (275 KB) for AWS, GitHub, `sk-`, Slack, PEM, JWT, npm, Google, Bearer and `key|token|password = value` patterns. **No secret found.** No `.env` or key file in the diffs.
 
-**P3-5** The fa-f commits are `Arayaki <kyoshuke123@gmail.com>`; fa-g4 and main use `Arayaki <nhatsang.dev@gmail.com>`. Two private emails will sit in a public PR. No `Co-authored-by` trailer anywhere. Decide one before the PR (the integrator's own commits too).
+**P3-5** The fa-f commits are `Arayaki` with a second address (see `git log --format=%ae`); fa-g4 and main use `Arayaki <nhatsang.dev@gmail.com>`. Two private emails will sit in a public PR. No `Co-authored-by` trailer anywhere. Decide one before the PR (the integrator's own commits too).
 
 **P3-6** Reports hold 9 `/home/nhatsang/...` paths (not secrets); `plan-review.md` and `spike-sandbox.md` are 31 KB each. Commit only what the PR needs. AGENTS.md test counts are stale (585): use the merged run.
 
