@@ -14,7 +14,7 @@ If user says "revise" or provides feedback at HITL Gate 2 (the question's first 
    Agent(
      description="Architect revision (attempt <N>/<max 3>)",
      subagent_type="oh-my-beads:architect",
-     prompt="DISPOSITION: Architect\nFEATURE: <slug>\nMODE: planning-revision\n\n## CONTEXT.md\n<content>\n\n<LEARNINGS_CONTEXT>\n\n## Original Plan\n<previous plan.md content>\n\n## User Feedback (MUST address all points)\n<structured feedback list>\n\n## Revision Constraints\n- This is revision <N> of max 3\n- Address ALL feedback points explicitly\n- Preserve approved aspects of the original plan\n- Mark changed sections with [REVISED] prefix",
+     prompt="DISPOSITION: Architect\nFEATURE: <slug>\nMODE: planning-revision\n\n## CONTEXT.md\n<content>\n\n<LEARNINGS_CONTEXT>\n\n## Original Plan\n<previous draft plan text>\n\n## User Feedback (MUST address all points)\n<structured feedback list>\n\n## Revision Constraints\n- This is revision <N> of max 3\n- Address ALL feedback points explicitly\n- Preserve approved aspects of the original plan\n- Mark changed sections with [REVISED] prefix",
      model="opus"
    )
    ```

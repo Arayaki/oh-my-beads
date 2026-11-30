@@ -68,7 +68,7 @@ Mr.Fast (standard path):
 - `agents/` — Agent role definitions (13 agents)
 - `skills/` — Skill definitions (21 skills, including validating, swarming, compounding, debugging, prompt-leverage, learner, external-context, supervise)
 - `hooks/` — Hook configuration (`hooks.json`)
-- `test/` — Test harness
+- `test/` — Test files (`npm test` runs them in parallel through `test/run-all.mjs`)
 
 ### State Model (Hybrid)
 
@@ -129,9 +129,9 @@ Additional state files (system-level):
 - `injected-skills.json` — tracks which skills have been injected this session (Skill Injector dedup)
 
 Mr.Beads session directory `sessions/{sessionId}/` (hook-owned: the enforcer denies `Write`/`Edit`/`MultiEdit` there for every role, and a subagent's `Bash` that writes there or runs `state-bridge.cjs write|clear`; `state-bridge.cjs write` ignores `mode`/`active` in `--data` unless `--allow-mode`. The Bash check is a guard for an honest model, not a sandbox; Master updates `session.json` with `state-bridge.cjs`):
-- `reviews/{bead-id}.json` — per-bead review state: plan, seats returned, frozen candidate hash, decision, void flag, AP flags (`scripts/review-state.mjs`)
+- `reviews/{bead-id}.json` — per-bead review state: plan, seats returned, frozen candidate hash, decision, void flag, AP flags (`scripts/review-state.mjs`; the hash of a reserved directory lists files with `git ls-files -co --exclude-standard`, and falls back to a static skip list outside a git work tree)
 - `hook-health.json` — `msg_seen` counter (done gate warns instead of denying when no `msg` was ever seen), polling counter
-- `supervisor.json`, `supervisor/{n}.facts.json|pid|log` — Supervisor runs started by `scripts/supervisor-launch.mjs`
+- `supervisor.json` (runs, plus a 60 s cache of an ok pre-flight), `supervisor/{n}.facts.json|pid|log`, `supervisor/{n}/transcripts/` (copies of the run's `.jsonl` transcripts, the only `--add-dir` the headless Supervisor gets) — Supervisor runs started by `scripts/supervisor-launch.mjs`; `node scripts/supervisor-launch.mjs --reserve --state-dir <S>` takes the next report number under the lock
 - Reports go to `{cwd}/.oh-my-beads/history/{feature}/supervisor-{n}.md`
 - `session-start.mjs` adds the line `OMB-STATE: session_id=<id> dir=<S>` so Master can pass `--session-id` to `state-bridge.cjs`
 
@@ -168,8 +168,8 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 |------|--------|---------|---------|
 | UserPromptSubmit | keyword-detector.mjs | 5s | Detect "omb"/"mr.fast"/"mr.beads"/"setup"/"doctor"/"learn"/"fetch docs", classify Mr.Fast intent (turbo/standard/complex), route to mode, detect user directives |
 | UserPromptSubmit | skill-injector.mjs | 5s | Auto-discover learned skills from .oh-my-beads/skills/ and ~/.oh-my-beads/skills/, inject matching skills into prompt |
-| SessionStart | session-start.mjs | 5s | Banner, resume detection (both modes), post-compaction auto-resume (checkpoint + project memory + priority context), copies statusline.mjs to `${CLAUDE_PLUGIN_DATA}` when set |
-| PreToolUse | pre-tool-enforcer.mjs | 5s | Order: Bash safety, state-owner, bead CLI parser (`scripts/bash-beads.mjs`: a Peer's `br`/`bd` may only read; Master may not close outside `done()`; a blocklist for ordinary commands, a guard for an honest model and not a sandbox: it reads a script file the segment runs only when it is 64 KB or less, and does not see a program name built at run time, an alias or function, a remote shell, or a non-`br`/`bd` tool that writes `.beads/*`; a Peer's `Write`/`Edit`/`MultiEdit` and common shell writes, `sqlite3` and `git checkout/restore` on `.beads` are denied, `cleanup`/`defer`/`undefer` are Master-only), done gate (`DONE-GATE:`), review spawn (`REVIEW-SPAWN:`), spawn rule (`SPAWN-RULE:`), supervisor gate (`GATE-SUPERVISOR:`), then role tables. Matcher `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|Agent\|AskUserQuestion\|mcp__.*beads.*` (a beads server registered under a name without `beads` never reaches the hook, so no Peer gate or done gate runs: keep `beads` in the name). Role from hook input `agent_type` (`oh-my-beads:` prefix stripped; `OMB_AGENT_ROLE` is a fallback only; main thread = unrestricted) + Bash safety. Deny via `hookSpecificOutput.permissionDecision`. beads-village tools match by suffix (`mcp__beads-village__X` and `mcp__plugin_oh-my-beads_beads-village__X`). |
+| SessionStart | session-start.mjs | 5s | Banner, resume detection (both modes; a Mr.Beads session ended by SessionEnd is set active again on `resume`/`compact` with the same `session_id`, otherwise a live-phase inactive session gets an `OMB-STATE: INACTIVE` line), post-compaction auto-resume (checkpoint + project memory + priority context), copies statusline.mjs to `${CLAUDE_PLUGIN_DATA}` when set |
+| PreToolUse | pre-tool-enforcer.mjs | 5s | Order: Bash safety, state-owner, bead CLI parser (`scripts/bash-beads.mjs`: a Peer's `br`/`bd` may only read; Master may not close outside `done()`; a blocklist for ordinary commands, a guard for an honest model and not a sandbox: it reads a script file the segment runs only when it is 64 KB or less, scans the quoted command of `tmux`/`screen`/`ssh`/`at`/`batch`/`su`/`parallel`/`watch` and similar runners, and does not see a program name built at run time, an alias or function, a runner not on that list, or a non-`br`/`bd` tool that writes `.beads/*`; `.beads` is denied as a write target only, so read-only use works; a Peer's `Write`/`Edit`/`MultiEdit` there is denied; `br scheduler`, `br doctor` without a repair flag and `br coordination status` are reads; `cleanup`/`defer`/`undefer`/`sync`/`doctor` are Master-only; `Monitor` is checked like `Bash`; `enforce.masterScope` (`deny|warn|off`, default `warn`) covers a source edit from the main thread of an active session touched within 12 h), done gate (`DONE-GATE:`), review spawn (`REVIEW-SPAWN:`), spawn rule (`SPAWN-RULE:`), supervisor gate (`GATE-SUPERVISOR:`), then role tables. Matcher `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash\|Monitor\|Agent\|AskUserQuestion\|mcp__.*beads.*` (a beads server registered under a name without `beads` never reaches the hook, so no Peer gate or done gate runs: keep `beads` in the name). Role from hook input `agent_type` (`oh-my-beads:` prefix stripped; `OMB_AGENT_ROLE` is a fallback only; main thread = unrestricted) + Bash safety. Deny via `hookSpecificOutput.permissionDecision`. A hook that hits its timeout does not block the call (Claude Code behaviour, seen in E2E-1), so the done gate and the Bash guard fail open under load: keep hooks fast. beads-village tools match by suffix (`mcp__beads-village__X` and `mcp__plugin_oh-my-beads_beads-village__X`). |
 | PostToolUse | post-tool-verifier.mjs | 5s | Reads `tool_response` (string or object). Failure detection, file tracking, output clipping, hot path tracking (Project Memory), `<remember>` tag processing. Mr.Beads sessions also record `reserve`, writes and W2 messages (`[REVIEW-PLAN]`, `[APPROVE]`, `[FINDINGS]`, `[ACCEPT]`, `[CHANGES_REQUESTED]`, `[ROUND-CLOSE]`) into the per-bead review state, freeze the candidate, and start Supervisor runs. Matches all tools (tags can appear in any output). Early-returns for inactive sessions. |
 | PostToolUseFailure | post-tool-use-failure.mjs | 3s | Track tool failures (`error` field), retry counts, escalation at 5 retries (2 for beads-village). Skips `is_interrupt`. |
 | Stop | persistent-mode.cjs | 5s | Only Stop hook. Block premature stops, write checkpoints, best-effort context-pressure allow. Allows stop when `stop_hook_active` and no tool ran since last block, or when `background_tasks` has a running `oh-my-beads:` subagent. |
@@ -229,7 +229,7 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 | Agent | Write | Edit | Agent | beads_village mutations | Notes |
 |-------|-------|------|-------|------------------------|-------|
-| Master (Lead) | `<cwd>/.oh-my-beads/` only (prompt rule; hook-enforced only when Master runs as `--agent oh-my-beads:master`) | NO (same condition) | YES (only spawner) | init/add/ls/show/done/assign/graph/bv_plan/bv_insights/reservations/doctor/msg/inbox | Records ACCEPT / CHANGES_REQUESTED / BLOCKED; delegates all code |
+| Master (Lead) | `<cwd>/.oh-my-beads/` only (prompt rule; hook-enforced when Master runs as `--agent oh-my-beads:master`, and on a plain main thread by `enforce.masterScope`) | NO (same condition) | YES (only spawner) | init/add/ls/show/done/assign/graph/bv_plan/bv_insights/reservations/doctor/msg/inbox | Records ACCEPT / CHANGES_REQUESTED / BLOCKED; delegates all code |
 | Scout | CONTEXT.md only | NO | NO | none | Read-only exploration (Mr.Beads) |
 | Fast Scout | BRIEF.md only | NO | NO | none | Rapid analysis, writes BRIEF.md (Mr.Fast) |
 | Architect | plans/ only | NO | NO | none | Proposes beads, Master `add()`s |
@@ -255,9 +255,9 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 ### Testing
 
-Run tests: `node test/run-tests.mjs`
+Run tests: `npm test` (runs every `test/*.test.mjs` and `test/run-tests.mjs` in parallel through `test/run-all.mjs`, about 100 s). One file: `node test/<file>`.
 
-505 tests across 60+ suites covering:
+585 tests in 5 files (`run-tests.mjs` 388, `guard.test.mjs` 133, `supervisor.test.mjs` 28, `e2e-fix.test.mjs` 28, `docs.test.mjs` 8). The SLP entries below now live in `guard.test.mjs` and `supervisor.test.mjs`. Suites:
 - keyword-detector (10 tests): keyword detection, informational filtering (±80 char window), cancel with signal file, CC prompt field
 - persistent-mode (15 tests): block/allow, circuit breaker, staleness, CC-format stop hook, cancel signal TTL, awaiting_confirmation
 - post-tool-verifier (8 tests): failure detection (word-boundary patterns), file tracking, counters
@@ -327,6 +327,9 @@ Run tests: `node test/run-tests.mjs`
 - SLP enforcer gates: done gate (5 denies, warn/off modes), review spawn, spawn rule, state owner, close bypass, supervisor role
 - SLP handback (SubagentStop): header, Reviewer Counts, Engineer Commands, verifier exit codes, loop guard
 - SLP Supervisor: gate handshake, pre-flight, timeout kill, report-number reuse, round-close launch, recursion guard, session-end kill
+- Follow-up guard tests (`FU-G`): `masterScope`, git-based candidate hash, `Monitor`, Peer `sync`/`doctor`, quoted runner commands, `.beads` write targets, read-only `br` groups
+- E2E-1 fixes (`e2e-fix.test.mjs`): B1 resume after SessionEnd, B2 failure detector, B4 banner version, B5-B8, resume x `masterScope` seam
+- Skill docs (`docs.test.mjs`): master size and references, R0 spike path, doctor checks, no legacy state path
 
 ### Adding a New Agent
 
@@ -373,8 +376,8 @@ Run tests: `node test/run-tests.mjs`
 ## Commands
 
 ```bash
-# Run tests (339 tests, all must pass)
-node test/run-tests.mjs
+# Run tests (all must pass)
+npm test
 
 # Manual keyword test
 echo '{"query":"omb build me X"}' | node scripts/keyword-detector.mjs

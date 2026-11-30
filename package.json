@@ -15,7 +15,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/run-tests.mjs",
+    "test": "node test/run-all.mjs",
     "validate": "claude plugin validate --strict ."
   },
   "repository": {
