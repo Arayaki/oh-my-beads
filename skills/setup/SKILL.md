@@ -108,14 +108,14 @@ SessionStart hook ran.
 
 ### A4. Check beads-village Availability
 
-The plugin starts the server with `npx -y beads-village`, so `npx` is what must work:
+The plugin starts the server with `npx -y github:Arayaki/mcp-beads-village#<commit>` (the commit is pinned in `.mcp.json`). npx fetches it from GitHub with git and runs it with python3 (3.10+); its tools call `br`. `--version` is not a check: the server has no flag handling and prints nothing. Run the start probe, it sends `initialize` and `tools/list` and prints one JSON line:
 
 ```bash
-npx -y beads-village --version
+node "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-probe.mjs" --timeout 30
 ```
 
-**If it succeeds:** CHECK beads-village ... PASS (available via npx)
-**If it fails:** CHECK beads-village ... MISSING (npx cannot fetch beads-village; check network and npm registry access)
+**If it prints `"ok":true`** (server name `beads-village`, a tools count): CHECK beads-village ... PASS (pinned fork starts, N tools)
+**If it prints `"ok":false`:** CHECK beads-village ... MISSING (the `reason` field names the cause; the usual ones are no `git`, no `python3` 3.10+, no `br`, or no access to `github.com` / `codeload.github.com`)
 
 ### A5. Check beads-village Server Registration
 
@@ -226,7 +226,7 @@ Present all results:
 | A1 | Node.js                | PASS    | v22.22.0                      |
 | A2 | Plugin loaded          | PASS    | oh-my-beads@oh-my-beads v1.3.0 |
 | A3 | Hooks                  | PASS    | loaded by plugin              |
-| A4 | beads-village (npx)    | PASS    | available via npx             |
+| A4 | beads-village (fork)   | PASS    | pinned fork starts, 29 tools  |
 | A5 | MCP registration       | PASS    | plugin:oh-my-beads:beads-village |
 | A6 | beads_village MCP      | OFFLINE | Server not responding         |
 | A7 | Runtime dirs           | PASS    | ~/.oh-my-beads/ exists        |
@@ -258,9 +258,9 @@ Execute only for items that are MISSING or PARTIAL from Phase A.
 
 **Only if A4 was MISSING.**
 
-The plugin launches beads-village through `npx -y beads-village`; a global install is not used.
-Tell the user npx could not fetch the package and show the npm error. Suggest checking network/proxy
-or running `npx -y beads-village --version` manually. Report: SKIP beads-village ... user to resolve npx access.
+The plugin launches beads-village through `npx -y github:Arayaki/mcp-beads-village#<commit>`; a global install is not used.
+Tell the user the server did not start and show the `reason` of the probe. Suggest installing the missing program (`git`, `python3` 3.10+, `br`),
+or checking network/proxy access to `github.com` and `codeload.github.com`, then running the probe (A4) again. Report: SKIP beads-village ... user to resolve.
 
 ### B2. Remove Duplicate Project-Level beads-village Server
 
@@ -471,7 +471,7 @@ Note: Run /reload-plugins (or restart Claude Code) if the plugin or its MCP serv
 - Read: Check existing files (settings.json, CLAUDE.md, .mcp.json, setup.json)
 - Write: Create/update files when confirmed by user
 - Edit: Merge config into existing files (settings.json, CLAUDE.md; .mcp.json only to drop a duplicate server)
-- Bash: `claude plugin list`, `npx -y beads-village --version`, create directories (mkdir -p)
+- Bash: `claude plugin list`, `node ${CLAUDE_PLUGIN_ROOT}/scripts/mcp-probe.mjs`, create directories (mkdir -p)
 - Glob: Verify directory existence
 - AskUserQuestion: Every modification requires user confirmation
 - mcp__plugin_oh-my-beads_beads-village__status: Test beads_village connectivity
@@ -492,7 +492,7 @@ This wizard is designed to be run multiple times safely:
 - If Node.js < 18: ERROR, stop (scripts won't work)
 - If `~/.claude/settings.json` has invalid JSON: warn, offer to back up and recreate
 - If `claude` CLI is unavailable inside the session: skip A2 and report SKIP
-- If npx cannot fetch beads-village: report the error and the manual command
+- If the beads-village probe fails: report its `reason` and the probe command
 - If beads_village MCP is unreachable: note it as post-setup action (`/reload-plugins` or restart Claude Code)
 - If directory creation fails: report error, suggest checking permissions
 - If CLAUDE.md write fails: show content to add manually

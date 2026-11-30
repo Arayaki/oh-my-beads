@@ -2,7 +2,7 @@
   "mcpServers": {
     "beads-village": {
       "command": "npx",
-      "args": ["-y", "beads-village"],
+      "args": ["-y", "github:Arayaki/mcp-beads-village#4a5669f8ebcc1c759ed7de96bcf21dd9ce73996e"],
       "env": {
         "BEADS_WORKING_DIR": "${CLAUDE_PROJECT_DIR}"
       }

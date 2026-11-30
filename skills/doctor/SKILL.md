@@ -59,6 +59,13 @@ copy registers its hooks. Warn if both exist.
 
 **Self-repair:** `/reload-plugins`, or run 'setup omb'.
 
+**A hook failure blocks tool calls.** The PreToolUse entry for `Bash|Monitor|PowerShell|mcp__.*beads.*` has `onFailure: "block"` (fail
+closed on purpose, so a broken guard cannot let a bead write through). With the plugin enabled, a hook that crashes or hits its 5 s
+timeout (a missing or old `node`, a damaged plugin cache, a very slow host) blocks every Bash, Monitor, PowerShell and beads call in
+any project, not only in a Mr.Beads session. If calls are refused with a hook error: run `/reload-plugins`, check `node --version`
+(18+), run Step A8 (script syntax), or disable the plugin for the project (`/plugin`) until it is fixed. `Write`, `Edit`, `Agent`
+and `AskUserQuestion` are not affected (they fail open).
+
 ### Step A3: Check beads_village Tools Present and Reachable
 
 Look through the available tools for beads-village under either prefix:
@@ -82,7 +89,11 @@ mcp__plugin_oh-my-beads_beads-village__status()
 ```
 1. Run /mcp and look for plugin:oh-my-beads:beads-village
 2. Run /reload-plugins
-3. Verify `npx -y beads-village --version` works (network, npm registry)
+3. Run the start probe (`initialize` + `tools/list`, 30 s timeout; `--version` is not a check, the server prints nothing for it):
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-probe.mjs" --timeout 30
+   Expect `"ok":true`, server `beads-village` and a tools count. The server is the Arayaki fork of beads-village, fetched from GitHub
+   and pinned to a commit in `.mcp.json`: it needs `npx`, `git`, `python3` 3.10+, `br` and access to `github.com` and
+   `codeload.github.com`. On `"ok":false` show `reason` and name the missing program or host.
 ```
 
 ### Step A4: Check Environment Switches
@@ -194,7 +205,7 @@ at the project root and `~/.claude.json`.
   `mcp__.*beads.*`; the done gate and bead-authority checks do not run for it".
 
 **Fix to tell the user:** rename the server so the name contains `beads`. Remove the entry (`claude mcp remove <name>`, or
-delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y beads-village`, or the
+delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y github:Arayaki/mcp-beads-village#<commit>`, copy the pinned commit from the plugin's `.mcp.json`, or the
 `mcpServers` key in `.mcp.json`), or use the plugin's own server. Then run `/reload-plugins` and rerun 'doctor omb'.
 Do not edit the plugin's `hooks/hooks.json` in the plugin cache: an update overwrites it.
 
