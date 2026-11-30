@@ -50,11 +50,30 @@ export function isBeadRead(c) {
   if (c.sub === null || BEAD_READ_SUBS.has(c.sub)) return true;
   if (c.loose || c.doubt) return false;
   if (isHelpCall(c)) return true;
-  const second = c.rest.find((x) => !x.startsWith("-"));
+  const { word: second, plain } = secondWord(c.rest);
   if (c.sub === "doctor") return !c.rest.some((x) => DOCTOR_WRITE_FLAG_RE.test(x)) && (second === undefined || DOCTOR_READ.has(String(second).toLowerCase()));
   if (c.sub === "coordination") return String(second).toLowerCase() === "status";
   if (c.sub === "comments") return second === undefined || !/^(?:add|delete|rm|remove|edit|update)$/i.test(second);
-  return GROUPS.has(c.sub) && READ_SECOND.has(String(second).toLowerCase());
+  // A group read needs the read word to follow the group directly (only global flags and their values may sit between):
+  // `br gate --actor list report ...` has the value `list` and the sub-subcommand `report` (a write).
+  return GROUPS.has(c.sub) && plain && READ_SECOND.has(String(second).toLowerCase());
+}
+
+const BOOL_FLAGS = new Set(["--json", "-q", "--quiet", "--no-color", "-v", "-vv", "--verbose", "--no-daemon", "--no-auto-flush", "--no-auto-import", "--allow-stale", "--no-db"]);
+
+/**
+ * The first word of `rest` that is not a flag, skipping the value of `--db`, `--actor`, `--lock-timeout` (separate word).
+ * `plain` is true when every flag before it is a known no-value flag or one of those three with a value, so no unknown option can hold the word as its value.
+ */
+function secondWord(rest) {
+  let plain = true;
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k];
+    if (!t.startsWith("-")) return { word: t, plain };
+    if (GLOBAL_VALUE_FLAGS.has(t)) { k++; continue; }
+    if (!BOOL_FLAGS.has(t) && !/^--(?:db|actor|lock-timeout)=/.test(t)) plain = false;
+  }
+  return { word: undefined, plain };
 }
 
 const BEAD_CLI_RE = /^(?:br|bd|beads|beads[-_]village(?:[-_]mcp)?)$/;
@@ -315,9 +334,9 @@ function gitAliasCommands(toks) {
   for (let k = 0; k < toks.length; k++) {
     const t = toks[k];
     if (t.indexOf("!") < 0) continue; // cheap filter: a command alias value always holds a `!`
-    const m = /^(?:-c)?alias\.[^=\s]+=!(.*)$/s.exec(t) || /^[A-Za-z_]\w*=!(.*)$/s.exec(t);
+    const m = /^(?:-c)?alias\.[^=\s]+=!(.*)$/is.exec(t) || /^[A-Za-z_]\w*=!(.*)$/s.exec(t);
     if (m) cmds.push(m[1]);
-    else if (t[0] === "!" && k > 0 && /^alias\.[^=\s]+$/.test(toks[k - 1])) cmds.push(t.slice(1));
+    else if (t[0] === "!" && k > 0 && /^alias\.[^=\s]+$/i.test(toks[k - 1])) cmds.push(t.slice(1));
   }
   return cmds;
 }

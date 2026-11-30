@@ -95,7 +95,8 @@ test("PR3-04: a git alias that runs a bead write is denied for a Peer; ordinary 
     "git config alias.x '!br close b1'", "git config --global alias.x '!br close b1'", "git config --local --add alias.x '!br close b1'", "git config alias.x '!br close b1' && git x",
     "git -c alias.x='!sh evil.sh' x", "git config alias.x '!sh evil.sh'", "sudo git -c alias.x='!br close b1' x", "nohup git config alias.x '!br close b1'", "env FOO=1 git -c alias.x='!br close b1' x",
     "git -C /tmp -c alias.x='!br close b1' x", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!br close b1' git x", "/usr/bin/git -c alias.x='!bd close b1' x", "FOO='!br close b1' git --config-env=alias.x=FOO x",
-    "git -c alias.x='!br update b1 --status closed' x"]) {
+    "git -c alias.x='!br update b1 --status closed' x",
+    "git -c ALIAS.x='!br close b1' x", "git config ALIAS.x '!br close b1'", "git config Alias.X '!br close b1'", "git config --global ALIAS.x '!br close b1'"]) {
     assert(peerDenied(cmd), `denied: ${cmd}`);
   }
   assert(masterDenied("git -c alias.x='!br close b1' x"), "Master CLOSE-BYPASS through an alias");
@@ -109,10 +110,13 @@ test("PR3-04: a git alias that runs a bead write is denied for a Peer; ordinary 
 
 test("PR3-05: br vcs-status and br gate list|show are reads for a Peer; gate report and audit stay denied", () => {
   slpReset();
-  for (const cmd of ["br vcs-status", "br vcs-status --runtime-files", "br --json vcs-status", "br gate list t-1", "br gate show t-1", "br --json gate list t-1", "br --db /tmp/x/beads.db gate list t-1", "bd gate list t-1", "br vcs-status | head"]) {
+  for (const cmd of ["br vcs-status", "br vcs-status --runtime-files", "br --json vcs-status", "br gate list t-1", "br gate show t-1", "br --json gate list t-1", "br --db /tmp/x/beads.db gate list t-1", "bd gate list t-1", "br vcs-status | head", "br gate --json list t-1", "br gate --actor me list t-1", "br dep --json tree b1", "br dep tree b1"]) {
     assert(!peerDenied(cmd), `allowed: ${cmd}`);
   }
-  for (const cmd of ["br gate report t-1 --gate g --status pass", "br gate", "br audit", "br audit record", "br audit log t-1", "br vcs-status; br close b1", "br gate list t-1 && br close b1", "env -S 'br gate report t-1'", "br gate-x list t-1"]) {
+  for (const cmd of ["br gate report t-1 --gate g --status pass", "br gate", "br audit", "br audit record", "br audit log t-1", "br vcs-status; br close b1", "br gate list t-1 && br close b1", "env -S 'br gate report t-1'", "br gate-x list t-1",
+    // the value of --actor/--db is not the sub-subcommand (found by the break test; the same hole was open for dep, label, coordination)
+    "br gate --actor list report b1 --gate g", "br gate --db list report b1", "br gate --actor show report b1", "br gate --actor status report b1", "br dep --actor list add b1 b2", "br label --actor list add b1 x",
+    "br coordination --actor status reclaim b1", "br gate --lock-timeout list report b1", "br gate --format list report b1"]) {
     assert(peerDenied(cmd), `denied: ${cmd}`);
   }
 });
