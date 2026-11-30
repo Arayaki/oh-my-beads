@@ -76,7 +76,7 @@ If the request spans multiple domains, classify all that apply.
 | **READ** | Data/Storage | Schema, query, migration |
 | **ORGANIZE** | Refactor/Structure | File layout, module split |
 
-Load `skills/scout/references/gray-area-probes.md` for the classified domain(s).
+Load `${CLAUDE_SKILL_DIR}/references/gray-area-probes.md` for the classified domain(s).
 
 ## Phase 2: Gray Area Identification
 
@@ -195,7 +195,7 @@ Cross-check locked decisions against exploration findings:
 ## Step 2: Write CONTEXT.md
 
 Write to `.oh-my-beads/history/<feature>/CONTEXT.md` using the structure from
-`skills/scout/references/discovery-template.md`:
+`${CLAUDE_SKILL_DIR}/references/discovery-template.md`:
 
 ```markdown
 # CONTEXT.md — <Feature>

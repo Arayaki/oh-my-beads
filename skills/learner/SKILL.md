@@ -90,7 +90,7 @@ Create a URL-safe slug from the problem:
 
 ## Step 5: Write Skill File
 
-Use the template from `skills/learner/references/skill-template.md`.
+Use the template from `${CLAUDE_SKILL_DIR}/references/skill-template.md`.
 
 The file must have:
 - **YAML frontmatter** with: `name`, `description`, `triggers[]`, `source`, `tags[]`

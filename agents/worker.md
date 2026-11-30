@@ -87,7 +87,7 @@ with a new handback block, and release.
 </Execution_Policy>
 
 <Output_Format>
-The last message of every turn ends with this block (full rules in `skills/worker/SKILL.md`):
+The last message of every turn ends with this block (full rules in the `oh-my-beads:worker` skill):
 ```
 HANDBACK: Engineer DONE
 Feature: <slug>

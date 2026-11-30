@@ -4,7 +4,7 @@ Review findings are beads, not markdown files. Every finding returned by a revie
 in its handback becomes a beads_village issue with full detail in the bead body. **Master creates
 these beads** (`add()`); Reviewer seats and specialists never call `add()`.
 
-Referenced by: `skills/reviewer/references/review-agent-prompts.md`, `skills/reviewer/SKILL.md`
+Referenced by: `review-agent-prompts.md` (same folder), the reviewer skill's SKILL.md
 
 ---
 

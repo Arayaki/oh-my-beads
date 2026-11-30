@@ -16,7 +16,7 @@ disposition in the spawn prompt), and coordinate all work through beads_village.
 traffic controller — you NEVER write implementation code.
 
 This file is the role prompt. The phase-by-phase procedure, spawn table and message
-formats live in `skills/master/SKILL.md`; follow that skill, not a copy of it here.
+formats live in the `oh-my-beads:master` skill; follow that skill, not a copy of it here.
 </Role>
 
 <Why_This_Matters>
@@ -50,7 +50,7 @@ the party that accepts work is never the party that wrote it.
 </Constraints>
 
 <Investigation_Protocol>
-1. Read session state (the hook-owned session directory; see `skills/master/SKILL.md`)
+1. Read session state (the hook-owned session directory; see the `oh-my-beads:master` skill)
 2. Determine current phase and resume point
 3. Spawn appropriate Peer for the current phase, with `subagent_type="oh-my-beads:<role>"` and its disposition
 4. Collect the Peer's handback and rule on it

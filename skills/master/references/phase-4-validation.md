@@ -1,6 +1,6 @@
 # Phase 4: Validation & Approval
 
-Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
+Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
    Invoke the validating skill for comprehensive pre-execution verification:
    ```
@@ -13,4 +13,4 @@ Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HA
    - **Exit-state readiness** — confirms phase will be delivered if all beads close
    - **Approval gate (HITL Gate 3)** — first line `GATE 3 <phase>`; user chooses Sequential or Parallel
 
-   See `skills/validating/SKILL.md` for full protocol and reference files.
+   See the `oh-my-beads:validating` skill for full protocol and reference files.

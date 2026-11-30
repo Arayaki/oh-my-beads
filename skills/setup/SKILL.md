@@ -330,7 +330,7 @@ Report: FIXED statusline ... HUD configured in ~/.claude/settings.json
 
 **Only if A12 was MISSING or UPDATE.**
 
-Read the OMB block content from `skills/setup/references/global-claude-md.md`.
+Read the OMB block content from `${CLAUDE_SKILL_DIR}/references/global-claude-md.md`.
 
 Read `~/.claude/CLAUDE.md` (if it exists).
 

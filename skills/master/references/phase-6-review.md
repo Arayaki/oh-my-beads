@@ -1,6 +1,6 @@
 # Phase 6: Per-Bead Review, Verdict and Close, and Phase 6.5
 
-Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
+Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
    **Per-bead flow (for every bead after its Worker's `[DONE] <id>`; seats only for Risk R1 or higher):**
 
@@ -72,10 +72,10 @@ Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HA
    | R2 or R3 | `code-reviewer`, `security-reviewer`, `reviewer` with `MODE: learnings` |
 
    Spawn them with `PHASE-REVIEW: <slug> <k>`, `MODE: specialist` (or `learnings`), the build commands, CONTEXT.md, plan.md
-   and the phase git diff. Specialist prompts live in `skills/reviewer/references/review-agent-prompts.md`.
+   and the phase git diff. Specialist prompts live in `review-agent-prompts.md` of the reviewer skill; put `SEAT-INSTRUCTIONS: <absolute path>` in each seat's spawn prompt (path rule in the Spawn Table of SKILL.md).
    Send `[ROUND-REVIEW] <slug> <k>` (`Seats: <list>`, `Reason: <text>`) when done.
 
-   **Findings become beads created by Master** (`add`, template `skills/reviewer/references/review-bead-template.md`):
+   **Findings become beads created by Master** (`add`, template `review-bead-template.md` of the reviewer skill):
    `P1` = fix bead in the same round, blocks Phase 7 (resume or spawn a Worker, then run it through the Phase 6 flow);
    `P2`/`P3` = follow-up beads.
 

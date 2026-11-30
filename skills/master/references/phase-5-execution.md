@@ -1,6 +1,6 @@
 # Phase 5: Execution
 
-Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
+Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
    **Sequential Mode:**
    ```
@@ -29,4 +29,4 @@ Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HA
    ```
    Even in parallel mode, write `worker-{bead-id}.md` for each bead before Workers claim them.
 
-   See `skills/swarming/SKILL.md` for full protocol and reference files.
+   See the `oh-my-beads:swarming` skill for full protocol and reference files.

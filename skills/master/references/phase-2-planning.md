@@ -1,6 +1,6 @@
 # Phase 2: Planning, Feedback & Plan Persistence
 
-Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
+Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
    **For complex path:** Spawn Explorers for research areas chosen from the CONTEXT.md decisions
    (`MODE: research`, haiku), then the Architect (planning mode) with `## Explorer Findings` and LEARNINGS_CONTEXT:
@@ -8,7 +8,7 @@ Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HA
    Agent(
      description="Architect planning",
      subagent_type="oh-my-beads:architect",
-     prompt="DISPOSITION: Architect\nFEATURE: <slug>\nMODE: planning\n\n## CONTEXT.md\n<content>\n\n## Explorer Findings\n<findings>\n\n<LEARNINGS_CONTEXT>",
+     prompt="DISPOSITION: Architect\nFEATURE: <slug>\nMODE: planning\n\n## CONTEXT.md\n<content>\n\n## Explorer Findings\n<findings>\n\n<LEARNINGS_CONTEXT>\n\nLEARNINGS-PROTOCOL: <absolute path, see the Spawn Table in SKILL.md>",
      model="opus"
    )
    ```

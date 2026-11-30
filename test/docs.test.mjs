@@ -8,7 +8,7 @@
  */
 
 import { readFileSync, readdirSync, existsSync } from "fs";
-import { join } from "path";
+import { join, dirname } from "path";
 import { setup, test, assert, finish, ROOT } from "./helpers.mjs";
 
 setup();
@@ -53,6 +53,44 @@ test("docs: master SKILL.md has a 'Before Phase N read references/<file>.md' poi
     assert(existsSync(join(REFS, m[1])), `Phase ${n} pointer names a missing file: ${m[1]}`);
   }
   assert(/Before Phase 6 and Phase 6\.5 read `\$\{CLAUDE_SKILL_DIR\}\/references\/phase-6-review\.md`/.test(s), "no Phase 6.5 pointer");
+});
+
+// PR3-03 (fix-all lane E): a relative `skills/<name>/...` path does not resolve when Claude runs in a user project.
+// SKILL.md bodies get ${CLAUDE_SKILL_DIR}; agent files and Read-only reference files do not; Master passes cross-skill paths.
+// Mr.Fast files are frozen and skipped.
+const walkMd = (dir) => readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) => {
+  const rel = `${dir}/${e.name}`;
+  return e.isDirectory() ? walkMd(rel) : e.name.endsWith(".md") ? [rel] : [];
+});
+const FROZEN = /^(?:skills\/mr-fast\/|skills\/fast-scout\/|agents\/executor\.md$|agents\/fast-scout\.md$)/;
+const DOC_FILES = [...walkMd("skills"), ...walkMd("agents")].filter((f) => !FROZEN.test(f));
+const REL_SKILL_PATH = /(?<![\w.}\/-])skills\/[a-z][a-z-]*\/(?:SKILL\.md|references\/)/;
+
+test("docs: no skill, reference or agent file names a project-relative skills/<name>/ path", () => {
+  assert(DOC_FILES.length > 40, `only ${DOC_FILES.length} files scanned`);
+  const bad = [];
+  for (const f of DOC_FILES) read(f).split("\n").forEach((l, i) => { if (REL_SKILL_PATH.test(l)) bad.push(`${f}:${i + 1}`); });
+  assert(bad.length === 0, `relative skills/ path in: ${bad.join(", ")}`);
+});
+
+test("docs: every SKILL.md names its own references/ files through ${CLAUDE_SKILL_DIR}, and each one exists", () => {
+  for (const f of DOC_FILES.filter((x) => /^skills\/[^/]+\/SKILL\.md$/.test(x))) {
+    const s = read(f);
+    for (const m of s.matchAll(/(?<![\w}\/-])((?:\$\{CLAUDE_SKILL_DIR\}\/)?)references\/([\w.-]+\.md)/g)) {
+      assert(m[1], `${f}: bare references/${m[2]}; use \${CLAUDE_SKILL_DIR}/references/${m[2]}`);
+      assert(existsSync(join(ROOT, dirname(f), "references", m[2])), `${f}: references/${m[2]} does not exist`);
+    }
+  }
+});
+
+test("docs: Master's Spawn Table passes the cross-skill paths that agent and skill files name", () => {
+  const s = read(MASTER);
+  for (const [label, file] of [["SEAT-INSTRUCTIONS", "reviewer/references/review-agent-prompts.md"], ["LEARNINGS-PROTOCOL", "compounding/references/learnings-retrieval-protocol.md"], ["SKILL-TEMPLATE", "learner/references/skill-template.md"]]) {
+    assert(s.includes(`${label}: \${CLAUDE_SKILL_DIR}/../${file}`), `master SKILL.md does not pass ${label}`);
+    assert(existsSync(join(ROOT, "skills", file)), `${file} missing`);
+  }
+  for (const a of ["agents/code-reviewer.md", "agents/security-reviewer.md"]) assert(read(a).includes("SEAT-INSTRUCTIONS"), `${a} does not name SEAT-INSTRUCTIONS`);
+  assert(read("skills/architect/SKILL.md").includes("LEARNINGS-PROTOCOL"), "architect SKILL.md does not name LEARNINGS-PROTOCOL");
 });
 
 test("docs: late-phase-seat is named next to forged-verdict in the Supervisor agent file and in the SLP spec", () => {

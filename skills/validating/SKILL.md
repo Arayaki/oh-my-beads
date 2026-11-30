@@ -98,7 +98,7 @@ Establish context baseline:
 
 ### Step 1.2 — Spawn plan-checker
 
-Load `skills/validating/references/plan-checker-prompt.md`. Master spawns an isolated Reviewer (labels per the Master spawn table):
+Load `${CLAUDE_SKILL_DIR}/references/plan-checker-prompt.md`. Master spawns an isolated Reviewer (labels per the Master spawn table):
 
 ```
 Agent(
@@ -241,7 +241,7 @@ Read all bead titles/descriptions from `mcp__beads-village__ls(status="open")`:
 
 ### Round 5: Fresh-eyes review (standard/deep only)
 
-Load `skills/validating/references/bead-reviewer-prompt.md`. Master spawns a Reviewer:
+Load `${CLAUDE_SKILL_DIR}/references/bead-reviewer-prompt.md`. Master spawns a Reviewer:
 
 ```
 Agent(
@@ -337,7 +337,7 @@ Options: [Sequential (safer, one at a time), Parallel (faster, concurrent worker
 
 The first line of the question is exactly `GATE 3 <phase>` (`<phase>` is the phase number, so each phase gets its own
 Supervisor run). Gate rules (newest Supervisor report path in the question, `SUPERVISOR-P1-RESPONSE:` block, retry after
-`GATE-SUPERVISOR: ... retry in 20s`, continue on `Status: FAILED` or `TIMEOUT`) are in the Gates section of `skills/master/SKILL.md`.
+`GATE-SUPERVISOR: ... retry in 20s`, continue on `Status: FAILED` or `TIMEOUT`) are in the Gates section of the `oh-my-beads:master` skill.
 
 ### If user approves
 
@@ -384,7 +384,7 @@ Do NOT attempt to "finish quickly" — write the handoff and stop.
 1. **Stop current work** — do not start new subagents or verification rounds
 2. **Write handoff** to `.oh-my-beads/handoffs/validation-handoff.md`:
 
-Use the handoff template in `skills/validating/references/handoff-template.md`.
+Use the handoff template in `${CLAUDE_SKILL_DIR}/references/handoff-template.md`.
 
 3. **Update session state:**
 ```json
@@ -481,5 +481,5 @@ Why bad: 65% is the hard ceiling. Stop and handoff immediately.
 </Final_Checklist>
 
 <Advanced>
-See `skills/validating/references/advanced.md` for the Depth Decision Matrix, the Old 5-Phase Structure mapping, and the Lightweight Mode Summary (< 5 beads).
+See `${CLAUDE_SKILL_DIR}/references/advanced.md` for the Depth Decision Matrix, the Old 5-Phase Structure mapping, and the Lightweight Mode Summary (< 5 beads).
 </Advanced>
