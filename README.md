@@ -57,12 +57,12 @@ Config in `~/.oh-my-beads/config.json` (all optional):
 {
   "models": { "supervisor": "opus" },
   "supervisor": { "at": ["round"], "timeoutSec": 180, "maxBudgetUsd": 1, "bin": "claude" },
-  "enforce": { "doneGate": "deny" },
+  "enforce": { "doneGate": "deny", "masterScope": "warn" },
   "review": { "skipMaxFiles": 1 }
 }
 ```
 
-`supervisor.at` takes `"round"` and/or `"gate"`; `[]` turns the Supervisor off. `enforce.doneGate` is `deny`, `warn` or `off`.
+`supervisor.at` takes `"round"` and/or `"gate"`; `[]` turns the Supervisor off. `enforce.doneGate` is `deny`, `warn` or `off`. `enforce.masterScope` is `deny`, `warn` (default) or `off`: it decides what happens when the main thread of an active Mr.Beads session edits source files itself.
 
 ### Mr.Fast -- Lightweight Workflow
 
@@ -250,15 +250,15 @@ Run the doctor skill to diagnose workspace issues:
 /oh-my-beads:doctor
 ```
 
-This checks plugin load state, beads_village connectivity, state file integrity, environment switches, and agent definitions.
+This checks plugin load state, beads_village connectivity, state file integrity, environment switches, and agent definitions. It also checks the Supervisor pre-flight, that the beads server name matches the hook matcher (`beads` must be in the name), that `bv` is on PATH, and the `gate-blind` hook-health fact.
 
 ## Testing
 
 ```bash
-node test/run-tests.mjs
+npm test
 ```
 
-482 tests covering keyword detection, persistent mode, tool enforcement, state management, handback verification, the done gate and review state, Supervisor launch and gate handshake, prompt leverage, failure tracking, session lifecycle, and context guards.
+`npm test` runs `test/run-tests.mjs` and every `test/*.test.mjs` in parallel (579 tests, about 100 s). One file: `node test/<file>`. The tests cover keyword detection, persistent mode, tool enforcement, state management, handback verification, the done gate and review state, Supervisor launch and gate handshake, prompt leverage, failure tracking, session lifecycle, and context guards.
 
 ## License
 

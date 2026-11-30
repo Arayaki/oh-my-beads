@@ -49,8 +49,8 @@ Peers: Engineer | Architect | Reviewer | Scout | TestEngineer | TestcaseAuthor  
 |------|-----|-----------|-------|
 | Human | the user | the 3 gates, scope, cost, cancel | |
 | Supervisor | `agents/supervisor.md`, started by a hook or by the user (`/oh-my-beads:supervise`) | read state, transcripts and `.beads/`; write only its own `supervisor-<n>.md` | spawn, edit code, `reserve/claim/done/add/assign`, accept, give a verdict |
-| Lead | Master (main thread) | spawn Peers, create beads, record verdicts, call `done()`, talk to the user, update `session.json` through `state-bridge.cjs` | write source code, review code, spawn the Supervisor. A prompt rule: the hook enforces it (Edit/MultiEdit denied, Write only under `<cwd>/.oh-my-beads/`) only when Master runs as `--agent oh-my-beads:master`; on a plain main thread nothing denies a source edit, and the candidate void plus the Supervisor are what catch it |
-| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, `add` or `assign` (the enforcer denies these for every subagent, as MCP tools (also `cleanup`, `defer`, `undefer`) and as `br`/`bd` CLI through `Bash`: a Peer may only run read subcommands such as `list`, `show`, `ready`. The Bash guard is a blocklist for ordinary commands, a guard for an honest model and not a sandbox. It does not see a program name built at run time (`b""r`, `$X$Y`), a script file over 64 KB or one changed after the check, an alias or function, a remote shell, or a tool other than `br`/`bd` that writes `.beads/*` (the enforcer denies the common shell writes, `sqlite3` and `git checkout/restore` on `.beads`, and a Peer's `Write`/`Edit` there). Real isolation needs an OS sandbox), accept their own work, widen scope |
+| Lead | Master (main thread) | spawn Peers, create beads, record verdicts, call `done()`, talk to the user, update `session.json` through `state-bridge.cjs` | write source code, review code, spawn the Supervisor. A prompt rule, also checked by the hook: a Master run as `--agent oh-my-beads:master` has `Edit`/`MultiEdit` denied and `Write` only under `<cwd>/.oh-my-beads/`. On a plain main thread (no `agent_type`, no `agent_id`) of an active Mr.Beads session touched within 12 h, `enforce.masterScope` decides for `Edit`/`MultiEdit` and for `Write`/`NotebookEdit` outside `.oh-my-beads/`: `warn` (default) allows with a `MASTER-SCOPE` warning, `deny` blocks, `off` is silent. The candidate void plus the Supervisor still catch what slips through |
+| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, `add` or `assign` (the enforcer denies these for every subagent, as MCP tools (also `cleanup`, `defer`, `undefer`, `sync`, `doctor`) and as `br`/`bd` CLI through `Bash`: a Peer may only run read subcommands such as `list`, `show`, `ready`. The Bash guard is a blocklist for ordinary commands, a guard for an honest model and not a sandbox. It does not see a program name built at run time (`b""r`, `$X$Y`), a script file over 64 KB or one changed after the check, an alias or function, a runner that is not on the scanned list (a quoted command for `tmux`, `screen`, `ssh`, `at`, `batch`, `su`, `parallel`, `watch`, `script`, `flock` and similar is scanned as a command line; `Monitor` is checked like `Bash`), or a tool other than `br`/`bd` that writes `.beads/*`. `.beads` is denied as a write target only (redirect, `rm`/`mv`/`tee`, the destination of `cp`, `sed -i`, `sqlite3` without `-readonly`, inline interpreter code, `git checkout/restore`), so `jq`, `cat` or `cp -r .beads /tmp/bk` still work; a Peer's `Write`/`Edit` there is denied. Read forms `br scheduler`, `br doctor` (no repair flag), `br coordination status` are allowed. If a hook hits its 5 s timeout, Claude Code lets the call run, so these gates fail open under load. Real isolation needs an OS sandbox), accept their own work, widen scope |
 
 A **disposition** in the spawn prompt (`DISPOSITION: Engineer|Architect|Reviewer|Scout|TestEngineer|TestcaseAuthor`) types the work. It is not a new agent file.
 
@@ -88,7 +88,7 @@ The hook enforces only that a plan exists and its seats returned. The Supervisor
 
 **Supervisor.** It is never spawned by Master. Three mechanisms: hook checkpoints (facts in `reviews/<id>.json` and `supervisor/<n>.facts.json`), a detached headless `claude -p --agent oh-my-beads:supervisor` run (at every `[ROUND-CLOSE]` by default, at the 3 gates when `gate` is in `supervisor.at`), and the user-run skill `/oh-my-beads:supervise`. The report is `.oh-my-beads/history/<feature>/supervisor-<n>.md`: facts, findings (P1-P3), open questions, no verdicts. Master shows the report path at the next gate and answers every P1 item.
 
-Config in `~/.oh-my-beads/config.json`: `supervisor.at` (default `["round"]`; `[]` turns it off), `supervisor.timeoutSec` (180), `supervisor.maxBudgetUsd` (1), `supervisor.bin` (`claude`), `models.supervisor` (`opus`), `enforce.doneGate` (`deny|warn|off`), `review.skipMaxFiles` (1).
+Config in `~/.oh-my-beads/config.json`: `supervisor.at` (default `["round"]`; `[]` turns it off), `supervisor.timeoutSec` (180), `supervisor.maxBudgetUsd` (1), `supervisor.bin` (`claude`), `models.supervisor` (`opus`), `enforce.doneGate` (`deny|warn|off`), `enforce.masterScope` (`deny|warn|off`, default `warn`), `review.skipMaxFiles` (1).
 
 ### Mr.Fast Flow (tiered)
 
@@ -459,6 +459,10 @@ The Executor implements the fix:
 
 **Retry:** Max 1 retry if Executor fails, then escalate to user.
 
+### Mr.Beads Resume
+
+`session-end.mjs` marks a session `active:false` (`deactivated_reason: session_ended`) and keeps its phase. On `resume` or `compact` with the same `session_id`, `session-start.mjs` sets it active again (`resumed_at`) when the mode is `mr.beads`, the phase is not terminal and the reason is `session_ended`. A cancel, a terminal phase, `startup`/`clear` or a new `session_id` stays inactive, and a live-phase session in that state gets an `OMB-STATE: INACTIVE ...` line (its gates are off).
+
 ### Mr.Fast Resume
 
 If a Mr.Fast session is interrupted (`active=true`, `mode=mr.fast`), `session-start.mjs`
@@ -647,11 +651,11 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── config.mjs                      # User config loader (models, supervisor, enforce, review keys)
 │   ├── review-state.mjs               # Per-bead review state: candidate hash, W4 transitions, done-gate evaluation
 │   ├── bash-beads.mjs                 # Bash tokenizer: finds br/bd calls and subcommands (Peer bead-write guard)
-│   ├── supervisor-launch.mjs          # Supervisor launcher: pre-flight, facts file, detached run, gate handshake
+│   ├── supervisor-launch.mjs          # Supervisor launcher: pre-flight (cached 60 s), facts file, detached run, gate handshake, `--reserve` report number
 │   ├── project-memory.mjs             # Project Memory: auto-detect tech stack, hot paths, directives, notes
 │   ├── skill-injector.mjs             # UserPromptSubmit: auto-discover and inject learned skills
 │   ├── keyword-detector.mjs            # UserPromptSubmit: keyword detection + intent classification + directive detection
-│   ├── session-start.mjs              # SessionStart: bootstrap + resume + project memory + priority context
+│   ├── session-start.mjs              # SessionStart: bootstrap + resume (restores a Mr.Beads session ended by SessionEnd) + project memory + priority context
 │   ├── pre-tool-enforcer.mjs          # PreToolUse: state-owner, bead CLI parser (`bash-beads.mjs`), done gate, review spawn, spawn rule, supervisor gate, then role tables (role from hook input agent_type)
 │   ├── post-tool-verifier.mjs         # PostToolUse: failure detection, tracking, hot paths, <remember> tags, review state (reserve, writes, W2 messages, AP counters, round-close launch)
 │   ├── post-tool-use-failure.mjs      # PostToolUseFailure: retry tracking & escalation
@@ -665,6 +669,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── using-oh-my-beads/SKILL.md      # Bootstrap & entry point (manual invocation)
 │   ├── mr-fast/SKILL.md                # Mr.Fast entry point (turbo/standard/complex paths)
 │   ├── master/SKILL.md                 # Master Orchestrator (7-phase, intent classification, phase-at-a-time)
+│   │   └── references/phase-{0..7}-*.md # Per-phase detail Master reads before each phase
 │   ├── scout/                          # Phase 1: Socratic exploration
 │   │   ├── SKILL.md                    # HARD-GATE tags, Communication Standards, Red Flags
 │   │   └── references/
@@ -712,7 +717,13 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── cancel/SKILL.md               # Cancel active session
 │   └── doctor/SKILL.md               # Diagnose workspace health
 ├── test/
-│   └── run-tests.mjs                  # Hook simulation test harness (505 tests)
+│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (579 tests)
+│   ├── helpers.mjs                    # Shared test harness and fixtures
+│   ├── run-tests.mjs                  # Hook simulation tests (388)
+│   ├── guard.test.mjs                 # Enforcer, Bash guard, done gate, candidate hash (128)
+│   ├── supervisor.test.mjs            # Supervisor launcher and gate handshake (27)
+│   ├── e2e-fix.test.mjs               # E2E-1 fixes B1-B8 and the resume x masterScope seam (28)
+│   └── docs.test.mjs                  # Checks of skill docs (8)
 ├── .oh-my-beads/                       # Project workspace (committed to repo)
 │   ├── priority-context.md             # Critical context loaded every session (max 500 chars)
 │   ├── plans/plan.md                   # Approved implementation plan
@@ -747,8 +758,8 @@ OhMyBeads/                              # Plugin root (git repo)
     │   ├── session.json                 # + feature_slug, slp.version
     │   ├── reviews/{bead-id}.json       # Per-bead review state (plan, seats, candidate, decision, AP flags)
     │   ├── hook-health.json             # msg_seen counter, polling flag
-    │   ├── supervisor.json              # Supervisor runs (status, PID, report path)
-    │   └── supervisor/{n}.{facts.json,pid,log}
+    │   ├── supervisor.json              # Supervisor runs (status, PID, report path, 60 s pre-flight cache)
+    │   └── supervisor/{n}.{facts.json,pid,log}, supervisor/{n}/transcripts/  # copies of the run's .jsonl transcripts (the only --add-dir)
     ├── tool-tracking.json               # Files modified, failures detected
     ├── subagent-tracking.json           # Spawned subagent lifecycle
     ├── checkpoint.json                  # Pre-compaction checkpoint
@@ -846,7 +857,7 @@ Users can override which model each agent role uses via `~/.oh-my-beads/config.j
     "supervisor": "opus"
   },
   "supervisor": { "at": ["round"], "timeoutSec": 180, "maxBudgetUsd": 1, "bin": "claude" },
-  "enforce": { "doneGate": "deny" },
+  "enforce": { "doneGate": "deny", "masterScope": "warn" },
   "review": { "skipMaxFiles": 1 }
 }
 ```
