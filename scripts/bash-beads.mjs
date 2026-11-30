@@ -328,12 +328,19 @@ function stdinSplit(toks, from) {
  * `~/.gitconfig` with a file tool is not seen here (Peers have no Write there; the Bash writes are the #14 class).
  */
 function gitAliasCommands(toks) {
-  if (!toks.some((x) => x.endsWith("git") && base(x) === "git")) return [];
-  // `FOO='!br close b1' git --config-env=alias.x=FOO x`: with git in the segment, any `NAME=!command` word is read as one.
-  const cmds = [];
+  // One pass: remember the words that hold a `!` (a command alias value always does) and whether `git` is a word.
+  let git = false;
+  let bang = null;
   for (let k = 0; k < toks.length; k++) {
     const t = toks[k];
-    if (t.indexOf("!") < 0) continue; // cheap filter: a command alias value always holds a `!`
+    if (t.indexOf("!") >= 0) (bang ??= []).push(k);
+    else if (!git && t.endsWith("git") && base(t) === "git") git = true;
+  }
+  // `FOO='!br close b1' git --config-env=alias.x=FOO x`: with git in the segment, any `NAME=!command` word is read as one.
+  if (!bang || !git) return [];
+  const cmds = [];
+  for (const k of bang) {
+    const t = toks[k];
     const m = /^(?:-c)?alias\.[^=\s]+=!(.*)$/is.exec(t) || /^[A-Za-z_]\w*=!(.*)$/s.exec(t);
     if (m) cmds.push(m[1]);
     else if (t[0] === "!" && k > 0 && /^alias\.[^=\s]+$/i.test(toks[k - 1])) cmds.push(t.slice(1));
