@@ -12,6 +12,8 @@
  * CLI:
  *   node supervisor-launch.mjs --run <n> [--transcript <path>]   detached wrapper (W9)
  *   node supervisor-launch.mjs --preflight [--bin <bin>]         print the pre-flight result as JSON
+ *   node supervisor-launch.mjs --reserve --state-dir <S> [--cwd <dir>]
+ *                                                                reserve the next report number (user-run supervise); prints {"n","report"} as JSON
  *
  * The wrapper spawns the `claude -p --agent oh-my-beads:supervisor ...` child, kills its
  * process group at supervisor.timeoutSec, maps the exit to a status and records it in
@@ -20,8 +22,8 @@
 
 import { spawn, spawnSync } from "child_process";
 import { randomUUID } from "crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, openSync, closeSync, accessSync, realpathSync, constants } from "fs";
-import { join, dirname, isAbsolute, delimiter } from "path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync, openSync, closeSync, accessSync, realpathSync, constants } from "fs";
+import { join, dirname, basename, isAbsolute, delimiter } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { readJson, writeJsonAtomic } from "./helpers.mjs";
 import { getSupervisorConfig, loadConfig, getModelForRole } from "./config.mjs";
@@ -43,12 +45,21 @@ export function readSupervisor(S) {
   return { next_n: 1, runs: [] };
 }
 
-/** Read-modify-write supervisor.json under the lock. Returns { ok, value }. */
+/**
+ * Read-modify-write supervisor.json under the lock. Returns { ok, value }.
+ * RR-03: the file is written only when `fn` changed something. A stale wrapper that finds nothing to
+ * do (its run is terminal, or its token no longer matches) must not write back what it read: that
+ * would bring back a supervisor.json deleted and recreated since, with the old runs and next_n. The same holds
+ * for a change made after the state dir was reset under the lock (the lock directory is gone).
+ */
 export function updateSupervisor(S, fn) {
-  return withLock(`${S}/supervisor.lock`, () => {
+  const lock = `${S}/supervisor.lock`;
+  return withLock(lock, () => {
     const sup = readSupervisor(S);
+    const before = JSON.stringify(sup);
     const value = fn(sup);
-    writeJsonAtomic(supervisorPath(S), sup);
+    // A lock directory removed under us means the state was reset (or the lock taken over): do not write the old view back.
+    if (JSON.stringify(sup) !== before && existsSync(lock)) writeJsonAtomic(supervisorPath(S), sup);
     return value;
   });
 }
@@ -101,6 +112,16 @@ export function preflight(bin) {
   const r = spawnSync(resolved, ["auth", "status"], { timeout: 2000, stdio: "ignore" });
   if (r.status === 0) return { ok: true, bin, resolved, test: "auth-status" };
   return { ok: false, bin, resolved, reason: "not logged in: `auth status` failed and neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set" };
+}
+
+/** #11: an ok pre-flight is reused for this long (the probe can take 2 s inside a 5 s hook). */
+export const PREFLIGHT_TTL_MS = 60_000;
+
+/** Cached ok pre-flight of supervisor.json for `bin`, or null. Failed probes are never cached. */
+export function cachedPreflight(sup, bin, now = Date.now()) {
+  const c = sup.preflight;
+  if (c && c.ok === true && c.bin === bin && Number.isFinite(c.at) && now - c.at >= 0 && now - c.at < PREFLIGHT_TTL_MS) return c;
+  return null;
 }
 
 // --- Stub and report helpers (W5) ---
@@ -190,6 +211,28 @@ function transcriptPaths(S, mainTranscript) {
   return [...new Set(paths)];
 }
 
+export const transcriptsDir = (S, n) => join(S, "supervisor", String(n), "transcripts");
+
+/**
+ * #10: `--add-dir` takes directories, so copy the run's transcripts (`.jsonl` files only) into
+ * `<S>/supervisor/<n>/transcripts/` and give the Supervisor that directory alone.
+ * @returns {string[]} the copied paths (missing or unreadable sources are skipped)
+ */
+export function copyTranscripts(S, n, sources) {
+  const dir = transcriptsDir(S, n);
+  const out = [];
+  sources.forEach((src, i) => {
+    try {
+      if (!String(src).endsWith(".jsonl") || !statSync(src).isFile()) return;
+      mkdirSync(dir, { recursive: true });
+      const dest = join(dir, `${i}-${basename(src)}`);
+      copyFileSync(src, dest);
+      out.push(dest);
+    } catch { /* gone or unreadable: the Supervisor lists it under Unchecked */ }
+  });
+  return out;
+}
+
 export function buildBrief({ cwd, S, n, trigger, slug, transcripts }) {
   const report = join(cwd, reportRel(slug, n));
   return [
@@ -204,9 +247,9 @@ export function buildBrief({ cwd, S, n, trigger, slug, transcripts }) {
 }
 
 /** W9 argv (without the binary). */
-export function buildArgv({ brief, pluginRoot, transcript, S, model, maxBudgetUsd }) {
+export function buildArgv({ brief, pluginRoot, transcriptsDir: tdir, S, model, maxBudgetUsd }) {
   const argv = ["-p", brief, "--agent", "oh-my-beads:supervisor", "--plugin-dir", pluginRoot];
-  if (transcript) argv.push("--add-dir", dirname(transcript));
+  if (tdir) argv.push("--add-dir", tdir);
   argv.push("--add-dir", S,
     "--strict-mcp-config",
     "--permission-mode", "dontAsk", "--permission-prompts", "none",
@@ -237,9 +280,11 @@ function runEnv(n, slug, S, token) {
 export function startRun({ cwd, S, trigger, transcript, cfg }) {
   cfg = cfg || getSupervisorConfig();
   const slug = resolveSlug(cwd, S);
-  const pf = preflight(cfg.bin);
+  const cached = cachedPreflight(readSupervisor(S), cfg.bin);
+  const pf = cached ? { ok: true, bin: cfg.bin, test: cached.test } : preflight(cfg.bin);
   const now = new Date().toISOString();
   const res = updateSupervisor(S, (sup) => {
+    if (pf.ok && !cached) sup.preflight = { ok: true, bin: cfg.bin, test: pf.test, at: Date.now() };
     let n = sup.next_n || 1;
     // A user-run /oh-my-beads:supervise report may already hold this number: never overwrite it.
     while (existsSync(join(cwd, reportRel(slug, n)))) n++;
@@ -296,6 +341,23 @@ function finishRun(cwd, S, n, { status, reason, slug, trigger, p1, token }) {
   return !!run;
 }
 
+/** Command line of `pid`: /proc (Linux), else `ps -o command=`. null when neither can be read. */
+export function childCommand(pid, procRoot = "/proc") {
+  try {
+    const c = readFileSync(`${procRoot}/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
+    if (c) return c;
+  } catch { /* no /proc: try ps */ }
+  const r = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
+  const c = r.status === 0 && typeof r.stdout === "string" ? r.stdout.trim() : "";
+  return c || null;
+}
+
+/** #9: true only when `pid` is a Supervisor child (`... --agent oh-my-beads:supervisor ...`), never a reused pid. */
+export function isSupervisorChild(pid, procRoot) {
+  const c = childCommand(pid, procRoot);
+  return !!c && c.includes("--agent oh-my-beads:supervisor");
+}
+
 /** Kill the process group (then the pid) of a run. Returns true when a signal was delivered. */
 function killChild(S, run) {
   let pid = run.pid;
@@ -303,6 +365,7 @@ function killChild(S, run) {
     try { pid = parseInt(readFileSync(join(S, "supervisor", `${run.n}.pid`), "utf8"), 10); } catch { /* none */ }
   }
   if (!(pid > 0)) return false;
+  if (!isSupervisorChild(pid)) return false; // pid reused by a foreign process, dead, or unreadable: do not kill
   for (const target of [-pid, pid]) {
     try { process.kill(target, "SIGKILL"); return true; } catch { /* not alive */ }
   }
@@ -323,6 +386,7 @@ export function killRuns(cwd, S, reason) {
 // --- Gate handshake (2.3) ---
 
 const GATE_RE = /^GATE ([123])(?: (\d+))?\b/;
+const GATE_WAIT_GRACE_MS = 5000;
 
 /** Question text of an AskUserQuestion tool_input (shape unverified, U3). */
 export function questionText(toolInput) {
@@ -379,10 +443,12 @@ export function gateCheck({ cwd, S, toolInput, transcript, cfg }) {
   if (run.status === "FAILED" && String(run.reason || "").startsWith("preflight:")) return { allow: true };
 
   if (!TERMINAL.has(run.status)) {
-    const cap = Math.ceil(cfg.timeoutSec / 20);
-    if ((run.denials || 0) >= cap) {
+    // #8: the cap is elapsed time since started_at (timeoutSec plus a grace so the wrapper's own kill wins),
+    // not a denial count. An unreadable started_at counts as elapsed: never strand the gate.
+    const startedMs = Date.parse(run.started_at);
+    if (!(Date.now() - startedMs < cfg.timeoutSec * 1000 + GATE_WAIT_GRACE_MS)) {
       killChild(S, run);
-      finishRun(cwd, S, run.n, { status: "TIMEOUT", reason: `gate wait cap of ${cap} denials reached`, slug: resolveSlug(cwd, S), trigger: run.trigger });
+      finishRun(cwd, S, run.n, { status: "TIMEOUT", reason: `gate wait cap of ${cfg.timeoutSec}s elapsed`, slug: resolveSlug(cwd, S), trigger: run.trigger });
     } else {
       updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === run.n); if (r) r.denials = (r.denials || 0) + 1; });
       return retry(run);
@@ -409,6 +475,28 @@ export function gateCheck({ cwd, S, toolInput, transcript, cfg }) {
   return { allow: true };
 }
 
+// --- Report number reservation (--reserve, user-run /oh-my-beads:supervise) ---
+
+/**
+ * #5: take the next report number under the supervisor.json lock. A number is handed out once:
+ * next_n moves past it before the lock is released, and a number whose report file exists is skipped.
+ * @returns {{ n: number, report: string } | null} null when the lock could not be taken
+ */
+export function reserveNumber(cwd, S) {
+  const slug = resolveSlug(cwd, S);
+  // The lock waits only ~100 ms; several user-run skills may race, so retry before giving up.
+  for (let i = 0; i < 30; i++) {
+    const res = updateSupervisor(S, (sup) => {
+      let n = sup.next_n || 1;
+      while (existsSync(join(cwd, reportRel(slug, n)))) n++;
+      sup.next_n = n + 1;
+      return n;
+    });
+    if (res.ok) return { n: res.value, report: reportRel(slug, res.value) };
+  }
+  return null;
+}
+
 // --- Wrapper (--run <n>) ---
 
 function argValue(argv, flag) {
@@ -427,9 +515,10 @@ function runWrapper(n, transcript) {
   if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) process.exit(0);
 
   const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT || dirname(SCRIPT_DIR);
-  const brief = buildBrief({ cwd, S, n, trigger: run.trigger, slug, transcripts: transcriptPaths(S, transcript) });
+  const copied = copyTranscripts(S, n, transcriptPaths(S, transcript));
+  const brief = buildBrief({ cwd, S, n, trigger: run.trigger, slug, transcripts: copied });
   const argv = buildArgv({
-    brief, pluginRoot, transcript, S, model: getModelForRole("supervisor"), maxBudgetUsd: cfg.maxBudgetUsd,
+    brief, pluginRoot, transcriptsDir: copied.length ? transcriptsDir(S, n) : null, S, model: getModelForRole("supervisor"), maxBudgetUsd: cfg.maxBudgetUsd,
   });
   mkdirSync(join(S, "supervisor"), { recursive: true });
   const logFd = openSync(join(S, "supervisor", `${n}.log`), "a");
@@ -467,8 +556,10 @@ function runWrapper(n, transcript) {
     process.exit(0);
   });
   if (child.pid) {
-    try { writeFileSync(join(S, "supervisor", `${n}.pid`), String(child.pid)); } catch { /* best effort */ }
-    updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === n); if (r && (!token || r.token === token)) r.pid = child.pid; });
+    // A stale wrapper (its supervisor.json was deleted and recreated, same n, new token) must not
+    // leave its pid in the new run's pid file.
+    const mine = updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === n); if (r && (!token || r.token === token)) { r.pid = child.pid; return true; } return false; });
+    if (!mine.ok || mine.value) { try { writeFileSync(join(S, "supervisor", `${n}.pid`), String(child.pid)); } catch { /* best effort */ } }
   }
   timer = setTimeout(() => {
     timedOut = true;
@@ -486,6 +577,11 @@ if (isMain()) {
   if (argv.includes("--preflight")) {
     const bin = argValue(argv, "--bin") || getSupervisorConfig().bin;
     process.stdout.write(JSON.stringify({ ...preflight(bin), at: getSupervisorConfig().at }) + "\n");
+  } else if (argv.includes("--reserve")) {
+    const S = argValue(argv, "--state-dir") || process.env.OMB_STATE_DIR;
+    const r = S ? reserveNumber(argValue(argv, "--cwd") || process.cwd(), S) : null;
+    if (!r) { process.stderr.write("reserve failed: need --state-dir <S> and the supervisor.json lock\n"); process.exit(1); }
+    process.stdout.write(JSON.stringify(r) + "\n");
   } else if (argv.includes("--run")) {
     runWrapper(parseInt(argValue(argv, "--run"), 10), argValue(argv, "--transcript"));
   }
