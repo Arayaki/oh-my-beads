@@ -16,7 +16,7 @@ import { join, dirname } from "path";
 import { createHash } from "crypto";
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync, utimesSync } from "fs";
 import {
-  __dirname, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, PROJECT_HASH, STATE_DIR, HANDOFFS_DIR,
+  __dirname, ROOT, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, PROJECT_HASH, STATE_DIR, HANDOFFS_DIR,
   setup, resetState, writeState, readState, runScript, runStateBridge,
   test, assert, assertContains, assertNotContains, blockedText, parseOutput, finish,
 } from "./helpers.mjs";
@@ -647,7 +647,7 @@ test("normal startup with no session shows only banner", () => {
   resetState();
   const { output } = runScript("session-start.mjs", { cwd: TEMP_DIR, source: "startup" });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "oh-my-beads v1.3.0 loaded", "should show banner");
+  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", `oh-my-beads v${JSON.parse(readFileSync(join(ROOT, ".claude-plugin", "plugin.json"), "utf8")).version} loaded`, "should show banner");
   assert(!(parsed?.hookSpecificOutput?.additionalContext || "").includes("ACTIVE SESSION"), "should not show active session");
 });
 
@@ -685,7 +685,7 @@ test("no first-run banner when setupVersion matches current", () => {
   // Write setup.json with current version
   writeFileSync(
     join(OMB_HOME, "setup.json"),
-    JSON.stringify({ setupCompleted: new Date().toISOString(), setupVersion: "1.3.0" })
+    JSON.stringify({ setupCompleted: new Date().toISOString(), setupVersion: JSON.parse(readFileSync(join(ROOT, ".claude-plugin", "plugin.json"), "utf8")).version })
   );
   const { output } = runScript("session-start.mjs", { cwd: TEMP_DIR, source: "startup" });
   const parsed = parseOutput(output);
@@ -4996,7 +4996,7 @@ test("Bash tool_response object {stdout, stderr} is scanned for failures", () =>
   writeState(ACTIVE());
   const { output } = runScript("post-tool-verifier.mjs", {
     cwd: TEMP_DIR, tool_name: "Bash", tool_input: { command: "npx tsc" },
-    tool_response: { stdout: "", stderr: "src/a.ts: error TS2304: Cannot find name", interrupted: false, isImage: false },
+    tool_response: { stdout: "", stderr: "src/a.ts: error TS2304: Cannot find name", interrupted: false, isImage: false, exit_code: 2 },
   });
   assertContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "Tool failure detected", "object response");
 });
