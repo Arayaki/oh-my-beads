@@ -1,9 +1,9 @@
 # Closed list: PR #2 follow-ups #1-#23 and E2E-1 bugs B1-B8
 
-Branch `feat/followups-e2e` (PR #3, base `main`). Code head before this docs commit: `283b847`.
+Branch `feat/followups-e2e` (PR #3, base `main`). Code head before this docs commit: `6aee810`.
 PR #2 is merged, so its follow-up list is not edited. This file replaces it.
 
-**Tally.** 23 follow-up rows: 17 fixed, 2 part fixed + rest closed (#6, #16), 4 closed (#14, #20, #22, #23). 8 bug rows: 7 fixed (B1, B2, B4-B8), 1 closed (B3). Plus 1 E2E-2 blocker, BUG-1 (fixed, below the B8 row). Total 32 rows, none missing.
+**Tally.** 23 follow-up rows: 17 fixed, 2 part fixed + rest closed (#6, #16), 4 closed (#14, #20, #22, #23). 8 bug rows: 7 fixed (B1, B2, B4-B8), 1 closed (B3). Plus 1 E2E-2 blocker, BUG-1 (fixed, below the B8 row). Plus 3 residual rows found by the last check, F1-F3 (open, section 6). Total 35 rows, none missing.
 
 **How the evidence was checked.** The test files `e2e-fix`, `docs`, `guard` and `supervisor` were run against the code of `3ebb526` (the base of the lanes) in a detached worktree. Result on that old code: `e2e-fix` 18 of 28 FAIL, `docs` 7 of 8 FAIL, `guard` 13 of 128 FAIL, `supervisor` 9 of 27 FAIL. Every test name below was found with `grep` in `test/*.mjs`. A name ending in `...` is a prefix of a longer name (the full name has a backtick or a `|` that does not fit a table cell). A test named as "pin" passes on the old code on purpose: it holds a behavior that must not change.
 
@@ -73,3 +73,21 @@ Report names below (`lane-g-report.md` and the like) are in the owner checkout, 
 - B1: the enforcer denies `br close` / `done` when the session mode is unknown (today an inactive session is only announced by the `OMB-STATE: INACTIVE` line).
 - `doctor` Step B1 still reads the legacy `{cwd}/.oh-my-beads/state/session.json`.
 - `Monitor` was never checked in a live Claude Code run. The fix (#16b) rests on the docs and on simulated hook input.
+
+## 6. Residuals after the last fix pass (no more fix rounds)
+
+The check of pass 2 (`pr3-fix2-verify.md`, head `6aee810`) found P1=0, P2=2, P3=1. By the owner's rule, anything found after this pass is a residual: it is listed here and in the PR body, and not fixed in PR #3. None is a regression: F1 and F2 also allow on `2c856ec`.
+
+| ID | Residual | Rating | Status | Where |
+|----|----------|--------|--------|-------|
+| F1 | `env -S` value split on a real LF, VT, FF or CR inside the quotes (`env -S 'br<LF>close b1'`) is not read as one command line. `$'...'` escapes (`env -S $'br\nclose b1'`) are the closed #14 class (`bash -c $'br\x20close b1'` also passes on `2c856ec`). A real TAB or space is denied; `\t` as backslash text is correctly allowed. Fix when reopened: in `envSplitLine` turn `[\n\v\f\r]` in the value into a blank before the scan. | P2 | open residual | `pr3-fix2-verify.md`, Findings, F1; code `scripts/bash-beads.mjs` `envSplitLine` |
+| F2 | `crontab -- evil.cron`, `crontab -u me -- evil.cron`, `nohup crontab -- evil.cron` are allowed. The option loop stops at `--`, but for `crontab` the file comes after it. Fix when reopened: on `--` take the next word as the file. | P2 | open residual | `pr3-fix2-verify.md`, Findings, F2; code `scripts/bash-beads.mjs` crontab/at option loop |
+| F3 | The real `at`, `batch` and `crontab` binaries cannot be used as an oracle on the check host (lockfile permission, PAM). Their expected results come from the `at(1)` and `crontab(1)` option rules, not from a run. A check gap, not a plugin defect. | P3 | open (check gap) | `pr3-fix2-verify.md`, Findings, F3, and "What I could not check" |
+
+Other residuals, not counted in the tally above:
+
+- PR3V-06 (P3): stdin and variable-path forms of the at/crontab file checks (`crontab - < f`, `cat f | at now`, `at -f $PWD/f now`, a path with a space). Same class as the closed #14. `pr3-fix-verify.md`, PR3V-06.
+- E2E-2 BUG-2 to BUG-5 (not blocking): `omb` keyword overridden by "Mr.Fast" in a negation; a seat verdict sent with `SendMessage` is not counted; nothing checks that Phase 6.5 and the batch verifier ran before Phase 7; the Worker deliverable check reads the wrong `tool-tracking.json`. `e2e-2-report.md`, section 5.
+- PR3-03 to PR3-07 from the PR review: Master skill points at phase files by a project-relative path (P2); git alias carries a command line past the guard (P3); read-only `br vcs-status` and `br gate list` still denied (P3); the `.beads` file-tool guard is lexical, so an existing symlink passes (P3); two fail-before tests fail only because an export is missing (P3). `pr3-review.md`, Findings.
+- The parked items in section 5.
+
