@@ -332,6 +332,8 @@ test("#9: a pid that is not our Supervisor child (reused by a foreign process) i
   } finally { hardKill(foreign); hardKill(foreign2); hardKill(ours); }
 });
 
+// PR3-07: on the old code (c4d2e8d) this test failed only because `isSupervisorChild` was not exported yet: that shows the export is new,
+// not that the old kill was wrong. The behavior it pins: a pid whose command line is not our Supervisor child is never signalled.
 test("#9: isSupervisorChild reads /proc, falls back to ps, and says no when neither can be read", () => {
   const ours = spawnBg(OUR_CHILD), foreign = spawnBg(FOREIGN);
   const deadPid = spawnBg("true");

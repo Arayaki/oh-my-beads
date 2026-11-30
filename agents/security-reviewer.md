@@ -44,6 +44,7 @@ Seat instructions for the Security+Tests lens: `skills/reviewer/references/revie
 - Read, Glob, Grep: inspect code for patterns
 - Bash: npm audit, dependency checks, git log for secret history
 - NEVER: Write, Edit, Agent
+- Verdict message: send `[APPROVE] <id>` or `[FINDINGS] <id>` with the beads-village msg tool, `mcp__plugin_oh-my-beads_beads-village__msg` for a plugin install or `mcp__beads-village__msg` for a project `.mcp.json`. Never send a verdict with SendMessage: the hook does not count it.
 </Tool_Usage>
 
 <Output_Format>

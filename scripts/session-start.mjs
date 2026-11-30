@@ -298,7 +298,7 @@ process.stdin.on("end", () => {
     // Gates (CLOSE-BYPASS, DONE-GATE, SPAWN-RULE) only run for an active session: say loudly that they are off.
     parts.push(
       `OMB-STATE: INACTIVE session_id=${sessionId} phase=${ownState.current_phase} reason=${ownState.deactivated_reason || "none"} ` +
-      `(source=${source}). Mr.Beads gates are OFF for this session. Say "omb" to resume it or "cancel omb" to drop it.`
+      `(source=${source}). Mr.Beads gates are OFF for this session. Resume it with \`claude --continue\` (same session) or say "cancel omb" to drop it.`
     );
   }
   parts.push(`Modes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'`);

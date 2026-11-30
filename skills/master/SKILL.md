@@ -141,7 +141,7 @@ If you'd prefer the full Mr.Beads workflow, let me know and I'll proceed."
 Set session.json → `active: false` and STOP. Do not continue to Phase 0.
 
 **Simple → Compressed path:**
-Skip Phase 0 and Phase 1 entirely (but still write `feature_slug` and `slp` to session.json, see Phase 0 Step 0.4 in `skills/master/references/phase-0-memory.md`).
+Skip Phase 0 and Phase 1 entirely (but still write `feature_slug` and `slp` to session.json, see Phase 0 Step 0.4 in `${CLAUDE_SKILL_DIR}/references/phase-0-memory.md`).
 Jump to Phase 2 with inline planning:
 - Master writes a brief 1-paragraph plan (no Architect spawn needed)
 - Present plan at HITL Gate 2 for user approval
@@ -153,7 +153,7 @@ Jump to Phase 2 with inline planning:
 0. **Phase 0: Load Institutional Memory**
    *(Complex path only — skipped for simple path)*
 
-   Before Phase 0 read `skills/master/references/phase-0-memory.md`. Build LEARNINGS_CONTEXT from `critical-patterns.md` and
+   Before Phase 0 read `${CLAUDE_SKILL_DIR}/references/phase-0-memory.md`. Build LEARNINGS_CONTEXT from `critical-patterns.md` and
    domain greps, then write `feature_slug` and `slp` to session.json through `state-bridge.cjs` (Step 0.4).
 
 1. **Phase 1: Requirements & Clarification (Two-Spawn Pattern)**
@@ -165,8 +165,8 @@ Jump to Phase 2 with inline planning:
    You MUST spawn Peers via the Agent tool. If you find yourself reading source code, STOP and spawn one instead.
    </HARD-GATE>
 
-   Before Phase 1 read `skills/master/references/phase-1-requirements.md` (Explorers map, Scout explores, Master runs Q&A,
-   Scout synthesizes). The Q&A loop protocol is `skills/master/references/phase1-qa-loop.md`.
+   Before Phase 1 read `${CLAUDE_SKILL_DIR}/references/phase-1-requirements.md` (Explorers map, Scout explores, Master runs Q&A,
+   Scout synthesizes). The Q&A loop protocol is `${CLAUDE_SKILL_DIR}/references/phase1-qa-loop.md`.
 
    <HARD-GATE>
    **ONE question per AskUserQuestion call, never batched.** The `questions` array holds exactly one entry. Ask the
@@ -185,9 +185,9 @@ Jump to Phase 2 with inline planning:
    You MUST spawn an Architect subagent via the Agent tool for complex path planning.
    </HARD-GATE>
 
-   Before Phase 2 read `skills/master/references/phase-2-planning.md` (Architect spawn, simple-path inline plan, plan persistence).
+   Before Phase 2 read `${CLAUDE_SKILL_DIR}/references/phase-2-planning.md` (Architect spawn, simple-path inline plan, plan persistence).
    **HITL Gate 2:** first line `GATE 2` (a revision writes `GATE 2 <revision>`, max 3; protocol in
-   `skills/master/references/plan-revision.md`). After approval write `.oh-my-beads/plans/plan.md` and `.oh-my-beads/plan.md`.
+   `${CLAUDE_SKILL_DIR}/references/plan-revision.md`). After approval write `.oh-my-beads/plans/plan.md` and `.oh-my-beads/plan.md`.
 
    Update session.json: `current_phase: "phase_2_planning"` → `current_phase: "phase_3_decomposition"`
 
@@ -199,14 +199,14 @@ Jump to Phase 2 with inline planning:
    You MUST spawn an Architect subagent via the Agent tool to propose beads.
    </HARD-GATE>
 
-   Before Phase 3 read `skills/master/references/phase-3-decomposition.md` (`init`, Architect proposes, Master `add()`s each bead
+   Before Phase 3 read `${CLAUDE_SKILL_DIR}/references/phase-3-decomposition.md` (`init`, Architect proposes, Master `add()`s each bead
    with `Risk:` and `Disposition:` lines, `Is-Final-Phase`, graph check).
 
    Update session.json: `current_phase: "phase_3_decomposition"` → `current_phase: "phase_4_validation"`
 
 4. **Phase 4: Validation & Approval**
 
-   Before Phase 4 read `skills/master/references/phase-4-validation.md`. Invoke `oh-my-beads:validating`.
+   Before Phase 4 read `${CLAUDE_SKILL_DIR}/references/phase-4-validation.md`. Invoke `oh-my-beads:validating`.
    **HITL Gate 3:** first line `GATE 3 <phase>`; the user chooses Sequential or Parallel.
 
    Update session.json: `current_phase: "phase_4_validation"` → `current_phase: "phase_5_execution"`
@@ -233,7 +233,7 @@ Jump to Phase 2 with inline planning:
    This file survives context compaction and enables session recovery.
    </HARD-GATE>
 
-   Before Phase 5 read `skills/master/references/phase-5-execution.md` (sequential loop, Worker spawn, parallel mode via
+   Before Phase 5 read `${CLAUDE_SKILL_DIR}/references/phase-5-execution.md` (sequential loop, Worker spawn, parallel mode via
    `oh-my-beads:swarming`). Even in parallel mode write `worker-{bead-id}.md` first.
 
    Update session.json: `current_phase: "phase_5_execution"` → `current_phase: "phase_6_review"`
@@ -272,14 +272,14 @@ Jump to Phase 2 with inline planning:
    The hook allows it when a plan exists, `Reason` is not empty and the candidate still matches. Never use `br close`.
    A bead that reserved paths with code behavior is not R0: use R1 or higher.
 
-   Before Phase 6 and Phase 6.5 read `skills/master/references/phase-6-review.md` (per-bead flow, verdict messages,
+   Before Phase 6 and Phase 6.5 read `${CLAUDE_SKILL_DIR}/references/phase-6-review.md` (per-bead flow, verdict messages,
    CHANGES_REQUESTED path, batch verification, Phase 6.5 seats, findings beads, `[ROUND-CLOSE]` and the loop-back check).
    After every phase update session.json: `current_phase: "phase_3_decomposition"` (loop back, increment the phase counter)
    when `is_final_phase` is false, else `current_phase: "phase_7_summary"`.
 
 7. **Phase 7: Final Summary & Compounding**
 
-   Before Phase 7 read `skills/master/references/phase-7-summary.md`. Check closure with `br list --json`, not only
+   Before Phase 7 read `${CLAUDE_SKILL_DIR}/references/phase-7-summary.md`. Check closure with `br list --json`, not only
    `ls(status="open")`; write WRAP-UP.md; run `oh-my-beads:compounding`; set session.json `active: false`, `current_phase: "complete"`.
 
 </Steps>
@@ -307,7 +307,7 @@ so the agent definition (tools, maxTurns, effort) applies.
 </Tool_Usage>
 
 <Examples>
-See `skills/master/references/examples.md` for Good/Bad orchestration examples.
+See `${CLAUDE_SKILL_DIR}/references/examples.md` for Good/Bad orchestration examples.
 </Examples>
 
 <Escalation_And_Stop_Conditions>
@@ -345,5 +345,5 @@ See `skills/master/references/examples.md` for Good/Bad orchestration examples.
 </Final_Checklist>
 
 <Advanced>
-See `skills/master/references/advanced.md` for State Transitions (phase state values and handoff template), Sub-Agent Context Isolation, the Phase-at-a-Time Loop, and Error Recovery. Read it when updating `session.json` at a phase transition or recovering from an error.
+See `${CLAUDE_SKILL_DIR}/references/advanced.md` for State Transitions (phase state values and handoff template), Sub-Agent Context Isolation, the Phase-at-a-Time Loop, and Error Recovery. Read it when updating `session.json` at a phase transition or recovering from an error.
 </Advanced>

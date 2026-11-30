@@ -87,6 +87,8 @@ test("B1: source=startup and source=clear do not restore, and print a loud OMB-S
     assert(getSession(SID).active === false, `${source}: stays inactive`);
     assertContains(ctx, `OMB-STATE: INACTIVE session_id=${SID} phase=phase_3_decomposition reason=session_ended`, source);
     assertContains(ctx, "gates are OFF", source);
+    assertContains(ctx, "claude --continue", `${source}: names the real resume`);
+    assertNotContains(ctx, 'Say "omb"', `${source}: saying "omb" does not restore the gates`);
   }
 });
 
