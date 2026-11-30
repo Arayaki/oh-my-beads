@@ -59,24 +59,30 @@ is refused unless Master recorded `ACCEPT` for a frozen candidate. Mr.Fast is un
    If fails: STOP. Tell user to install beads_village MCP server.
 
 2. **Check for Active Session**
-   Read `.oh-my-beads/state/session.json`:
-   - If `active: true`: Ask user — Resume, Restart, or Cancel?
+   Session state lives in the hook-owned state directory (`~/.oh-my-beads/projects/<hash>/sessions/<id>/session.json`),
+   not in the repo. `<id>` is the `session_id` in the line `OMB-STATE: session_id=<id> dir=<S>` of the session-start context.
+   Read it with `state-bridge.cjs` (never Read/Write the file directly; the hook denies a write there):
+   ```
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" read --session-id <id>
+   ```
+   - If `data.active` is `true`: Ask user — Resume, Restart, or Cancel?
    - If no active session or `active: false`: proceed to new session.
 
 3. **Create Runtime Directories** (if missing)
    ```
-   .oh-my-beads/state/
    .oh-my-beads/plans/
    .oh-my-beads/handoffs/
    .oh-my-beads/history/
    ```
 
 4. **Initialize Session State**
-   Write `state/session.json`:
+   Write the session state with `state-bridge.cjs` (`active` is set only with `--active`, not inside `--data`):
+   ```
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_1_exploration --active true --session-id <id> --data '<json below>'
+   ```
+   `--data`:
    ```json
    {
-     "active": true,
-     "current_phase": "phase_1_exploration",
      "feature_slug": "<slug-from-request>",
      "team_name": "oh-my-beads",
      "execution_mode": null,
@@ -101,7 +107,8 @@ is refused unless Master recorded `ACCEPT` for a frozen candidate. Mr.Fast is un
 - `mcp__beads-village__status()` — validate MCP availability
 - `mcp__beads-village__init()` — initialize the team workspace
 - `mcp__beads-village__doctor()` — if init fails, diagnose and retry
-- `Read` / `Write` — session state files only
+- `Bash` — `state-bridge.cjs` for session.json (`read`, `write`, `clear`)
+- `Read` / `Write` — `.oh-my-beads/` plan, handoff and history files only
 - `Skill` — load oh-my-beads:master for handoff
 - `AskUserQuestion` — session resume decisions
 </Tool_Usage>
@@ -125,13 +132,13 @@ Why bad: Trivial fix. Oh-My-Beads is overkill — just fix it directly.
 
 <Escalation_And_Stop_Conditions>
 - beads_village MCP not found: STOP, report installation instructions
-- Corrupt session.json: Delete file, warn user, start fresh
+- Corrupt session.json: run `state-bridge.cjs clear --session-id <id>`, warn user, start fresh
 - init() fails after doctor() retry: STOP, report to user
 </Escalation_And_Stop_Conditions>
 
 <Final_Checklist>
 - [ ] beads_village MCP responds to status()
-- [ ] Session state written to .oh-my-beads/state/session.json
+- [ ] Session state written through `state-bridge.cjs` (state dir `~/.oh-my-beads/projects/<hash>/sessions/<id>/`)
 - [ ] beads_village initialized with team="oh-my-beads"
 - [ ] Master skill loaded with user request context
 </Final_Checklist>
@@ -158,13 +165,13 @@ Why bad: Trivial fix. Oh-My-Beads is overkill — just fix it directly.
 | Error | Action |
 |-------|--------|
 | beads_village not found | Stop. Tell user to install. |
-| Corrupt session.json | Delete, start fresh, warn user. |
+| Corrupt session.json | `state-bridge.cjs clear --session-id <id>`, start fresh, warn user. |
 | Missing directories | Create silently. |
 | init() fails | `doctor()` → retry → report if still fails. |
 
 ## Resume Flow
 
-1. Read `state/session.json` for current phase
+1. Run `state-bridge.cjs read --session-id <id>` for the current phase
 2. Read latest `handoffs/<phase>.md`
 3. Re-init beads_village
 4. Query bead status: `mcp__beads-village__ls(status="all")`

@@ -176,6 +176,28 @@ The command prints one JSON line: `{"ok":true|false,"bin":"...","test":"auth-sta
 - `ok: false`: WARN with `reason` (binary not found, or not logged in). Fix: install or log in to `claude`, or set `supervisor.bin` in `~/.oh-my-beads/config.json`, or turn the Supervisor off with `supervisor.at = []`.
 - Also report `supervisor.at` (default `["round"]`; `[]` is off; `gate` is opt-in) from the same JSON (`at`).
 
+### Step A11: Check the beads Server Name Matches the Hook Matcher
+
+The PreToolUse hook (`hooks/hooks.json`) fires on tool names that match `Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|AskUserQuestion|mcp__.*beads.*`.
+An MCP tool is named `mcp__<server>__<tool>`, so the **server name must contain `beads`**. A beads server with another
+name (for example `bv`, `tasks` or `village`) is not seen by the hook: `done()`, `add()` and `msg()` run with no done gate,
+no bead-authority check and no `[REVIEW-PLAN]`/`[ACCEPT]` tracking.
+
+```bash
+claude mcp list
+```
+Also read the tool names you have (`mcp__<server>__status`, `__ls`, `__done`, `__reservations`) and any `.mcp.json`
+at the project root and `~/.claude.json`.
+- Every server that provides the beads tools (`status`, `init`, `ls`, `claim`, `done`, `reservations`, `msg`) has `beads` in its name
+  (`plugin:oh-my-beads:beads-village` and `beads-village` both do): PASS
+- A server that provides those tools has no `beads` in its name: ERROR, "server `<name>` is not covered by the hook matcher
+  `mcp__.*beads.*`; the done gate and bead-authority checks do not run for it".
+
+**Fix to tell the user:** rename the server so the name contains `beads`. Remove the entry (`claude mcp remove <name>`, or
+delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y beads-village`, or the
+`mcpServers` key in `.mcp.json`), or use the plugin's own server. Then run `/reload-plugins` and rerun 'doctor omb'.
+Do not edit the plugin's `hooks/hooks.json` in the plugin cache: an update overwrites it.
+
 ---
 
 ## Section B: Session Diagnostics
@@ -244,6 +266,27 @@ Read from system-level path:
 - If `escalated` is true: WARN — "Tool failure escalated (retry_count={N})"
 - If `retry_count` > 3: WARN — "High retry count for {tool_name}"
 
+### Step B6: Check Hook Health (`gate-blind`)
+
+Read the session's hook health file:
+```
+~/.oh-my-beads/projects/{hash}/sessions/<session_id>/hook-health.json
+```
+`<session_id>` is the `session_id` in the `OMB-STATE: session_id=<id> dir=<S>` line of the session-start context; `<S>` is the
+directory that holds the file. `{hash}` is as in Step B1. Fields: `msg_seen` (number of beads `msg()` calls the PostToolUse hook has
+seen) and `facts` (a list).
+
+- No `gate-blind` in `facts`: PASS
+- `gate-blind` in `facts`: WARN. `pre-tool-enforcer.mjs` writes it when `done()` is called while `msg_seen` is `0`. The hook has
+  never seen a `msg()`, so the done gate cannot tell whether a `[REVIEW-PLAN]` or `[ACCEPT]` was sent. It only warns (it does not
+  deny) for the main thread, so a bead can close without a review. A subagent is still denied.
+
+**What to tell the user:** the done gate is blind in this session. Likely causes: (1) Master closed a bead without ever sending
+`[REVIEW-PLAN]`/`[ACCEPT]` through `msg()`; (2) the beads MCP server name has no `beads` in it, so hooks miss its tools (run Step A11);
+(3) the plugin hooks did not load (Step A2). Ask Master to send `[REVIEW-PLAN] <id>` for the open beads and review them before
+the next `done()`, fix the cause, then restart the session so the counter begins again. Setting `enforce.doneGate` to `deny` in
+`~/.oh-my-beads/config.json` does not help while the gate is blind.
+
 ---
 
 ## Step Final: Report & Recommend
@@ -267,6 +310,7 @@ Present a structured health report:
 | A8 | Scripts syntax | OK/ERROR | <details> |
 | A9 | Version consistency | OK/WARN | v{version} |
 | A10 | Supervisor pre-flight | OK/WARN | which test passed, `supervisor.at` |
+| A11 | beads server name vs hook matcher | OK/ERROR | server names, matcher `mcp__.*beads.*` |
 
 ### Session Diagnostics
 | # | Check | Status | Details |
@@ -276,6 +320,7 @@ Present a structured health report:
 | B3 | File locks | OK/WARN | <details> |
 | B4 | Subagent tracking | OK/WARN | <details> |
 | B5 | Tool error state | OK/WARN | <details> |
+| B6 | Hook health (`gate-blind`) | OK/WARN | `msg_seen`, `facts` |
 
 ### Recommendations
 1. <action to fix issues>
@@ -294,9 +339,9 @@ If critical session issues found, recommend `cancel omb` as last resort for sess
 </Steps>
 
 <Tool_Usage>
-- Read: Check state files, CLAUDE.md, plugin.json, marketplace.json, setup.json
+- Read: Check state files, `hook-health.json`, CLAUDE.md, plugin.json, marketplace.json, setup.json
 - Glob: Verify directory structure, find scripts
-- Bash: Run `node --check` on scripts, `node --version`, `claude plugin list --json`, `printenv`
+- Bash: Run `node --check` on scripts, `node --version`, `claude plugin list --json`, `claude mcp list`, `printenv`
 - mcp__plugin_oh-my-beads_beads-village__status / __doctor / __reservations (or the legacy `mcp__beads-village__*` names): connectivity, health, file locks
 - AskUserQuestion: Offer auto-repair via setup wizard
 </Tool_Usage>
