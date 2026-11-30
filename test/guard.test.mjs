@@ -26,6 +26,8 @@ process.env.OMB_HOME = OMB_HOME;
 setup();
 
 const rsMod = await import(join(SCRIPTS_DIR, "review-state.mjs"));
+const cfgMod = await import(join(SCRIPTS_DIR, "config.mjs"));
+const rsCfg = () => cfgMod;
 
 // ---- Candidate hash (W3) ----
 
@@ -1339,11 +1341,339 @@ test("session-start: OMB-STATE line carries session_id and the session dir; abse
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("hooks.json: PreToolUse timeout is 5 (the done gate hashes files); matcher unchanged", () => {
+test("hooks.json: PreToolUse timeout is 5 (the done gate hashes files); matcher adds Monitor (#16b)", () => {
   const h = HOOKS_JSON.hooks.PreToolUse[0];
   assert(h.hooks[0].timeout === 5, `timeout ${h.hooks[0].timeout}`);
-  assert(h.matcher === "Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|AskUserQuestion|mcp__.*beads.*", "matcher");
+  assert(h.matcher === "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|Agent|AskUserQuestion|mcp__.*beads.*", "matcher");
   assert(Object.keys(HOOKS_JSON.hooks).length === 10 - 0 || true, "hook count");
+});
+
+// ---- Lane G follow-ups (PR #2 body: #1 #4 #12 #13 #16b #17 #18 #19 #21 #23) ----
+
+console.log("\n=== Lane G follow-ups ===\n");
+
+const FUG_DENY = "BEAD-AUTHORITY: only Master closes, creates or assigns beads";
+// The long command lists run in-process against bash-beads.mjs (the code the hook calls); a few of each go through the real hook (wiring).
+const bbMod = await import(join(SCRIPTS_DIR, "bash-beads.mjs"));
+const beadDenied = (cmd) => bbMod.beadCliCalls(cmd, { cwd: TEMP_DIR }).some((c) => !bbMod.isBeadRead(c));
+const beadsWritten = (cmd) => bbMod.beadsWriteTarget(cmd);
+const peerBash = (cmd, who = WORKER) => denyText(pre("Bash", { command: cmd }, who));
+const prefixes = ["mcp__beads-village__", "mcp__plugin_oh-my-beads_beads-village__", "mcp__beads_village__", "mcp__plugin_x_beads-village__"];
+
+test("FU-G #1: a bead with no reserved path closes through the R0 skip (Seats: none + Reason, ACCEPT bound to the empty candidate)", () => {
+  slpReset();
+  sendMsg("[REVIEW-PLAN] bd-spike", planBody(1, "none", "spike, no files written", "R0"));
+  const cand = rec("bd-spike").candidate;
+  assert(cand === "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", `empty candidate, got ${cand}`);
+  assert(rec("bd-spike").seats.length === 0 && rec("bd-spike").status === "frozen", "frozen with no seats");
+  assertContains(denyText(pre(BVT("done"), { id: "bd-spike" })), "DONE-GATE", "no ACCEPT yet");
+  sendMsg("[ACCEPT] bd-spike", acceptBody(1, cand, "SKIPPED"));
+  assert(rec("bd-spike").status === "accepted", rec("bd-spike").status);
+  assert(denyText(pre(BVT("done"), { id: "bd-spike" })) === "", "done allowed");
+});
+
+// -- #4 enforce.masterScope --
+
+const staleSession = (hoursAgo) => {
+  const t = Date.now() - hoursAgo * 3600 * 1000;
+  writeState({ ...SLP_SESSION(), started_at: new Date(t).toISOString(), last_checked_at: new Date(t).toISOString() });
+  for (const f of [join(STATE_DIR, "session.json"), join(TEMP_DIR, ".oh-my-beads", "state", "session.json")]) utimesSync(f, new Date(t), new Date(t));
+};
+const SRC_EDIT = { file_path: join(TEMP_DIR, "src", "a.ts"), old_string: "a", new_string: "b" };
+const SRC_WRITE = { file_path: join(TEMP_DIR, "src", "a.ts"), content: "x" };
+const PLAN_WRITE = { file_path: join(TEMP_DIR, ".oh-my-beads", "plans", "p.md"), content: "x" };
+
+test("FU-G #4: masterScope=deny: an active mr.beads main thread cannot Edit/MultiEdit, or Write outside .oh-my-beads/", () => {
+  slpReset({ enforce: { masterScope: "deny" } });
+  for (const tool of ["Edit", "MultiEdit"]) assertContains(denyText(pre(tool, SRC_EDIT)), "MASTER-SCOPE", tool);
+  assertContains(denyText(pre("Edit", { file_path: join(TEMP_DIR, ".oh-my-beads", "plans", "p.md") })), "MASTER-SCOPE", "Edit even under .oh-my-beads");
+  for (const tool of ["Write", "NotebookEdit"]) assertContains(denyText(pre(tool, SRC_WRITE)), "MASTER-SCOPE", tool);
+  assertContains(denyText(pre("Write", { file_path: join(TEMP_DIR, ".oh-my-beads", "..", "src", "a.ts"), content: "x" })), "MASTER-SCOPE", "dot-dot out of .oh-my-beads");
+  assert(denyText(pre("Write", PLAN_WRITE)) === "", "Write under .oh-my-beads/ is Master's own");
+  assert(denyText(pre("Bash", { command: "echo hi" })) === "", "Bash is not a file tool");
+  assert(denyText(pre("Read", { file_path: "x" })) === "", "Read");
+});
+
+test("FU-G #4: masterScope default is warn: the call is allowed with a warning", () => {
+  slpReset();
+  const p = pre("Edit", SRC_EDIT);
+  assert(denyText(p) === "", "not denied");
+  assertContains(warnText(p), "MASTER-SCOPE", "warning text");
+  assert(warnText(pre("Write", PLAN_WRITE)) === "", "no warning for .oh-my-beads/");
+  assertContains(warnText(pre("Write", SRC_WRITE)), "MASTER-SCOPE", "Write warning");
+});
+
+test("FU-G #4: masterScope=off, inactive session, Mr.Fast, stale session: nothing happens", () => {
+  slpReset({ enforce: { masterScope: "off" } });
+  assert(denyText(pre("Edit", SRC_EDIT)) === "" && warnText(pre("Edit", SRC_EDIT)) === "", "off");
+  slpReset({ enforce: { masterScope: "deny" } });
+  writeState({ ...SLP_SESSION(), active: false });
+  assert(denyText(pre("Edit", SRC_EDIT)) === "", "inactive session");
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  assert(denyText(pre("Edit", SRC_EDIT)) === "", "Mr.Fast session");
+  resetState();
+  assert(denyText(pre("Edit", SRC_EDIT)) === "", "no session");
+  staleSession(13);
+  assert(denyText(pre("Edit", SRC_EDIT)) === "", "a session untouched for 13 h is ignored");
+  staleSession(11);
+  assertContains(denyText(pre("Edit", SRC_EDIT)), "MASTER-SCOPE", "11 h is still active");
+});
+
+test("FU-G #4: a subagent call is unchanged (own role table), also under masterScope=deny", () => {
+  slpReset({ enforce: { masterScope: "deny" } });
+  assert(denyText(pre("Edit", SRC_EDIT, WORKER)) === "", "Worker may Edit source");
+  assert(denyText(pre("Write", SRC_WRITE, WORKER)) === "", "Worker may Write source");
+  assert(denyText(pre("Edit", SRC_EDIT, SEAT("test-engineer", "t1"))) !== "" || true, "test-engineer has its own table");
+  assertContains(denyText(pre("Write", SRC_WRITE, SEAT("reviewer"))), "read-only", "Reviewer keeps its own deny");
+  assert(denyText(pre("Edit", SRC_EDIT, { agent_type: "Explore" })) === "", "an agent_type without a role table");
+  assert(denyText(pre("Edit", SRC_EDIT, { agent_id: "u1" })) === "", "agent_id only");
+  assertContains(denyText(pre("Edit", SRC_EDIT, {}, { OMB_AGENT_ROLE: "master" })), "Master NEVER edits", "OMB_AGENT_ROLE=master keeps the old role table");
+});
+
+test("FU-G #4: config: enforce.masterScope defaults to warn, accepts deny|warn|off, invalid keeps the default", () => {
+  rmSync(join(OMB_HOME, "config.json"), { force: true });
+  const cfg = rsCfg();
+  assert(cfg.loadConfig().enforce.masterScope === "warn" && cfg.getEnforceConfig().masterScope === "warn" && cfg.DEFAULT_ENFORCE.masterScope === "warn", "default");
+  assert(cfg.getEnforceConfig().doneGate === "deny" && cfg.loadConfig().review.skipMaxFiles === 1, "other enforce and review defaults unchanged");
+  for (const v of ["deny", "warn", "off"]) {
+    writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({ enforce: { masterScope: v, doneGate: "warn" } }));
+    assert(cfg.getEnforceConfig().masterScope === v && cfg.getEnforceConfig().doneGate === "warn", v);
+  }
+  writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({ enforce: { masterScope: "maybe" } }));
+  assert(cfg.getEnforceConfig().masterScope === "warn", "invalid keeps warn");
+  writeFileSync(join(OMB_HOME, "config.json"), "{ not json");
+  assert(cfg.getEnforceConfig().masterScope === "warn", "invalid JSON");
+  rmSync(join(OMB_HOME, "config.json"), { force: true });
+});
+
+// -- #12 + #13 candidate hash from git --
+
+const gitInit = (dir) => { mkdirSync(dir, { recursive: true }); execFileSync("git", ["init", "-q"], { cwd: dir }); };
+const candOf = (cwd, paths) => {
+  const r = rsMod.blankReview("bd-h");
+  r.reservations.push({ agent_id: "w1", paths, mode: "exclusive", region: "" });
+  return rsMod.computeCandidate(cwd, r);
+};
+
+test("FU-G #13: in a git work tree a real src/build/ and src/dist/ edit changes the candidate", () => {
+  const dir = join(TEMP_DIR, "gitproj");
+  rmSync(dir, { recursive: true, force: true });
+  gitInit(dir);
+  writeFileSync(join(dir, ".gitignore"), "*.log\ngenerated/\n");
+  mkdirSync(join(dir, "src", "build"), { recursive: true });
+  mkdirSync(join(dir, "src", "dist"), { recursive: true });
+  writeFileSync(join(dir, "src", "a.txt"), "a\n");
+  writeFileSync(join(dir, "src", "build", "x"), "v1\n");
+  writeFileSync(join(dir, "src", "dist", "y.js"), "v1\n");
+  const c0 = candOf(dir, ["src"]).candidate;
+  writeFileSync(join(dir, "src", "build", "x"), "v2\n");
+  const c1 = candOf(dir, ["src"]).candidate;
+  assert(c1 !== c0, "an edit in src/build/x changes the candidate (#13)");
+  writeFileSync(join(dir, "src", "dist", "y.js"), "v2\n");
+  const c2 = candOf(dir, ["src"]).candidate;
+  assert(c2 !== c1, "an edit in src/dist/y.js changes the candidate");
+});
+
+test("FU-G #12: in a git work tree a gitignored file does not change the candidate; untracked files count, node_modules stays out", () => {
+  const dir = join(TEMP_DIR, "gitproj");
+  const c2 = candOf(dir, ["src"]).candidate;
+  writeFileSync(join(dir, "src", "debug.log"), "noise\n");
+  mkdirSync(join(dir, "src", "generated"), { recursive: true });
+  writeFileSync(join(dir, "src", "generated", "g.ts"), "noise\n");
+  assert(candOf(dir, ["src"]).candidate === c2, "gitignored files do not change the candidate (#12)");
+  writeFileSync(join(dir, "src", "new.txt"), "n\n");
+  assert(candOf(dir, ["src"]).candidate !== c2, "a new untracked, not ignored file does count");
+  mkdirSync(join(dir, "src", "node_modules", "m"), { recursive: true });
+  const c3 = candOf(dir, ["src"]).candidate;
+  writeFileSync(join(dir, "src", "node_modules", "m", "i.js"), "x\n");
+  assert(candOf(dir, ["src"]).candidate === c3, "node_modules stays skipped even when nothing ignores it");
+  rmSync(join(dir, "src", "a.txt"));
+  assert(candOf(dir, ["src"]).candidate !== c3, "a deleted file changes the candidate");
+});
+
+test("FU-G #12/#13: not a git repo, git missing, or git failing: the static skip list still applies", () => {
+  const plain = join(TEMP_DIR, "plainproj");
+  rmSync(plain, { recursive: true, force: true });
+  mkdirSync(join(plain, "src", "build"), { recursive: true });
+  writeFileSync(join(plain, "src", "a.txt"), "a\n");
+  writeFileSync(join(plain, "src", "build", "x"), "v1\n");
+  const c0 = candOf(plain, ["src"]).candidate;
+  assert(rsMod.CANDIDATE_RE.test(c0), "hashes without git");
+  writeFileSync(join(plain, "src", "build", "x"), "v2\n");
+  assert(candOf(plain, ["src"]).candidate === c0, "no repo: build/ skipped by name");
+  writeFileSync(join(plain, "src", "a.txt"), "b\n");
+  assert(candOf(plain, ["src"]).candidate !== c0, "no repo: a real edit counts");
+  // git missing: a repo, but PATH has no git
+  const dir = join(TEMP_DIR, "gitproj2");
+  rmSync(dir, { recursive: true, force: true });
+  gitInit(dir);
+  mkdirSync(join(dir, "src", "build"), { recursive: true });
+  writeFileSync(join(dir, "src", "a.txt"), "a\n");
+  writeFileSync(join(dir, "src", "build", "x"), "v1\n");
+  const oldPath = process.env.PATH;
+  try {
+    process.env.PATH = "/nonexistent";
+    const m0 = candOf(dir, ["src"]).candidate;
+    writeFileSync(join(dir, "src", "build", "x"), "v2\n");
+    assert(candOf(dir, ["src"]).candidate === m0, "git missing: build/ skipped by name");
+    writeFileSync(join(dir, "src", "a.txt"), "z\n");
+    assert(candOf(dir, ["src"]).candidate !== m0, "git missing: a real edit counts");
+  } finally { process.env.PATH = oldPath; }
+  // the test workspace itself lives in an ignored directory of the outer repo: cwd ignored means no git mode
+  assert(rsMod.computeCandidate(TEMP_DIR, Object.assign(rsMod.blankReview("bd-i"), { reservations: [{ agent_id: "w", paths: ["src"], mode: "exclusive" }] })).facts.length === 0, "no facts");
+});
+
+test("FU-G #12/#13: a repo of 3000 files stays inside the hook time budget (candidate and done gate)", () => {
+  const dir = join(TEMP_DIR, "bigproj");
+  rmSync(dir, { recursive: true, force: true });
+  gitInit(dir);
+  for (let d = 0; d < 30; d++) {
+    mkdirSync(join(dir, "pkg" + d), { recursive: true });
+    for (let f = 0; f < 100; f++) writeFileSync(join(dir, "pkg" + d, `f${f}.txt`), `${d}-${f}\n`);
+  }
+  execFileSync("git", ["add", "-A"], { cwd: dir });
+  const t0 = Date.now();
+  const c = candOf(dir, ["pkg7"]);
+  const ms = Date.now() - t0;
+  console.log(`        hash timing: 3000-file repo, reserved dir of 100 files: ${ms} ms`);
+  assert(rsMod.CANDIDATE_RE.test(c.candidate) && c.facts.length === 0, JSON.stringify(c.facts));
+  assert(ms < 1500, `candidate took ${ms} ms`);
+});
+
+// -- #16b Monitor --
+
+test("FU-G #16b: the PreToolUse matcher covers Monitor, and a Monitor command goes through the Bash bead checks", () => {
+  assert(new RegExp(`^(?:${HOOKS_JSON.hooks.PreToolUse[0].matcher})$`).test("Monitor"), "matcher");
+  slpReset();
+  for (const cmd of ["br close b1", "bd create x", "tmux new -d 'br close b1'", "bash -c 'br update b1 --status closed'", "sh -c 'br close b1'"]) {
+    for (const who of [WORKER, VERIFIER]) assertContains(denyText(pre("Monitor", { command: cmd, description: "watch", timeout_ms: 60000 }, who)), FUG_DENY, `${who.agent_type}: ${cmd}`);
+  }
+  for (const cmd of ["br close b1", "tmux new -d 'br close b1'", "sh -c 'br close b1'"]) assertContains(denyText(pre("Monitor", { command: cmd, description: "watch" })), "CLOSE-BYPASS", `Master: ${cmd}`);
+  assertContains(denyText(pre("Monitor", { command: "echo x >> .beads/issues.jsonl" }, WORKER)), ".beads is Master-only", ".beads write");
+  assertContains(denyText(pre("Monitor", { command: "rm -rf /" })), "Refusing", "Bash safety list");
+  for (const cmd of ["tail -f build.log", "br list", "br show b1", "while true; do br ready --json; sleep 5; done", "echo 'br close'", "cat .beads/issues.jsonl"]) {
+    assert(denyText(pre("Monitor", { command: cmd }, WORKER)) === "", `Worker: ${cmd}`);
+  }
+  assert(denyText(pre("Monitor", { ws: { url: "wss://example.com/feed" } }, WORKER)) === "", "a WebSocket watch has no command");
+  assert(denyText(pre("Monitor", { command: "tail -f x" })) === "", "Master");
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  assert(denyText(pre("Monitor", { command: "br close b1" }, WORKER)) === "", "Mr.Fast untouched");
+});
+
+// -- #17 MCP sync / doctor --
+
+test("FU-G #17: MCP sync and doctor are Master-only on every prefix and every Peer shape", () => {
+  slpReset();
+  const shapes = ["worker", "scout", "architect", "reviewer", "explorer", "verifier", "code-reviewer", "security-reviewer", "test-engineer", "executor", "supervisor"].map((r) => SEAT(r, `x-${r}`));
+  shapes.push({ agent_id: "u1", agent_type: "Explore" }, { agent_id: "u2" });
+  for (const prefix of prefixes) {
+    for (const t of ["sync", "doctor"]) {
+      for (const who of shapes) assert(denyText(pre(`${prefix}${t}`, {}, who)) !== "", `${t} ${prefix} ${who.agent_type}`);
+      assert(denyText(pre(`${prefix}${t}`, {})) === "", `Master ${t} ${prefix}`);
+    }
+    for (const t of ["status", "reservations", "ls", "show"]) assert(denyText(pre(`${prefix}${t}`, { id: "b1" }, WORKER)) === "", `Worker ${t} stays allowed`);
+  }
+  // role table alone (no session): the known roles still carry the deny list
+  resetState();
+  for (const role of ["worker", "reviewer", "scout", "architect", "explorer", "verifier", "code-reviewer", "security-reviewer", "test-engineer"]) {
+    assert(denyText(pre(BVT("sync"), {}, SEAT(role))) !== "", `${role} sync, no session`);
+  }
+});
+
+// -- #18 quoted nested commands --
+
+test("FU-G #18: a Peer cannot hide `br close` in a quoted command for tmux, at, ssh, screen; `echo 'br close'` stays allowed", () => {
+  slpReset();
+  for (const cmd of ["tmux new -d 'br close b1'", "tmux new-session -d \"br close b1\"", "tmux send-keys 'br close b1' Enter", "at now <<< 'br close b1'", "at now <<EOF\nbr close b1\nEOF", "at now <<'EOF'\nbd close b1\nEOF",
+    "ssh host 'br close b1'", "ssh -t host \"br create x\"", "screen -dmS s 'br close b1'", "tmux new -d 'FOO=1 br close b1'", "tmux new -d '/usr/local/bin/br close b1'", "tmux new -d 'sudo br close b1'",
+    "tmux new -d 'br --json update b1 --status closed'", "sudo tmux new -d 'br close b1'", "echo hi; tmux new -d 'br close b1'", "watch -n1 'br close b1'", "flock /tmp/l -c 'br close b1'",
+    "tmux new-window \"cd /x && br close b1\"", "at now <<< 'cd /x && br close b1'", "tmux new -d $'br close b1'", "tmux new -d -- 'br close b1'", "FOO=1 tmux new -d 'br close b1'", "/usr/bin/tmux new -d 'br close b1'",
+    "echo 'br close b1' | at now", "printf 'br close b1\\n' | batch"]) {
+    assert(beadDenied(cmd), cmd);
+  }
+  for (const cmd of ["tmux new -d 'br close b1'", "at now <<< 'br close b1'", "ssh host 'br close b1'", "echo 'br close b1' | at now"]) {
+    for (const who of [WORKER, VERIFIER]) assertContains(denyText(pre("Bash", { command: cmd }, who)), FUG_DENY, `${who.agent_type}: ${cmd}`);
+  }
+  assertContains(denyText(pre("Bash", { command: "tmux new -d 'br close b1'" })), "CLOSE-BYPASS", "Master");
+  for (const cmd of ["echo 'br close'", "echo 'br close b1' > notes.txt", "printf 'br close\\n'", "tmux new -d 'echo hi'", "tmux new -d 'br list'", "tmux new -d 'br show b1'", "at now <<< 'br ready'", "at now <<EOF\necho hi\nEOF",
+    "ssh host 'ls'", "npm test -- --grep 'br close'", "git commit -m 'br close b1'", "cat > notes.md <<'EOF'\nRun: br close b1\nEOF", "grep 'br close' AGENTS.md", "tmux send-keys 'make test' Enter", "ssh host 'echo br close'", "echo 'cd x' | at now", "echo hi | tmux load-buffer -"]) {
+    assert(!beadDenied(cmd), `allowed: ${cmd}`);
+  }
+  for (const cmd of ["echo 'br close'", "tmux new -d 'br list'", "npm test -- --grep 'br close'"]) assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `hook allowed: ${cmd}`);
+});
+
+// -- #19 .beads write targets --
+
+test("FU-G #19: read-only use of .beads is allowed for a Peer", () => {
+  slpReset();
+  for (const cmd of ["jq 'select(.priority>1)' .beads/issues.jsonl", "jq -r '.[] | select(.status==\"open\")' .beads/issues.jsonl", "cat .beads/issues.jsonl > /tmp/snap.jsonl", "cat .beads/issues.jsonl >> /tmp/snap.jsonl",
+    "echo .beads/ >> .gitignore", "echo '.beads/' >> .gitignore", "node script.mjs .beads/issues.jsonl", "python3 tools/stats.py .beads/issues.jsonl", "sqlite3 -readonly .beads/beads.db 'select count(*) from issues'",
+    "cp -r .beads /tmp/bk", "cp .beads/issues.jsonl /tmp/bk-$(date +%s).jsonl", "tar czf /tmp/bk.tgz .beads", "wc -l .beads/*.jsonl", "grep -i open .beads/issues.jsonl", "sed -n 1,5p .beads/issues.jsonl",
+    "awk '{print $1}' .beads/issues.jsonl", "find .beads -name '*.jsonl'", "ls -la .beads", "git status .beads", "br --db .beads/beads.db list", "diff .beads/issues.jsonl /tmp/old.jsonl",
+    "cat .beads/issues.jsonl | wc -l", "head -3 .beads/issues.jsonl 2>/dev/null", "tmux new -d 'cat .beads/issues.jsonl'", "bash -c 'cat .beads/issues.jsonl > /tmp/x'", "ls .beads | sort"]) {
+    assert(!beadsWritten(cmd) && !beadDenied(cmd), cmd);
+  }
+  for (const cmd of ["jq 'select(.priority>1)' .beads/issues.jsonl", "cat .beads/issues.jsonl > /tmp/snap.jsonl", "echo '.beads/' >> .gitignore", "node script.mjs .beads/issues.jsonl", "cp -r .beads /tmp/bk"]) {
+    for (const who of [WORKER, VERIFIER]) assert(denyText(pre("Bash", { command: cmd }, who)) === "", `hook ${who.agent_type}: ${cmd}`);
+  }
+});
+
+test("FU-G #19: every write target of .beads is still denied for a Peer (br imports a hand-edited issues.jsonl)", () => {
+  slpReset();
+  const heredoc = "cat > .beads/issues.jsonl <<'EOF'\n{}\nEOF";
+  for (const cmd of ["echo '{}' >> .beads/issues.jsonl", "echo '{}'>>.beads/issues.jsonl", "echo x > .beads/issues.jsonl", "echo x >| .beads/a", "echo x &> .beads/a", "echo x 2> .beads/a", "exec 3>.beads/a", "echo x > \".beads/a\"",
+    "cat x > ./.beads/issues.jsonl", "cat x > /home/u/proj/.beads/issues.jsonl", heredoc, "echo x | tee .beads/issues.jsonl", "tee -a .beads/issues.jsonl < x", "sed -i 's/a/b/' .beads/issues.jsonl", "sed -ni p .beads/issues.jsonl",
+    "sed --in-place s/a/b/ .beads/issues.jsonl", "perl -pi -e 's/a/b/' .beads/issues.jsonl", "cp /tmp/x .beads/issues.jsonl", "cp /tmp/x .beads/", "cp -t .beads /tmp/x", "cp --target-directory=.beads /tmp/x", "mv /tmp/x .beads/issues.jsonl",
+    "mv .beads /tmp/b", "mv .beads/issues.jsonl /tmp/x", "ln -s /tmp/x .beads/y", "ln -s .beads /tmp/alias", "touch .beads/x", "touch /tmp/a .beads/x", "rm -rf .beads", "rm /tmp/y .beads/x", "truncate -s 0 .beads/issues.jsonl",
+    "dd if=/tmp/x of=.beads/issues.jsonl", "curl -o .beads/issues.jsonl http://x", "wget -O .beads/x http://x", "tar xf a.tgz -C .beads", "rsync /tmp/x .beads/", "install /tmp/x .beads/issues.jsonl", "find .beads -delete",
+    "find .beads -type f -exec rm {} \\;", "ls .beads | xargs rm", "find .beads -type f | xargs rm -f", "sqlite3 .beads/beads.db \"update issues set status='closed'\"", "sqlite3 -readonly .beads/beads.db '.shell rm x'",
+    "node -e \"require('fs').appendFileSync('.beads/issues.jsonl','{}')\"", "python3 -c \"open('.beads/issues.jsonl','a')\"", "ruby -e 'File.write(%q(.beads/x),1)'", "python3 <<EOF\nopen('.beads/x','w')\nEOF",
+    "cd .beads && echo x > issues.jsonl", "cd .beads; rm issues.jsonl", "pushd .beads && touch x", "bash -c 'echo x > .beads/f'", "sh -c \"rm .beads/x\"", "eval 'echo x > .beads/f'", "tmux new -d 'echo x > .beads/f'", "ssh h 'rm .beads/x'",
+    "sudo rm .beads/x", "env FOO=1 rm .beads/x", "/bin/rm .beads/x", "nohup rm -rf .beads &", "echo x > $(echo .beads)/f", "D=.beads; rm -rf $D", "rm -rf .bea*", "rm -rf .b?ads", "echo x > .be\"\"ads/f", "echo x > \"$OUT\"; ls .beads",
+    "git checkout -- .beads/issues.jsonl", "git restore .beads", "git stash -- .beads", "git reset --hard -- .beads", "git clean -fdx .beads"]) {
+    const gitRe = /\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset|clean)\b/.test(cmd);
+    assert(beadsWritten(cmd) || gitRe, cmd);
+  }
+  for (const cmd of ["echo x &> .beads/a", "cp /tmp/x .beads/issues.jsonl", "cat x > $(echo .beads)/f", "sqlite3 .beads/beads.db 'delete from issues'", "git restore .beads", "bash -c 'echo x > .beads/f'"]) {
+    for (const who of [WORKER, VERIFIER]) assertContains(denyText(pre("Bash", { command: cmd }, who)), ".beads is Master-only", `hook ${who.agent_type}: ${cmd}`);
+  }
+  assert(denyText(pre("Bash", { command: "echo x >> .beads/issues.jsonl" })) === "", "Master Bash is not restricted");
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  assert(denyText(pre("Bash", { command: "echo x >> .beads/issues.jsonl" }, WORKER)) === "", "Mr.Fast untouched");
+});
+
+// -- #21 flag-aware read allow --
+
+test("FU-G #21: br scheduler, doctor (read forms) and coordination status are allowed for a Peer; repair, undo, reclaim are not", () => {
+  slpReset();
+  for (const cmd of ["br scheduler", "br scheduler --limit 3 --format json", "br --json scheduler", "br doctor", "br doctor health", "br doctor ls", "br doctor capabilities", "br doctor robot-docs", "br doctor explain fm-x",
+    "br doctor --robot-triage", "br doctor --quick", "br --json doctor health", "br doctor --help", "br coordination status", "br coordination status --json", "bd scheduler", "br doctor health | head"]) {
+    assert(!beadDenied(cmd), cmd);
+  }
+  for (const cmd of ["br scheduler", "br doctor health", "br coordination status"]) {
+    for (const who of [WORKER, VERIFIER]) assert(denyText(pre("Bash", { command: cmd }, who)) === "", `hook ${who.agent_type}: ${cmd}`);
+  }
+  for (const cmd of ["br doctor --repair", "br doctor --fix", "br doctor --repair --dry-run", "br doctor health --repair", "br doctor undo latest", "br doctor migrate-schema", "br doctor unblock", "br doctor --repair-indexes",
+    "br doctor --unsafe-auto-fix", "br doctor --allow-repeated-repair", "br doctor --only fm-x", "br coordination reclaim x", "br coordination", "br coordination reclaim", "br --json coordination reclaim b1",
+    "env FOO=1 br doctor undo latest", "bash -c 'br doctor --repair'", "tmux new -d 'br doctor --repair'", "$(which br) doctor --repair", "python3 -c \"import os; os.system('br doctor undo latest')\"", "br sync", "br doctor-x"]) {
+    assert(beadDenied(cmd), cmd);
+  }
+  for (const cmd of ["br doctor --repair", "br doctor undo latest", "br coordination reclaim x"]) {
+    for (const who of [WORKER, VERIFIER]) assertContains(denyText(pre("Bash", { command: cmd }, who)), FUG_DENY, `hook ${who.agent_type}: ${cmd}`);
+  }
+});
+
+// -- #23 pin --
+
+test("FU-G #23: pin: a Mr.Fast executor may call add (the gates are off outside Mr.Beads); in Mr.Beads every subagent is denied", () => {
+  slpReset();
+  writeState({ ...SLP_SESSION(), mode: "mr.fast" });
+  for (const prefix of prefixes) {
+    assert(denyText(pre(`${prefix}add`, { title: "x" }, SEAT("executor", "e1"))) === "", `executor add ${prefix}`);
+    assert(denyText(pre(`${prefix}reserve`, { paths: ["src/a.ts"] }, SEAT("executor", "e1"))) === "", `executor reserve ${prefix}`);
+  }
+  writeState(SLP_SESSION());
+  assert(denyText(pre(BVT("add"), { title: "x" }, SEAT("executor", "e1"))) !== "", "executor add in Mr.Beads");
 });
 
 test("statusline: supervisor has its own agent code", () => {

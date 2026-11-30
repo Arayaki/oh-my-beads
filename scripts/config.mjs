@@ -41,7 +41,7 @@ export const DEFAULT_MODELS = {
 
 /** Defaults for the non-model keys (spec W6). */
 export const DEFAULT_SUPERVISOR = { at: ["round"], timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" };
-export const DEFAULT_ENFORCE = { doneGate: "deny" };
+export const DEFAULT_ENFORCE = { doneGate: "deny", masterScope: "warn" };
 export const DEFAULT_REVIEW = { skipMaxFiles: 1 };
 
 const isPosInt = (v) => Number.isInteger(v) && v > 0;
@@ -60,6 +60,7 @@ function mergeSupervisor(user) {
 function mergeEnforce(user) {
   const out = { ...DEFAULT_ENFORCE };
   if (user && ["deny", "warn", "off"].includes(user.doneGate)) out.doneGate = user.doneGate;
+  if (user && ["deny", "warn", "off"].includes(user.masterScope)) out.masterScope = user.masterScope; // #4
   return out;
 }
 
@@ -119,7 +120,7 @@ export function getSupervisorConfig() {
   return loadConfig().supervisor;
 }
 
-/** @returns {{ doneGate: "deny"|"warn"|"off" }} */
+/** @returns {{ doneGate: "deny"|"warn"|"off", masterScope: "deny"|"warn"|"off" }} */
 export function getEnforceConfig() {
   return loadConfig().enforce;
 }

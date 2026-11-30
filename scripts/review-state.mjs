@@ -13,6 +13,7 @@
  */
 
 import { createHash } from "crypto";
+import { execFileSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync } from "fs";
 import { join, relative, resolve, isAbsolute, sep } from "path";
 import { readJson, writeJsonAtomic } from "./helpers.mjs";
@@ -155,21 +156,62 @@ function agentIds(rec) {
 }
 
 // PR-05: build output and tool caches inside a reserved directory must not move the candidate.
-// shortcut: static list, not .gitignore; upgrade to `git ls-files -co --exclude-standard` if projects need it.
+// #12/#13: in a git work tree the files come from `git ls-files -co --exclude-standard` (what git tracks or
+// would track, so `.gitignore` decides and a real `src/build/` counts). The static list below is the fallback
+// when cwd is not a git work tree, git is missing or fails, or cwd itself is ignored.
 const HASH_SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", "dist", "build", ".pytest_cache", ".mypy_cache", ".next", "coverage"]);
 const HASH_SKIP_FILE_RE = /\.pyc$/;
+// Kept even in git mode: vendored and VCS directories are never part of a candidate, and an untracked
+// `node_modules` without a .gitignore would otherwise overrun the file cap.
+const GIT_SKIP_DIRS = new Set([".git", "node_modules", "__pycache__"]);
 
-function listFiles(abs, out, budget) {
+function walk(abs, out, budget) {
   let entries;
   try { entries = readdirSync(abs, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
     if (budget.over) return;
     const p = join(abs, e.name);
-    if (e.isDirectory()) { if (!HASH_SKIP_DIRS.has(e.name)) listFiles(p, out, budget); continue; }
+    if (e.isDirectory()) { if (!HASH_SKIP_DIRS.has(e.name)) walk(p, out, budget); continue; }
     if (!e.isFile() || HASH_SKIP_FILE_RE.test(e.name)) continue;
     if (out.length >= HASH_MAX_FILES || Date.now() > budget.deadline) { budget.over = true; return; }
     out.push(p);
   }
+}
+
+const git = (cwd, args, budget) => execFileSync("git", ["-C", cwd, ...args], {
+  stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+  timeout: Math.max(50, Math.min(1500, budget.deadline - Date.now())),
+});
+
+/** True once per computeCandidate when cwd is inside a git work tree and is not itself ignored. */
+function gitUsable(cwd, budget) {
+  if (budget.git === undefined) {
+    try {
+      budget.git = git(cwd, ["rev-parse", "--is-inside-work-tree"], budget).trim() === "true";
+      if (budget.git) { try { git(cwd, ["check-ignore", "-q", "--", "."], budget); budget.git = false; } catch { /* exit 1: not ignored */ } }
+    } catch { budget.git = false; }
+  }
+  return budget.git;
+}
+
+/** Files of a reserved directory (absolute paths). Throws nothing; falls back to the static walk. */
+function listFiles(abs, out, budget, cwd) {
+  if (cwd && gitUsable(cwd, budget)) {
+    try {
+      const rel = relative(cwd, abs) || ".";
+      const names = git(cwd, ["--literal-pathspecs", "ls-files", "-co", "--exclude-standard", "-z", "--", rel], budget).split("\0").filter(Boolean);
+      for (const n of names) {
+        if (budget.over) return;
+        if (n.split("/").some((seg) => GIT_SKIP_DIRS.has(seg))) continue;
+        const p = resolve(cwd, n);
+        if (n.endsWith("/")) { walk(p, out, budget); continue; } // a nested repository: git lists only the directory
+        if (out.length >= HASH_MAX_FILES || Date.now() > budget.deadline) { budget.over = true; return; }
+        out.push(p);
+      }
+      return;
+    } catch { /* git failed or timed out: use the static list */ }
+  }
+  walk(abs, out, budget);
 }
 
 function fileHash(abs) {
@@ -210,7 +252,7 @@ export function computeCandidate(cwd, rec, opts = {}) {
     try { isDir = statSync(abs).isDirectory(); } catch { /* missing */ }
     if (isDir) {
       const files = [];
-      listFiles(abs, files, budget);
+      listFiles(abs, files, budget, cwd);
       for (const f of files) { const h = fileHash(f); manifest[toRelPath(cwd, f)] = h; lines.push(`${toRelPath(cwd, f)}\0${h}\n`); }
     } else {
       const h = fileHash(abs); manifest[rel] = h;
