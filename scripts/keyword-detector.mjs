@@ -104,6 +104,21 @@ function isInformational(text, keyword) {
   return false;
 }
 
+// BUG-2: among the invoke keywords (mr.fast, mr.beads, omb) the earliest one wins,
+// and one that sits within three words after a negator is ignored.
+// A comma, semicolon, colon, period or ! or ? ends the window. shortcut: lexical test, no grammar; "not only omb" counts as a negation. Upgrade if it misfires.
+const NEGATOR = /(?:^|[^\w'\u2019])(?:not|no|without|don['\u2019]?t|instead\s+of)(?:[\s(]+[^\s,;:!?]+(?<!\.)){0,2}[\s(]+$/i;
+
+function firstEffectiveIndex(text, pattern) {
+  const re = new RegExp(pattern.source, "gi");
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (!NEGATOR.test(text.slice(Math.max(0, m.index - 80), m.index))) return m.index;
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  return -1;
+}
+
 const hookOutput = (additionalContext) => {
   const quiet = getQuietLevel();
   // At quiet level 2, suppress non-critical keyword output (informational parts).
@@ -311,8 +326,21 @@ process.stdin.on("end", () => {
   // Detect and save user directives ("always use X", "never modify Y", etc.)
   detectAndSaveDirectives(raw);
 
+  const invokeKws = KEYWORDS.filter((k) => k.action === "invoke" || k.action === "invoke-fast");
+  const invokeInfo = (kw) => kw.action === "invoke-fast"
+    ? (isInformational(clean, "mr.fast") || isInformational(clean, "mrfast"))
+    : (isInformational(clean, "omb") || isInformational(clean, "oh-my-beads") || isInformational(clean, "mr.beads") || isInformational(clean, "mrbeads"));
+  let invokeWinner = null;
+  let winnerAt = Infinity;
+  for (const k of invokeKws) {
+    if (invokeInfo(k)) continue;
+    const at = firstEffectiveIndex(clean, k.pattern);
+    if (at >= 0 && at < winnerAt) { winnerAt = at; invokeWinner = k; }
+  }
+
   for (const kw of KEYWORDS) {
     if (!kw.pattern.test(clean)) continue;
+    if ((kw.action === "invoke" || kw.action === "invoke-fast") && kw !== invokeWinner) continue;
 
     // Skip informational context ("what is omb?", "what is mr.fast?")
     if (kw.action === "invoke" && (isInformational(clean, "omb") || isInformational(clean, "oh-my-beads") || isInformational(clean, "mr.beads") || isInformational(clean, "mrbeads"))) continue;
