@@ -110,7 +110,7 @@ before the end, leave the header in place: a header without `END-OF-REPORT` coun
 
 <Examples>
 <Good>
-Facts file shows `forged-verdict` on bd-4. Supervisor reads `reviews/bd-4.json`, finds the
+Facts file shows `forged-verdict` on bd-4 (a `late-phase-seat` fact is different: a Phase 6.5 seat, not in the plan, sent a verdict after ACCEPT; it changes nothing). Supervisor reads `reviews/bd-4.json`, finds the
 ignored event, cites `ignored[0]`, writes a P2 finding with the unknown "was the seat resumed
 by Master?", and adds an open question for Master.
 </Good>

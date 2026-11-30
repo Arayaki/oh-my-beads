@@ -69,6 +69,15 @@ test("BUG-2: never, avoid, skip and can't also negate a keyword", () => {
   assert(kw("never mind the rest of the story at all, omb build x") === "beads", "far negator");
 });
 
+test("BUG-2 (R5 P3-1): `skip to omb` and `skip straight to omb` are a request, `skip omb` is still a negation", () => {
+  assert(kw("skip to omb build me an api") === "beads", "skip to omb");
+  assert(kw("skip straight to omb build it") === "beads", "skip straight to omb");
+  assert(kw("please skip to omb and build x") === "beads", "skip to omb in a sentence");
+  assert(kw("skip omb, mr.fast fix it") === "fast", "skip omb");
+  assert(kw("skip mr.fast, omb build x") === "beads", "skip mr.fast");
+  assert(kw("skip the omb ceremony, mr.fast fix it") === "fast", "skip the omb");
+});
+
 test("BUG-2: cancel, setup, doctor and update keep their place", () => {
   assert(kw("cancel omb (not mr.fast)") === "cancel-omb", "cancel");
   assert(kw("setup omb, not mr.fast") === "setup-omb", "setup");

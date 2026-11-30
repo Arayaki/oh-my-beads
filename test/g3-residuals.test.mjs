@@ -166,6 +166,81 @@ test("P3-1: commit text that looks like `NAME=!cmd` or `alias.x=!cmd` is not a g
   }
 });
 
+// ---- R5 fix pass (verify of PR #4, head 690b1c9): P2-1 to P2-5, P3-3 ----
+
+test("R5 P2-1: an alias that is only a program name takes the words after `git x` as its arguments, so a Peer is denied", () => {
+  slpReset();
+  for (const cmd of ["git -c alias.x='!br' x close b1", "git config alias.x '!br'", "git config --global alias.x '!bd'", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!br' git x close b1",
+    "git -c alias.x='!sh -c' x 'br close b1'", "git -c alias.x='!bash -c' x 'br close b1'", "git -c alias.x='!env' x br close b1", "git -c alias.x='!exec' x br close b1", "git -c alias.x='!xargs' x br close b1",
+    "git -c alias.x='!sudo' x br close b1", "git -c alias.x='!node' x evil.js", "git -c alias.x='!br --json' x close b1", "git -c alias.x='!env FOO=1' x br close b1", "git -calias.x='!br' x close b1",
+    "export GIT_CONFIG_VALUE_0='!br'; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x git x close b1", "GIT_CONFIG_PARAMETERS=\"'alias.y'='!br'\" git y close b1", "git -c alias.x='!nohup' x br close b1", "git -c alias.x='!time' x br close b1",
+    "git -c alias.x='!env FOO=1 br' x close b1", "git -c alias.x='!sudo -u root br' x close b1", "git -c alias.x='!tmux new' x 'br close b1'", "git -c alias.x='!find . -exec' x br close b1 ';'", "git -c alias.x='!npm exec' x br close b1",
+    "git -c alias.x='!/usr/bin/env' x br close b1", "git -c alias.x='!eval' x br close b1"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  for (const cmd of ["git -c alias.x='!br list' x", "git -c alias.x='!echo' x hi", "git -c alias.x='!echo hi' x", "git -c alias.x='!sh safe.sh' x", "git config alias.x '!git status'", "git config alias.co checkout", "git -c alias.x='!gitk' x"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("R5 P2-2: GIT_CONFIG_PARAMETERS in git's own `'key'='value'` quoting is read", () => {
+  slpReset();
+  for (const cmd of [`GIT_CONFIG_PARAMETERS="'alias.y'='!br close b1'" git y`, `export GIT_CONFIG_PARAMETERS="'alias.y'='!br close b1'"; git y`, `GIT_CONFIG_PARAMETERS="'user.name'='x' 'alias.y'='!br close b1'" git y`,
+    `GIT_CONFIG_PARAMETERS="'ALIAS.y'='!br create x'" git y`, `env GIT_CONFIG_PARAMETERS="'alias.y'='!br close b1'" git y`]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  for (const cmd of [`GIT_CONFIG_PARAMETERS="'user.name'='x'" git commit -m y`, `GIT_CONFIG_PARAMETERS="'alias.y'='!br list'" git y`, `GIT_CONFIG_PARAMETERS="'alias.y'='checkout'" git y`]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("R5 P2-3: a redirect glued to the word before it (`bash<f`, `at now<>f`, `crontab<f`) is read; `exec <f; sh` too", () => {
+  slpReset();
+  writeFileSync(join(TEMP_DIR, "evil.sh"), "br close b1\n");
+  writeFileSync(join(TEMP_DIR, "safe.sh"), "echo hi\n");
+  for (const cmd of ["at now<evil.sh", "at now<>evil.sh", "bash<evil.sh", "sh<evil.sh", "nohup bash<>evil.sh", "crontab<evil.sh", "batch<evil.sh", "at now;sh<evil.sh", "true&&bash<evil.sh", "dash<evil.sh",
+    "sh 0<evil.sh", "bash\\\n<evil.sh", "at -q a now<evil.sh", "sudo at now<>evil.sh", "bash<'evil.sh'", "bash<\"evil.sh\"", "sh<<<'br close b1'", "bash<<<'br close b1'", "at now<<<'br close b1'", "exec <evil.sh; sh", "exec 0<evil.sh; bash", "exec <evil.sh", "exec 0<>evil.sh; sh"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  for (const cmd of ["at now<safe.sh", "bash<safe.sh", "crontab<safe.sh", "sh<safe.sh", "exec <safe.sh; sh", "exec 3<safe.sh", "cat<evil.sh", "grep x<evil.sh", "wc -l<evil.sh", "sort<safe.sh", "cat<<EOF\nbr close b1\nEOF", "echo a<b", "diff<(echo a) <(echo b)"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("R5 P2-4: HOME, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL|SYSTEM before a git command are denied (also after export, in another segment); without git they are allowed", () => {
+  slpReset();
+  for (const cmd of ["HOME=/tmp/x git x", "XDG_CONFIG_HOME=/tmp/x git x", "env HOME=/tmp/x git x", "export HOME=/tmp/x; git x", "export XDG_CONFIG_HOME=/tmp/x && git x", "HOME=/tmp/x; git x", "env -i HOME=/tmp/x git x",
+    "sudo env HOME=/tmp/x git x", "export HOME=/tmp/x\ngit x", "GIT_CONFIG_GLOBAL=/tmp/x git x", "export GIT_CONFIG_SYSTEM=/tmp/x; git x", "HOME=/tmp/x sh -c 'git x'",
+    "export GIT_CONFIG_VALUE_0='!br close b1'; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x git x", "GIT_CONFIG_VALUE_0='!br close b1' env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x git x", "export GIT_CONFIG_VALUE_1='!br create y'"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  for (const cmd of ["HOME=/tmp/x npm test", "HOME=/tmp/x node -v", "XDG_CONFIG_HOME=/tmp/x npm run build", "export HOME=/tmp/x; npm test", "env HOME=/tmp/x make", "GIT_CONFIG_GLOBAL=/dev/null git status", "HOME=/dev/null git status",
+    "git status", "echo $HOME", "cd $HOME && ls", "export PATH=$PATH:/x; git status", "FOO=1 git status", "git log -1 --format=%h"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("R5 P2-5: `git config include.path <file>` is a write even with --get or -l after it; a real read stays allowed", () => {
+  slpReset();
+  for (const cmd of ["git config include.path /tmp/gc --get", "git config --global include.path /tmp/gc --get", "git config --add --comment --get include.path /tmp/gc", "git config --add --comment -l include.path /tmp/gc",
+    "git config include.path /tmp/gc -l", "git config --add include.path /tmp/gc", "git config --get --add include.path /tmp/gc", "git config --replace-all include.path /tmp/gc", "git config set include.path /tmp/gc",
+    "git config --file f include.path /tmp/gc", "git config --get include.path a b", "git config includeif.gitdir:/x.path /tmp/gc --get", "git config --list include.path /tmp/gc extra"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  for (const cmd of ["git config --get include.path", "git config --get-all include.path", "git config --global --get include.path", "git config --list", "git config -l", "git config --global --unset include.path", "git config --unset-all include.path",
+    "git config --get-regexp include", "git config --get include.path /tmp/gc"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("R5 P3-3: GIT_CONFIG_GLOBAL set for a command that is not git, and `git config --unset include.path`, are allowed for a Peer", () => {
+  slpReset();
+  for (const cmd of ["GIT_CONFIG_GLOBAL=/tmp/x npm test", "GIT_CONFIG_GLOBAL=/tmp/x node -v", "GIT_CONFIG_SYSTEM=/tmp/x make", "git config --global --unset include.path", "GIT_CONFIG_GLOBAL=/tmp/x ls"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+  assert(peerDenied("GIT_CONFIG_GLOBAL=/tmp/x git status"), "with git it is still denied");
+});
+
 // ---- PR3-05 ----
 
 test("PR3-05: br vcs-status and br gate list|show are reads for a Peer; gate report and audit stay denied", () => {

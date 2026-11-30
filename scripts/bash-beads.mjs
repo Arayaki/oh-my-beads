@@ -237,6 +237,9 @@ export function tokenize(src, inners = []) {
       inners.push(src.slice(i + 1, Math.min(end, src.length)));
       tok += "$?"; has = true; i = end + 1; continue;
     }
+    // P2-3 (R5): `bash<f`, `at now<>f`, `crontab<f` are `bash <f` ...: break the word before an unquoted `<` that is not `<<` or `<(` (a digit run stays: `0<f`).
+    if (c === "<" && src[i + 1] === "<" && src[i + 2] === "<") { pushTok(); seg.push("<<<"); i += 3; continue; } // `sh<<<'br close b1'` is `sh <<< 'br close b1'`
+    if (c === "<" && has && src[i + 1] !== "(" && src[i + 1] !== "<" && !/^\d+$/.test(tok)) pushTok();
     if (c === " " || c === "\t") { pushTok(); i++; continue; }
     if (c === "\n" || c === ";" || c === "&" || c === "|" || c === "(" || c === ")" || c === "{" || c === "}") { pushSeg(); i++; continue; }
     tok += c; has = true; i++;
@@ -366,81 +369,128 @@ function stdinSplit(toks, from) {
   return { args, file };
 }
 
-// P2-3: git reads a config file named by `include.path`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM`, and an alias in it runs
-// as a shell command. A Peer can write such a file with a file tool, so naming one is a doubt (deny); `/dev/null` is not.
+// P2-3: git reads a config file named by `include.path`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `HOME` or `XDG_CONFIG_HOME`, and an alias in it
+// runs as a shell command. A Peer can write such a file with a file tool, so naming one is a doubt (deny); `/dev/null` is not.
 const GIT_INCLUDE_KEY_RE = /^(?:-c)?include(?:if\..*)?\.path(?:=|$)/i;
-const GIT_FILE_ENV_RE = /^GIT_CONFIG_(?:GLOBAL|SYSTEM)=(?!(?:\/dev\/null)?$)/;
+const GIT_FILE_ENV_RE = /^(?:GIT_CONFIG_(?:GLOBAL|SYSTEM)|HOME|XDG_CONFIG_HOME)=(?!(?:\/dev\/null)?$)/;
 const GIT_CONFIG_HINT_RE = /nclude|onfig/i;
 const ENV_SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 
 const NO_ALIAS = Object.freeze({ cmds: Object.freeze([]), doubt: false });
 
-/** True when every token before `k` is an assignment, a wrapper, an `export`-like word or an option (so `k` is set before the command, not an argument). */
-function onlyLeading(toks, k) {
-  for (let j = 0; j < k; j++) {
-    const t = toks[j];
-    if (!/^[A-Za-z_]\w*=/.test(t) && !WRAPPERS.has(base(t)) && !ENV_SETTERS.has(t) && !t.startsWith("-")) return false;
-  }
+/** A word that can sit before the command of a segment: an assignment, an option, an `export`-like word or a wrapper. Cheap tests first. */
+function isLeadWord(t) {
+  return /^[A-Za-z_]\w*=/.test(t) || t.charCodeAt(0) === 45 || ENV_SETTERS.has(t) || WRAPPERS.has(base(t));
+}
+
+/**
+ * P2-1 (R5): git runs `sh -c '<alias> "$@"'`, so the arguments after the alias name are appended to the alias command. An alias that is only a
+ * program that runs its arguments (`!br`, `!sh -c`, `!env`, `!exec`, `!xargs`, `!node`) then runs whatever follows `git x`.
+ */
+const isRunnerWord = (b) => BEAD_CLI_RE.test(b) || SHELLS.has(b) || INTERPRETERS.has(b) || WRAPPERS.has(b) || PKG_RUNNERS.has(b) || STRING_RUNNERS.has(b) || b === "find";
+// A head that runs the words after it as a command whatever else follows (`!env FOO=1 br` gets `close b1` appended to `br`, `!tmux new` runs what follows).
+const isArgRunner = (b) => WRAPPERS.has(b) || STRING_RUNNERS.has(b);
+function aliasTakesArgs(cmd) {
+  // Fast path for the plain `word [-flag ...]` alias (most of them): no tokenizing.
+  const plain = /^\s*([\w./+-]+)((?:\s+-[\w-]*)*)\s*$/.exec(cmd);
+  if (plain) return isRunnerWord(base(plain[1]));
+  const segs = tokenize(cmd);
+  const last = segs[segs.length - 1];
+  if (!last) return false;
+  let i = 0;
+  while (i < last.length && (/^[A-Za-z_]\w*=/.test(last[i]) || KEYWORDS.has(last[i]))) i++;
+  if (i >= last.length) return false;
+  const b = base(last[i]);
+  if (!isRunnerWord(b)) return false;
+  if (isArgRunner(b)) return true;
+  // `npm exec`, `find ... -exec`: the word that takes the command is the last one.
+  const pk = PKG_RUNNERS.get(b);
+  const tail = last[last.length - 1];
+  if ((pk && pk.includes(tail)) || (b === "find" && EXEC_FLAGS.has(tail))) return true;
+  for (let k = i + 1; k < last.length; k++) if (last[k].charCodeAt(0) !== 45 && !/^[A-Za-z_]\w*=/.test(last[k])) return false;
   return true;
 }
 
 /**
  * PR3-04: the shell command lines a segment gives to git as an alias: `git -c alias.x='!br close b1' x`,
- * `git config [--global] alias.x '!br close b1'`, `GIT_CONFIG_PARAMETERS="'alias.x=!br close b1'" git x`,
- * `GIT_CONFIG_VALUE_0='!br close b1'` and `FOO='!...' git --config-env=alias.x=FOO x`. Only a value that starts with `!`
- * runs a command. One pass, so it stays linear. Returns `{ cmds, doubt }`: `doubt` is true for a route that cannot be read here
- * (`--config-env=alias.*` with a variable set earlier, `include.path`, `GIT_CONFIG_GLOBAL|SYSTEM`).
- * shortcut: an alias set by editing `.git/config` or `~/.gitconfig` with a file tool is not seen here (Peers have no Write there;
- * the Bash writes are the #14 class).
+ * `git config [--global] alias.x '!br close b1'`, `GIT_CONFIG_PARAMETERS="'alias.x=!br close b1'" git x` (also git's own `'alias.x'='!..'`),
+ * `GIT_CONFIG_VALUE_0='!br close b1'` (any segment, so also after `export`) and `FOO='!...' git --config-env=alias.x=FOO x`.
+ * Only a value that starts with `!` runs a command. One pass over the words, linear. Returns `{ cmds, doubt }`: `doubt` is true for a route that
+ * cannot be read here (`--config-env=alias.*` with a variable set earlier, `include.path`, an alias that is only a program name).
+ * `ctx.envDoubt` is set when GIT_CONFIG_GLOBAL|SYSTEM, HOME or XDG_CONFIG_HOME is set before a command, and `ctx.sawGit` when a segment has `git`;
+ * `beadCliCalls` denies when both happened (the two can sit in different segments: `export HOME=/tmp/x; git x`).
+ * shortcut: an alias set by editing `.git/config` or `~/.gitconfig` with a file tool is not seen here (Peers have no Write there; the Bash
+ * writes are the #14 class); neither is a repository chosen with `-C`, `--git-dir` or `GIT_DIR`.
  */
-function gitAliasCommands(toks) {
+function gitAliasCommands(toks, ctx) {
   let git = false;
   let cfgEnv = false;
   let configWord = false; // `git config ...`: a bare `include.path` word is then a key
   let doubtGit = false; // needs git in the segment
-  let doubtKey = false; // `git config include.path ...`, unless the call only reads (`--get`)
-  let cfgRead = false;
-  let doubtEnv = false; // GIT_CONFIG_GLOBAL|SYSTEM set before the command (an `export` is a segment of its own)
+  let keyIdx = -1; // `git config include.path ...`: index of the key word
+  let readAtKey = false; // a read action (`--get`, `-l`, `--unset`) came before the key
+  let writeOpt = false; // `--add`, `--replace-all`, `--comment`, `set`: a write whatever else is there
+  let leadOk = true; // every word before `leadIdx` is an assignment, option, wrapper or `export`-like word; advanced only when asked, so the walk is linear
+  let leadIdx = 0;
   let bang = null;
   for (let k = 0; k < toks.length; k++) {
     const t = toks[k];
+    const c0 = t.charCodeAt(0);
     if (t.indexOf("!") >= 0) (bang ??= []).push(k);
-    // every word that matters here is longer than 9 characters (`include.path`, `--config-env`, `GIT_CONFIG_GLOBAL=x`); the length test keeps the common short word cheap
+    // HOME, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL|SYSTEM set before the command: git reads a config file from there (`H`, `X`, `G` first letters only, so a word costs one compare)
+    if ((c0 === 72 || c0 === 88 || c0 === 71) && GIT_FILE_ENV_RE.test(t)) {
+      while (leadOk && leadIdx < k) { if (isLeadWord(toks[leadIdx])) leadIdx++; else leadOk = false; }
+      if (leadOk) ctx.envDoubt = true;
+    }
+    // every other word that matters is longer than 9 characters (`include.path`, `--config-env`, `GIT_CONFIG_KEY_0=x`); the length test keeps a short word cheap
     if (t.length > 9 && GIT_CONFIG_HINT_RE.test(t)) {
-      if (GIT_FILE_ENV_RE.test(t) && onlyLeading(toks, k)) doubtEnv = true;
       if (t.startsWith("--config-env")) {
         cfgEnv = true;
         const v = t === "--config-env" ? toks[k + 1] ?? "" : t.startsWith("--config-env=") ? t.slice(13) : null;
         // `--config-env=alias.x=NAME`: NAME may hold a command set by an earlier `export`, so it is read as a doubt.
         if (v !== null && (/^alias\./i.test(v) || GIT_INCLUDE_KEY_RE.test(v))) doubtGit = true;
       } else if (GIT_INCLUDE_KEY_RE.test(t) && (toks[k - 1] === "-c" || t.startsWith("-c") || toks[k - 1] === "--config-env")) doubtGit = true;
-      else if (configWord && GIT_INCLUDE_KEY_RE.test(t)) doubtKey = true;
+      else if (configWord && keyIdx < 0 && GIT_INCLUDE_KEY_RE.test(t)) { keyIdx = k; }
       else if (/^GIT_CONFIG_KEY_\d+=include(?:if\..*)?\.path$/i.test(t)) doubtGit = true;
     }
     if (t === "config") configWord = true;
-    if (t.charCodeAt(0) === 45 && (t.startsWith("--get") || t === "--list" || t === "-l")) cfgRead = true;
+    else if (t === "set") writeOpt = true;
+    else if (c0 === 45) {
+      if (keyIdx < 0 && toks[k - 1] !== "--comment" && (t.startsWith("--get") || t === "--list" || t === "-l" || t.startsWith("--unset"))) readAtKey = true;
+      else if (t === "--add" || t === "--replace-all" || t === "--comment") writeOpt = true;
+    }
     if (!git && t.endsWith("git") && base(t) === "git") git = true;
   }
-  if (!bang && !doubtEnv && !doubtGit && !doubtKey) return NO_ALIAS;
+  if (git) ctx.sawGit = true;
+  // `git config include.path <file>` writes; only a read action before the key and at most one word after it (a value pattern) is a read.
+  if (keyIdx >= 0) {
+    let after = 0;
+    for (let k = keyIdx + 1; k < toks.length; k++) if (toks[k].charCodeAt(0) !== 45) after++;
+    if (writeOpt || !readAtKey || after > 1) doubtGit = true;
+  }
+  if (!bang && !doubtGit) return NO_ALIAS;
   const cmds = [];
   for (const k of bang ?? []) {
     const t = toks[k];
-    // GIT_CONFIG_PARAMETERS holds `'alias.y=!cmd'` words; read them from any segment.
+    // GIT_CONFIG_PARAMETERS holds `'alias.y=!cmd'` or git's own `'alias.y'='!cmd'`; read them from any segment. The key is bounded: no rescan of a long word.
     const p = /^GIT_CONFIG_PARAMETERS=(.*)$/s.exec(t);
-    if (p) { for (const m of p[1].matchAll(/alias\.[^=\s']*=!([^']*)/gi)) cmds.push(m[1]); continue; }
+    if (p) { for (const m of p[1].matchAll(/alias\.[^=\s']{0,100}'?=+'?!([^']*)/gi)) cmds.push(m[1]); continue; }
+    // GIT_CONFIG_VALUE_<n>=!cmd is an alias value whatever the segment (`export GIT_CONFIG_VALUE_0='!..'; GIT_CONFIG_COUNT=1 ... git x`).
+    if (/^GIT_CONFIG_VALUE_\d+=!/.test(t)) { cmds.push(t.slice(t.indexOf("=") + 2)); continue; }
     if (!git) continue;
     // `-c alias.x=!cmd` / `-calias.x=!cmd` only; a commit message that looks like `alias.x=!cmd` is not one (P3-1).
     const m = /^-calias\.[^=\s]+=!(.*)$/is.exec(t) || (toks[k - 1] === "-c" ? /^alias\.[^=\s]+=!(.*)$/is.exec(t) : null)
-      // `NAME=!cmd` is read only where git can take it from the environment: with `--config-env`, or as GIT_CONFIG_VALUE_<n> (P3-1).
-      || (cfgEnv || /^GIT_CONFIG_VALUE_\d+=/.test(t) ? /^[A-Za-z_]\w*=!(.*)$/s.exec(t) : null);
+      // `NAME=!cmd` is read only where git can take it from the environment: with `--config-env` (P3-1).
+      || (cfgEnv ? /^[A-Za-z_]\w*=!(.*)$/s.exec(t) : null);
     if (m) cmds.push(m[1]);
     else if (t[0] === "!" && k > 0 && /^alias\.[^=\s]+$/i.test(toks[k - 1])) cmds.push(t.slice(1));
   }
-  return { cmds, doubt: doubtEnv || ((doubtGit || (doubtKey && !cfgRead)) && git) };
+  const doubtAlias = cmds.some(aliasTakesArgs);
+  return { cmds, doubt: doubtAlias || (doubtGit && git) };
 }
 
 function scanSegment(toks, out, depth, ctx) {
-  const alias = gitAliasCommands(toks);
+  const alias = gitAliasCommands(toks, ctx);
   for (const cmd of alias.cmds) scan(cmd, out, depth + 1, ctx);
   if (alias.doubt) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true });
   // verbAfter[k]: some token at index >= k is a bead write verb (suffix scan, so the loop stays linear).
@@ -511,6 +561,11 @@ function scanSegment(toks, out, depth, ctx) {
       envEnd = end + 1;
       if (line !== null) { scan(line, out, depth + 1, ctx); return; }
     }
+    if (head === null && b === "exec") {
+      // R5 P2-3: `exec <job.sh; sh` hands the file to the next shell as stdin: read it like `sh < job.sh`.
+      const f = stdinSplit(toks, i + 1).file;
+      if (f) scanFile(f, out, depth, ctx);
+    }
     if (head === null && WRAPPERS.has(b)) { wrapped = true; continue; }
     const pk = PKG_RUNNERS.get(b);
     if (head === null && pk && toks[i + 1] && pk.includes(toks[i + 1])) { wrapped = true; i++; continue; }
@@ -570,9 +625,11 @@ function scan(src, out, depth, ctx) {
 export function beadCliCalls(command, opts = {}) {
   const out = [];
   const text = String(command || "");
-  const ctx = { cwd: opts.cwd || process.cwd(), files: new Set(), reads: 0, full: false, runsFile: false };
+  const ctx = { cwd: opts.cwd || process.cwd(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false };
   try {
     scan(text, out, 0, ctx);
+    // R5 P2-4: HOME, XDG_CONFIG_HOME or GIT_CONFIG_GLOBAL|SYSTEM was set and git runs somewhere in the command (maybe in another segment): deny on doubt.
+    if (ctx.envDoubt && ctx.sawGit) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true });
     if (ctx.full || (ctx.runsFile && WRITES_FILE_RE.test(text))) looseScan(text, out, 0);
   } catch {
     try { looseScan(text, out, 0); } catch { /* the caller denies or allows on its own rule */ }

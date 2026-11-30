@@ -27,7 +27,7 @@ Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HA
    Options: [Approve, Revise, Start over]
    ```
 
-   **Structured Revision Protocol:** if the user revises at Gate 2, follow `skills/master/references/plan-revision.md`
+   **Structured Revision Protocol:** if the user revises at Gate 2, follow `plan-revision.md` (the same folder as this file)
    (capture feedback, increment `revision_count`, re-spawn `oh-my-beads:architect` with `MODE: planning-revision`,
    re-present at `GATE 2 <revision>`, max 3 revisions then Accept-as-is or Cancel).
 

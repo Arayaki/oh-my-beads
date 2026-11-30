@@ -38,7 +38,7 @@ Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HA
 
    **Step 2 — Master-Managed Q&A Loop:** Master asks Scout's questions one at a time via AskUserQuestion
    (highest impact first), recording each answer as a permanent locked decision `D{N}`. One question per AskUserQuestion call (the `questions` array has one entry); never batch several questions into one call. Follow the full protocol
-   (decision format, "just decide", contradiction handling) in `skills/master/references/phase1-qa-loop.md`.
+   (decision format, "just decide", contradiction handling) in `phase1-qa-loop.md` (the same folder as this file).
 
    **Step 3 — Spawn Scout (Synthesis Mode):**
 

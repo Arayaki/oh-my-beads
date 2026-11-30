@@ -41,6 +41,8 @@ test("docs: every references/*.md named by master SKILL.md exists, and every fil
   for (const f of files) assert(named.has(f), `not named by SKILL.md: ${f}`);
   // E2E-3 F1: a relative skills/master/references/ path does not resolve when Master runs in a user project.
   assert(!/skills\/master\/references\//.test(s), "master SKILL.md has a relative skills/master/references/ path; use ${CLAUDE_SKILL_DIR}/references/");
+  // R5 P3-2: the reference files are read with Read, where ${CLAUDE_SKILL_DIR} is not substituted: they name a sibling file, not a project-relative path.
+  for (const f of files) assert(!/skills\/master\/references\//.test(readFileSync(join(REFS, f), "utf8")), `${f} has a relative skills/master/references/ path; name the sibling file`);
 });
 
 test("docs: master SKILL.md has a 'Before Phase N read references/<file>.md' pointer for phases 0-7", () => {
@@ -51,6 +53,13 @@ test("docs: master SKILL.md has a 'Before Phase N read references/<file>.md' poi
     assert(existsSync(join(REFS, m[1])), `Phase ${n} pointer names a missing file: ${m[1]}`);
   }
   assert(/Before Phase 6 and Phase 6\.5 read `\$\{CLAUDE_SKILL_DIR\}\/references\/phase-6-review\.md`/.test(s), "no Phase 6.5 pointer");
+});
+
+test("docs: late-phase-seat is named next to forged-verdict in the Supervisor agent file and in the SLP spec", () => {
+  for (const f of ["agents/supervisor.md", ".oh-my-beads/plans/slp-adaptation.md"]) {
+    const s = read(f);
+    assert(s.includes("forged-verdict") && s.includes("late-phase-seat"), `${f} must name both forged-verdict and late-phase-seat`);
+  }
 });
 
 test("docs: master SKILL.md keeps the HARD-GATE lines", () => {
