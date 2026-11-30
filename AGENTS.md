@@ -50,7 +50,29 @@ Peers: Engineer | Architect | Reviewer | Scout | TestEngineer | TestcaseAuthor  
 | Human | the user | the 3 gates, scope, cost, cancel | |
 | Supervisor | `agents/supervisor.md`, started by a hook or by the user (`/oh-my-beads:supervise`) | read state, transcripts and `.beads/`; write only its own `supervisor-<n>.md` | spawn, edit code, `reserve/claim/done/add/assign`, accept, give a verdict |
 | Lead | Master (main thread) | spawn Peers, create beads, record verdicts, call `done()`, talk to the user, update `session.json` through `state-bridge.cjs` | write source code, review code, spawn the Supervisor. A prompt rule, also checked by the hook: a Master run as `--agent oh-my-beads:master` has `Edit`/`MultiEdit` denied and `Write` only under `<cwd>/.oh-my-beads/`. On a plain main thread (no `agent_type`, no `agent_id`) of an active Mr.Beads session touched within 12 h, `enforce.masterScope` decides for `Edit`/`MultiEdit` and for `Write`/`NotebookEdit` outside `.oh-my-beads/`: `warn` (default) allows with a `MASTER-SCOPE` warning, `deny` blocks, `off` is silent. The candidate void plus the Supervisor still catch what slips through |
-| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, `add` or `assign` (the enforcer denies these for every subagent, as MCP tools (also `cleanup`, `defer`, `undefer`, `sync`, `doctor`) and as `br`/`bd` CLI through `Bash`: a Peer may only run read subcommands such as `list`, `show`, `ready`. The Bash guard is a blocklist for ordinary commands, a guard for an honest model and not a sandbox. It does not see a program name built at run time (`b""r`, `$X$Y`), a script file over 64 KB or one changed after the check, an alias or function, a runner that is not on the scanned list (a quoted command for `tmux`, `screen`, `ssh`, `at`, `batch`, `su`, `parallel`, `watch`, `script`, `flock` and similar is scanned as a command line; `Monitor` is checked like `Bash`), or a tool other than `br`/`bd` that writes `.beads/*`. `.beads` is denied as a write target only (redirect, `rm`/`mv`/`tee`, the destination of `cp`, `sed -i`, `sqlite3` without `-readonly`, inline interpreter code, `git checkout/restore`), so `jq`, `cat` or `cp -r .beads /tmp/bk` still work; a Peer's `Write`/`Edit` there is denied. Read forms `br scheduler`, `br doctor` (no repair flag), `br coordination status` are allowed. If a hook hits its 5 s timeout, Claude Code lets the call run, so these gates fail open under load. Real isolation needs an OS sandbox), accept their own work, widen scope |
+| Peer | the other agent files | one bounded outcome per spawn, ends with a handback block | spawn anything, call `done()`, `add` or `assign` (the enforcer denies these for every subagent, as MCP tools (also `cleanup`, `defer`, `undefer`, `sync`, `doctor`) and as `br`/`bd` CLI through `Bash`: a Peer may only run read subcommands such as `list`, `show`, `ready`. The Bash guard is a blocklist for ordinary commands, a guard for an honest model and not a sandbox. It does not see a program name built at run time (`b""r`, `$X$Y`), a script file over 64 KB or one changed after the check, an alias or function, a runner that is not on the scanned list (a quoted command for `tmux`, `screen`, `ssh`, `at`, `batch`, `su`, `parallel`, `watch`, `script`, `flock` and similar is scanned as a command line; `Monitor` is checked like `Bash`), or a tool other than `br`/`bd` that writes `.beads/*`. `.beads` is denied as a write target only (redirect, `rm`/`mv`/`tee`, the destination of `cp`, `sed -i`, `sqlite3` without `-readonly`, inline interpreter code, `git checkout/restore`), so `jq`, `cat` or `cp -r .beads /tmp/bk` still work; a Peer's `Write`/`Edit` there is denied. Read forms `br scheduler`, `br doctor` (no repair flag), `br coordination status` are allowed. The PreToolUse entry that matches `Bash`, `Monitor`, `PowerShell` and the beads tools has `onFailure: "block"` (Claude Code 2.1.295+): a hook crash or its 5 s timeout blocks the call (fail closed). The entry for `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Agent` and `AskUserQuestion` still fails open under load. Real isolation needs an OS sandbox, or `enforce.fence: on` for the `.beads` writes of a Peer's Bash, see the fence paragraph below), accept their own work, widen scope |
+
+**Peer guard rules added by the fix-all round.**
+
+- **File tools.** In an active Mr.Beads session a Peer's `Write`, `Edit`, `MultiEdit` and `NotebookEdit` are denied (`STATE-OWNER`) on `OMB_HOME`, `~/.claude`, `CLAUDE_PLUGIN_ROOT`, `<cwd>/.claude/settings*.json` and `<cwd>/.mcp.json`, by real path (a symlink does not help). Before, only the project state root was denied. Limit: with `claude --plugin-dir <this repo>` the plugin root is the repo, so a Peer cannot edit `scripts/` in that mode.
+- **PowerShell.** A Peer's `PowerShell` call is denied without parsing (the Bash tokenizer cannot read it). Master gets a warning. Nothing changes outside an active Mr.Beads session (a Mr.Fast executor keeps `PowerShell`). The tool does not exist on Linux, so this is tested with simulated hook input only.
+- **git.** For git a Peer may set only allowlisted keys (`user.name`, `user.email`, `color.*`, `core.quotepath` and a few yes/no keys); a key that names a program (`core.pager`, `core.editor`, `credential.helper`, `GIT_PAGER`, `EDITOR`) takes one bare program name; every `!` alias must end in a known read command. A key outside the allowlist is denied even with a harmless value (`http.sslVerify=false`, `core.hooksPath=hooks`).
+- **state-bridge.** `state-bridge.cjs write --data` lists the keys it dropped (`mode`, `active`) in `ignored` (PR-07 behaviour, now visible).
+- **Keyword.** `skip ahead|right|directly|over|straight to omb ...` is a request for `omb`. `skip omb` still negates.
+- **Boundary.** The Bash guard is a blocklist for an honest model. Closed by boundary, not fixed: `GIT_DIR`, `git -C`, `--git-dir`, a `.git/config` or `~/.gitconfig` written by a file tool or by a program the Peer runs, `PATH`, `GIT_EXEC_PATH`, a name or path built at run time (`at now < $PWD/f`, `exec <$PWD/f; sh`), `cat f | sh`, the Bash-side lexical `.beads` symlink, and any program the Peer writes and then runs. Only an OS sandbox closes them; `enforce.fence: on` does for the `.beads` and state-root writes (next paragraph).
+
+**Hooks.** `hooks/hooks.json` has two PreToolUse entries, both running `pre-tool-enforcer.mjs` with a 5 s timeout: `Bash|Monitor|PowerShell|mcp__.*beads.*` with `onFailure: "block"`, and `Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion` without it. `Agent` and `AskUserQuestion` stay fail-open on purpose (a blocked `AskUserQuestion` would strand a gate). Because the shell entry runs before the hook knows whether a Mr.Beads session is active, a crash or a 5 s timeout of the hook (a missing or old `node`, a damaged plugin cache, a very slow host) blocks every Bash, Monitor, PowerShell and beads call in any project that has the plugin enabled. `doctor omb` and the README say what to do (`/reload-plugins`, check `node --version`, disable the plugin for the project).
+
+**Fence (`enforce.fence`, `off|on`, default `off`).** With `on`, a Peer's Bash and Monitor call in an active Mr.Beads session is rewritten (`permissionDecision: "allow"` with `updatedInput`) to run inside `scripts/beads-fence.py`, which keeps `<cwd>/.beads` (and any `.beads` above it, `$BEADS_DIR`) and the OMB project state root read-only for every process the Peer's shell starts, whatever the spelling (`sh -c`, `env -S`, a git alias, `HOME=`, base64, a copied `br`). It uses bwrap (`--ro-bind`) when user namespaces work, else Landlock, else nothing: then a Peer's Bash is denied with a `FENCE:` reason, never run unfenced. The blocklist runs first and stays the friendly message. Master's Bash is never fenced. Helpers: `scripts/fence.mjs` (`node scripts/fence.mjs --check` is `doctor omb` step A13). Limits:
+
+- Not seen by the fence: processes the Peer's shell does not start itself (`at`/`batch`/`crontab`, `systemd-run`, `ssh`, `docker`/`podman`/`nsenter`, a running `tmux`/`screen` server). With the fence on, a Peer is denied these programs by name (`FENCE_LAUNCHERS` in `scripts/bash-beads.mjs`, found in command position, also behind a wrapper and inside `sh -c`). That list is a boundary for an honest model: a run-time name (`a=docker; $a ps`), `kubectl`, `unshare`, `bwrap` or `curl --unix-socket` to a daemon pass.
+- MCP: the beads-village server writes through MCP outside the fence; that gate stays by tool name, `agent_id` and the role tables.
+- File tools: `Write`/`Edit` under `.beads` and the state root stay hook-denied for Peers. `setup omb` offers `permissions.deny: ["Edit(.beads/**)","Write(.beads/**)"]` (asks first) for the native rule.
+- A Peer can point `BEADS_DIR` or `--db` at a copy it can write; it cannot write the real `.beads`. Reads are not fenced.
+- Platforms: Linux 5.13+ only. macOS, Windows and hardened Linux have no fence (`fence: unavailable` in `doctor omb` and at session start).
+- Landlock backend: no create, remove or rename of an entry directly in the project root, its parents, `~/.oh-my-beads` or `$HOME` (use `Write` for a new top-level file); `no_new_privs` (no `sudo`). bwrap has neither limit but was tested with a stub only (user namespaces are blocked on the test host).
+- `cd` and exported variables do not persist between a fenced Peer's Bash calls (each call is a new `bash -c`).
+- The rewrite returns `allow`, so the user's permission prompt is skipped for that Peer Bash call; deny and ask rules still apply.
 
 A **disposition** in the spawn prompt (`DISPOSITION: Engineer|Architect|Reviewer|Scout|TestEngineer|TestcaseAuthor`) types the work. It is not a new agent file.
 
@@ -72,7 +94,7 @@ Any Peer may also return `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED`. `e
 2. Master sends `[REVIEW-PLAN] <id>` with `Round`, `Bead-Risk`, `Risk`, `Seats`, `Reason`. The hook freezes the candidate (a sha256 of the bead's reserved paths) and returns it.
 3. Master spawns the planned seats (`reviewer`, `verifier`, `security-reviewer`) with `BEAD`, `CANDIDATE`, `ROUND` labels and a neutral brief. Each seat sends `[APPROVE] <id>` or `[FINDINGS] <id>`.
 4. Master rules on each finding and records `[ACCEPT] <id>`, `[CHANGES_REQUESTED] <id>` or `[BLOCKED] <id>`.
-5. `done(id, msg="ACCEPT <candidate>")` is refused by a PreToolUse hook unless the plan exists, every planned seat returned this round with `P1=0`, `ACCEPT` is bound to the current candidate, and no write voided it.
+5. `done(id, msg="ACCEPT <candidate>")` is refused by a PreToolUse hook unless the plan exists, every planned seat returned this round with `P1=0`, `ACCEPT` is bound to the current candidate, and no write voided it. The hook checks the recorded `ACCEPT` and the candidate hash, not the `msg` text: `msg` is only the close reason.
 6. After `CHANGES_REQUESTED`, Master resumes the same Worker with `SendMessage`, then sends a new `[REVIEW-PLAN]` with `Round + 1` (max 2 retries, then the debugging skill, then escalate).
 
 **Review selection (advisory).** Each bead carries `Risk: R0|R1|R2|R3` and `Disposition:` in its description, set by the Architect:
@@ -88,7 +110,7 @@ The hook enforces only that a plan exists and its seats returned. The Supervisor
 
 **Supervisor.** It is never spawned by Master. Three mechanisms: hook checkpoints (facts in `reviews/<id>.json` and `supervisor/<n>.facts.json`), a detached headless `claude -p --agent oh-my-beads:supervisor` run (at every `[ROUND-CLOSE]` by default, at the 3 gates when `gate` is in `supervisor.at`), and the user-run skill `/oh-my-beads:supervise`. The report is `.oh-my-beads/history/<feature>/supervisor-<n>.md`: facts, findings (P1-P3), open questions, no verdicts. Master shows the report path at the next gate and answers every P1 item.
 
-Config in `~/.oh-my-beads/config.json`: `supervisor.at` (default `["round"]`; `[]` turns it off), `supervisor.timeoutSec` (180), `supervisor.maxBudgetUsd` (1), `supervisor.bin` (`claude`), `models.supervisor` (`opus`), `enforce.doneGate` (`deny|warn|off`), `enforce.masterScope` (`deny|warn|off`, default `warn`), `review.skipMaxFiles` (1).
+Config in `~/.oh-my-beads/config.json`: `supervisor.at` (default `["round"]`; `[]` turns it off), `supervisor.timeoutSec` (180), `supervisor.maxBudgetUsd` (1), `supervisor.bin` (`claude`), `models.supervisor` (`opus`), `enforce.doneGate` (`deny|warn|off`), `enforce.masterScope` (`deny|warn|off`, default `warn`), `enforce.fence` (`off|on`, default `off`), `review.skipMaxFiles` (1).
 
 ### Mr.Fast Flow (tiered)
 
@@ -279,7 +301,7 @@ Context budget monitoring at 65% threshold — writes handoff and defers if exce
 4. **Exit-state readiness** — confirms phase will be delivered if all beads close.
 5. **Approval gate (HITL Gate 3)** — first line `GATE 3 <phase>`; structured summary + user chooses Sequential or Parallel.
 
-Reference files: `skills/validating/references/plan-checker-prompt.md`, `skills/validating/references/bead-reviewer-prompt.md`
+Reference files (in the skill's `references/` folder, read through `${CLAUDE_SKILL_DIR}`): `plan-checker-prompt.md`, `bead-reviewer-prompt.md`
 
 ### Phase 5: Execution
 
@@ -326,7 +348,7 @@ A swarm Worker handles **one** bead and stops after `[DONE] <id>`. A second bead
 Swarming uses **shared locks with a `region`** for concurrent edits to different sections
 of the same file. Messages are threaded by bead ID (`thread="bd-N"`) for organized communication.
 
-Reference files: `skills/swarming/references/worker-spawn-template.md`, `skills/swarming/references/message-templates.md`
+Reference files (in the skill's `references/` folder, read through `${CLAUDE_SKILL_DIR}`): `worker-spawn-template.md`, `message-templates.md`
 
 **Concurrency safety:** Entirely via beads_village:
 - `reserve(paths)` — exclusive file locks
@@ -378,7 +400,7 @@ After ALL per-bead rulings and batch merge verification pass, Master spawns **up
 
 **Artifact verification (3-level):** EXISTS → SUBSTANTIVE → WIRED for all deliverables.
 
-Reference files: `skills/reviewer/references/review-agent-prompts.md`, `skills/reviewer/references/review-bead-template.md`
+Reference files (in the skill's `references/` folder, read through `${CLAUDE_SKILL_DIR}`; Master passes the absolute path to a seat as `SEAT-INSTRUCTIONS`): `review-agent-prompts.md`, `review-bead-template.md`
 
 **Phase-at-a-time loop-back check:**
 After Phase 6/6.5 completes, Master sends `[ROUND-CLOSE] <feature> <k>` (the hook starts a Supervisor run when `round` is in `supervisor.at`), then:
@@ -627,7 +649,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── plugin.json                     # Plugin manifest
 │   └── marketplace.json                # Marketplace registry entry
 ├── package.json                        # npm package metadata
-├── .mcp.json                           # MCP server config (beads_village)
+├── .mcp.json                           # MCP server config: the Arayaki fork of beads-village from GitHub, pinned to a commit (needs npx, git, python3 3.10+, br)
 ├── agents/                             # Agent role definitions
 │   ├── master.md                       # Master Orchestrator agent
 │   ├── scout.md                        # Scout (requirements) agent
@@ -650,7 +672,10 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── helpers.cjs                     # CJS shim of shared helpers (for persistent-mode)
 │   ├── config.mjs                      # User config loader (models, supervisor, enforce, review keys)
 │   ├── review-state.mjs               # Per-bead review state: candidate hash, W4 transitions, done-gate evaluation
-│   ├── bash-beads.mjs                 # Bash tokenizer: finds br/bd calls and subcommands (Peer bead-write guard)
+│   ├── bash-beads.mjs                 # Bash tokenizer: finds br/bd calls and subcommands (Peer bead-write guard); git-config allowlist; `FENCE_LAUNCHERS` / `fenceEscapeLaunchers`
+│   ├── fence.mjs                      # Peer Bash fence: targets, probe, wrap/unwrap, `--check` (doctor A13)
+│   ├── beads-fence.py                 # Fence helper: bwrap or Landlock, keeps `.beads` and the OMB state root read-only
+│   ├── mcp-probe.mjs                  # MCP start check: `initialize` + `tools/list` against `.mcp.json` (doctor/setup A4)
 │   ├── supervisor-launch.mjs          # Supervisor launcher: pre-flight (cached 60 s), facts file, detached run, gate handshake, `--reserve` report number
 │   ├── project-memory.mjs             # Project Memory: auto-detect tech stack, hot paths, directives, notes
 │   ├── skill-injector.mjs             # UserPromptSubmit: auto-discover and inject learned skills
@@ -717,15 +742,19 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── cancel/SKILL.md               # Cancel active session
 │   └── doctor/SKILL.md               # Diagnose workspace health
 ├── test/
-│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (630 tests)
+│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (706 tests)
 │   ├── helpers.mjs                    # Shared test harness and fixtures
 │   ├── run-tests.mjs                  # Hook simulation tests (388)
 │   ├── guard.test.mjs                 # Enforcer, Bash guard, done gate, candidate hash (133)
 │   ├── supervisor.test.mjs            # Supervisor launcher and gate handshake (28)
 │   ├── e2e-fix.test.mjs               # E2E-1 fixes B1-B8 and the resume x masterScope seam (28)
-│   ├── docs.test.mjs                  # Checks of skill docs (9)
+│   ├── docs.test.mjs                  # Checks of skill docs, reference paths per file type (12)
 │   ├── g3-residuals.test.mjs          # Guard residuals of PR #3: F1, F2, PR3V-06, PR3-04..06, B1 warning, Monitor pin, R4 fixes: `$'..'`, `<>`, git config routes, R5 fixes: alias args, glued `<`, HOME, include.path (22)
-│   └── h-residuals.test.mjs           # Flow residuals of PR #3: BUG-2..5, PR3-03, doctor Step B1, late-phase-seat, skip-to negator (22)
+│   ├── h-residuals.test.mjs           # Flow residuals of PR #3: BUG-2..5, PR3-03, doctor Step B1, late-phase-seat, skip-to negator (22)
+│   ├── g4-bash-guard.test.mjs         # Bash guard structure: N1-N7, git config allowlist, stdin redirects, env prefixes, speed (32)
+│   ├── e-enforcer.test.mjs            # Peer PowerShell, Peer file-tool paths, N8 keyword, F4 state-bridge `ignored` (11)
+│   ├── f-fence.test.mjs               # Fence, `onFailure: block`, manifest hosts, Stop-hook audit, launcher deny (23)
+│   └── r2-int.test.mjs                # Pinned fork `.mcp.json`, session-start warning, `mcp-probe.mjs`, hook crash blocks (7)
 ├── .oh-my-beads/                       # Project workspace (committed to repo)
 │   ├── priority-context.md             # Critical context loaded every session (max 500 chars)
 │   ├── plans/plan.md                   # Approved implementation plan
