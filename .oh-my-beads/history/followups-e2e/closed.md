@@ -3,7 +3,7 @@
 Branch `feat/followups-e2e` (PR #3, base `main`). Code head before this docs commit: `283b847`.
 PR #2 is merged, so its follow-up list is not edited. This file replaces it.
 
-**Tally.** 23 follow-up rows: 17 fixed, 2 part fixed + rest closed (#6, #16), 4 closed (#14, #20, #22, #23). 8 bug rows: 7 fixed (B1, B2, B4-B8), 1 closed (B3). Total 31 rows, none missing.
+**Tally.** 23 follow-up rows: 17 fixed, 2 part fixed + rest closed (#6, #16), 4 closed (#14, #20, #22, #23). 8 bug rows: 7 fixed (B1, B2, B4-B8), 1 closed (B3). Plus 1 E2E-2 blocker, BUG-1 (fixed, below the B8 row). Total 32 rows, none missing.
 
 **How the evidence was checked.** The test files `e2e-fix`, `docs`, `guard` and `supervisor` were run against the code of `3ebb526` (the base of the lanes) in a detached worktree. Result on that old code: `e2e-fix` 18 of 28 FAIL, `docs` 7 of 8 FAIL, `guard` 13 of 128 FAIL, `supervisor` 9 of 27 FAIL. Every test name below was found with `grep` in `test/*.mjs`. A name ending in `...` is a prefix of a longer name (the full name has a backtick or a `|` that does not fit a table cell). A test named as "pin" passes on the old code on purpose: it holds a behavior that must not change.
 
@@ -49,6 +49,7 @@ Report names below (`lane-g-report.md` and the like) are in the owner checkout, 
 | B6 | Deliverable check blocks Scout exploration mode | fixed | `a9440f8` | `B6: a Scout spawned with ...` (full name: `MODE: exploration` is not asked for CONTEXT.md), `B6: the Scout skill's own ...` (full name: `## Mode: Exploration` heading is read the same way) |
 | B7 | Architect writes `plan.md` before Gate 2 | fixed (Architect returns the draft; Master writes `plan.md`) | `a9440f8` | `B7: an Architect in planning / planning-revision mode may finish without writing plan.md`, `B7: skills/agents say the Architect returns the draft and Master writes plan.md after Gate 2` |
 | B8 | `bv` missing, `bv_insights` unusable | fixed (doctor step A12 warns) | `a9440f8` | `B8: doctor checks that bv is on PATH and names the tools that need it` |
+| E2E-2 BUG-1 | The hook-started Supervisor cannot write `supervisor-<n>.md`: `--allowedTools "Write(<glob>)"` is denied by Claude Code 2.1.332 under `dontAsk` (P1, blocking) | fixed | pass-2 commit (sha in `r2d-fix-report.md`) | `scripts/supervisor-launch.mjs` `buildArgv` now allows `Edit(.oh-my-beads/history/*/supervisor-*.md)` and no `Write` rule. Test `BUG-1: the report write is allowed by an Edit rule on the supervisor-<n>.md glob only ...` in `test/supervisor.test.mjs`. Live run with the real argv: report written; `Write` to another path, `Write` to `notes.md` in the same dir and `Bash echo x > f` denied; the old `Write(<glob>)` rule denied the report (`r2d-fix-report.md`, BUG-1) |
 
 ## 3. #16 in three parts
 

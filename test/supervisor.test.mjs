@@ -284,6 +284,17 @@ test("PR-14: a feature slug with a path segment is rejected; PR-15: timeoutSec i
 });
 
 
+test("BUG-1: the report write is allowed by an Edit rule on the supervisor-<n>.md glob only (a Write(<glob>) rule is denied by Claude Code 2.1.332)", () => {
+  const argv = supMod.buildArgv({ brief: "b", pluginRoot: "/p", S: "/s", model: "opus", maxBudgetUsd: 1 });
+  const from = argv.indexOf("--allowedTools") + 1;
+  const allowed = argv.slice(from, argv.findIndex((a, i) => i >= from && a.startsWith("--")));
+  const GLOB = ".oh-my-beads/history/*/supervisor-*.md";
+  assert(allowed.includes(`Edit(${GLOB})`), `Edit rule on the report glob: ${allowed.join(" | ")}`);
+  assert(!allowed.some((a) => a.startsWith("Write")), `no Write rule (denied in 2.1.332, and a bare Write would be broad): ${allowed.join(" | ")}`);
+  assert(allowed.filter((a) => /^(?:Edit|MultiEdit|NotebookEdit)\b/.test(a)).every((a) => a === `Edit(${GLOB})`), "the only file-write rule is the report glob");
+  assert(allowed.filter((a) => a.startsWith("Bash")).every((a) => !/[<>|;&]|tee|--output|\brm\b|\bcp\b|\bmv\b/.test(a)), "no Bash write path");
+});
+
 test("W9: the wrapper runs the child with the frozen argv and env", () => {
   slpReset(GATE_CFG());
   writeStub();
@@ -294,7 +305,7 @@ test("W9: the wrapper runs the child with the frozen argv and env", () => {
   const has = (...xs) => xs.every((x) => argv.includes(x));
   assert(argv[0] === "-p" && has("--agent", "oh-my-beads:supervisor", "--strict-mcp-config", "--no-session-persistence", "dontAsk", "none", "--allowedTools", "--disallowedTools", "AskUserQuestion", "Agent"), argv.join(" ").slice(0, 400));
   assert(argv[argv.indexOf("--max-turns") + 1] === "25" && argv[argv.indexOf("--model") + 1] === "opus" && argv[argv.indexOf("--max-budget-usd") + 1] === "1" && argv[argv.indexOf("--output-format") + 1] === "json", "limits and model");
-  assert(argv.includes("Write(.oh-my-beads/history/*/supervisor-*.md)") && argv.includes("Bash(git diff --stat)") && argv.includes("Bash(br show *)"), "allow list");
+  assert(argv.includes("Edit(.oh-my-beads/history/*/supervisor-*.md)") && argv.includes("Bash(git diff --stat)") && argv.includes("Bash(br show *)"), "allow list");
   assert(argv[argv.indexOf("--permission-mode") + 1] === "dontAsk" && argv[argv.indexOf("--permission-prompts") + 1] === "none", "permission flags");
   assert(argv.filter((a) => a === "--add-dir").length === 2 && argv.includes(STATE_DIR) && argv.includes(join(STATE_DIR, "supervisor", "1", "transcripts")) && !argv.includes(TEMP_DIR), "add-dir: the run's transcript copies and the state dir");
   const brief = argv[1];

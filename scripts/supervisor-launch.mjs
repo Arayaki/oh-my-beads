@@ -253,7 +253,9 @@ export function buildArgv({ brief, pluginRoot, transcriptsDir: tdir, S, model, m
   argv.push("--add-dir", S,
     "--strict-mcp-config",
     "--permission-mode", "dontAsk", "--permission-prompts", "none",
-    "--allowedTools", "Read", "Grep", "Glob", "Write(.oh-my-beads/history/*/supervisor-*.md)",
+    "--allowedTools", "Read", "Grep", "Glob",
+    // BUG-1: Claude Code 2.1.332 does not let `Write(<glob>)` through under dontAsk; `Edit(<glob>)` covers the file-write tools for that glob only (live check: r2d-fix-report.md).
+    "Edit(.oh-my-beads/history/*/supervisor-*.md)",
     // PR-06: exact git commands only; `git diff|log --output=<path>` would write any file.
     "Bash(git diff --stat)", "Bash(git log --oneline -n 30)", "Bash(git status --short)", "Bash(br list *)", "Bash(br show *)",
     "--disallowedTools", "Agent", "AskUserQuestion",
