@@ -45,6 +45,7 @@ import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } 
 import { gateCheck } from "./supervisor-launch.mjs";
 import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget, fenceEscapeLaunchers } from "./bash-beads.mjs";
 import { fenceTargets, probeFence, wrapFence } from "./fence.mjs";
+import { userBashVerdict } from "./perm-rules.mjs";
 
 // --- Role Restrictions ---
 // Canonical beads-village tool name. Incoming names are canonicalised with
@@ -386,9 +387,15 @@ function runGates(data, rawToolName, toolName) {
   if (isShellTool(toolName)) {
     const calls = beadCliCalls(extractBashCommand(data), { cwd });
     if (data.agent_id) {
-      if (calls.some((c) => !isBeadRead(c))) {
-        return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
+      const bad = calls.find((c) => !isBeadRead(c));
+      if (bad?.sub === "config-doubt") {
+        const what = bad.key ? `git key or variable ${bad.key} is not on the allowlist` : "this git command sets a config key, a program name or a config file the guard cannot read";
+        return { type: "deny", reason: `BEAD-AUTHORITY: only Master closes, creates or assigns beads. This command was refused on doubt: ${what}. A Peer may set user.name, user.email, color.*, core.quotepath and a few yes/no keys (commit.gpgsign, pull.ff, rerere.enabled ...); ask Master for another, or use the flag form of the command` };
       }
+      if (bad?.sub === "exec-doubt") {
+        return { type: "deny", reason: `BEAD-AUTHORITY: only Master closes, creates or assigns beads. This command was refused on doubt: this ${bad.cli} command runs a command line the guard cannot read (built at run time, or too many). Write the command out, or ask Master` };
+      }
+      if (bad) return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
     } else if (calls.some((c) => !isHelpCall(c) && (MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=|-s=?)?closed$/i.test(x)))))) {
       return { type: "deny", reason: "CLOSE-BYPASS: use done() after ACCEPT" };
     }
@@ -516,9 +523,11 @@ function masterScopeCheck(data, toolName) {
 // A Peer's Bash/Monitor command runs inside scripts/beads-fence.py (Landlock or bwrap): no write under `.beads` or the OMB
 // project state root, whatever the spelling. The blocklist above still runs first and stays the friendly message.
 // Master (no agent_id) is never wrapped. Active Mr.Beads session only, like every gate. No fence can start: the call is
-// denied, never run unfenced. The PreToolUse `allow` that carries `updatedInput` skips the user's permission prompt for
-// that call (deny and ask rules still apply). shortcut: the probe runs on every call (about 40 ms), not cached.
-/** @returns {null | {type:"deny", reason:string} | {updatedInput:object, backend:string}} */
+// denied, never run unfenced. Claude Code evaluates the user's permission rules against the REWRITTEN command, so the user's
+// Bash deny and ask rules would never match the fence form: the hook reads them itself (perm-rules.mjs) and answers deny or
+// ask on the ORIGINAL command first. Any other call gets `allow` with `updatedInput`, which skips the prompt that an allow
+// rule or the mode would have raised. shortcut: the probe runs on every call (about 40 ms), not cached.
+/** @returns {null | {type:"deny", reason:string} | {updatedInput:object, backend:string, ask?:string}} */
 function fenceStep(data, toolName) {
   if (!isShellTool(toolName) || !data.agent_id || process.env.OMB_SUPERVISOR_RUN === "1") return null;
   const command = extractBashCommand(data);
@@ -526,6 +535,10 @@ function fenceStep(data, toolName) {
   if (getEnforceConfig().fence !== "on") return null;
   if (!sessionContext(data).beads) return null;
   const cwd = data.cwd || process.cwd();
+  const rule = userBashVerdict(command, process.env.CLAUDE_PROJECT_DIR || cwd);
+  if (rule?.decision === "deny") {
+    return { type: "deny", reason: `PERMISSION-RULE: your settings deny this command (${rule.rule} in ${rule.file}); the fence rewrite would hide it from Claude Code's own check, so the hook applies the rule` };
+  }
   // The fence covers what the Peer's own shell starts, not a service manager, container runtime, scheduler or remote shell.
   const escapes = fenceEscapeLaunchers(command, { cwd });
   if (escapes.length) {
@@ -536,7 +549,8 @@ function fenceStep(data, toolName) {
   if (!p.ok) {
     return { type: "deny", reason: `FENCE: enforce.fence is on but no fence can start (${p.reason}). A Peer's Bash is refused rather than run unfenced. Use the Write/Edit tools, or ask the user to set enforce.fence to off.` };
   }
-  return { updatedInput: { ...data.tool_input, command: wrapFence(command, targets, p.backend) }, backend: p.backend };
+  return { updatedInput: { ...data.tool_input, command: wrapFence(command, targets, p.backend) }, backend: p.backend,
+    ask: rule ? `your settings ask before this command (${rule.rule} in ${rule.file})` : undefined };
 }
 
 function emitFenced(step, warn) {
@@ -544,8 +558,10 @@ function emitFenced(step, warn) {
     continue: true,
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      permissionDecision: "allow",
-      permissionDecisionReason: `[oh-my-beads] FENCE (${step.backend}): this Peer command runs with .beads and the OMB state root read-only`,
+      permissionDecision: step.ask ? "ask" : "allow",
+      permissionDecisionReason: step.ask
+        ? `[oh-my-beads] PERMISSION-RULE: ${step.ask}. The command shown is the fence form of the Peer's command`
+        : `[oh-my-beads] FENCE (${step.backend}): this Peer command runs with .beads and the OMB state root read-only`,
       updatedInput: step.updatedInput,
     },
   };

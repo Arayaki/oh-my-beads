@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""oh-my-beads fence: run a command with writes denied under some directories (`.beads`, the OMB state root).
+"""oh-my-beads fence: run a command with writes denied under some paths (`.beads`, the OMB system root, the plugin, `~/.claude`, `.mcp.json`,
+`.claude/settings*.json`; a path can be a directory or a file).
 
 usage:  beads-fence.py --probe [--deny DIR]...
         beads-fence.py [--backend bwrap|landlock] [--deny DIR]... -- CMD [ARG]...
@@ -56,7 +57,7 @@ def landlock_abi():
 def bwrap_argv(denies):
     argv = ["bwrap", "--dev-bind", "/", "/"]
     for d in denies:
-        if os.path.isdir(d):  # a missing dir cannot be bind-mounted; nothing to protect until it exists
+        if os.path.exists(d):  # a dir or a file; a missing path cannot be bind-mounted: nothing to protect until it exists
             argv += ["--ro-bind", d, d]
     return argv + ["--die-with-parent"]
 

@@ -4,8 +4,8 @@
  * oh-my-beads fence: the opt-in OS boundary for a Peer's Bash (`enforce.fence: "on"`).
  *
  * The enforcer rewrites a Peer's Bash/Monitor command (PreToolUse `updatedInput`) so that it runs inside
- * `scripts/beads-fence.py`, which denies writes under `<cwd>/.beads` (and any `.beads` above it) and the OMB project
- * state root, whatever the spelling of the command. PostToolUse sees the rewritten command, so `unwrapFence` restores it.
+ * `scripts/beads-fence.py`, which denies writes under `<cwd>/.beads` (and any `.beads` above it), the OMB system root (config
+ * included), the plugin, `~/.claude`, `.mcp.json` and `.claude/settings*.json`, whatever the spelling of the command. PostToolUse sees the rewritten command, so `unwrapFence` restores it.
  *
  * Exports:
  *   fenceTargets(cwd)         — directories the fence keeps read-only.
@@ -19,12 +19,12 @@
  *   on = enabled and working; off = available but not enabled; unavailable = no fence can start, or the self-test failed.
  */
 
-import { join, dirname, resolve } from "path";
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { join, dirname, resolve, sep } from "path";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, readdirSync } from "fs";
+import { tmpdir, homedir } from "os";
 import { spawnSync } from "child_process";
 import { fileURLToPath, pathToFileURL } from "url";
-import { getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
+import { getProjectStateRoot, getSystemRoot } from "./state-tools/resolve-state-dir.mjs";
 import { getEnforceConfig } from "./config.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -37,8 +37,11 @@ export function shq(s) {
 }
 
 /**
- * Directories a fence keeps read-only: `<cwd>/.beads`, every existing `.beads` above cwd (`br` walks up to find one),
- * `$BEADS_DIR`, and the OMB project state root.
+ * Paths a fence keeps read-only: `<cwd>/.beads`, every existing `.beads` above cwd (`br` walks up to find one), `$BEADS_DIR`,
+ * and what the hooks read on every call, so a Peer cannot switch the fence off or rewrite the guard:
+ * all of the OMB system root (`getSystemRoot()`: `config.json` holds `enforce.fence`), the plugin (`CLAUDE_PLUGIN_ROOT`),
+ * `~/.claude`, `<cwd>/.mcp.json` and `<cwd>/.claude/settings*.json`. A root that holds cwd is skipped (`--plugin-dir <this repo>`).
+ * A path that does not exist yet is listed too: Landlock then refuses to create it; bwrap cannot bind a missing path and skips it.
  */
 export function fenceTargets(cwd) {
   const out = new Set([join(cwd, ".beads")]);
@@ -49,6 +52,17 @@ export function fenceTargets(cwd) {
   }
   if (process.env.BEADS_DIR) out.add(resolve(cwd, process.env.BEADS_DIR));
   out.add(getProjectStateRoot(cwd));
+  const here = resolve(cwd);
+  for (const r of [getSystemRoot(), process.env.CLAUDE_PLUGIN_ROOT, join(homedir(), ".claude")]) {
+    if (!r) continue;
+    const root = resolve(r);
+    if (here !== root && !here.startsWith(root + sep)) out.add(root);
+  }
+  out.add(join(cwd, ".mcp.json"));
+  const claudeDir = join(cwd, ".claude");
+  const settings = new Set(["settings.json", "settings.local.json"]);
+  try { for (const f of readdirSync(claudeDir)) if (/^settings.*\.json$/i.test(f)) settings.add(f); } catch { /* no .claude dir */ }
+  for (const f of settings) out.add(join(claudeDir, f));
   return [...out];
 }
 

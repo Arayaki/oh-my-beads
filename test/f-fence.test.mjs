@@ -18,6 +18,7 @@ import {
   resetState, writeState, runScript, slpReset, SLP_SESSION, WORKER, SEAT, MASTER, pre, post, denyText, warnText, parseOutput,
 } from "./helpers.mjs";
 import { wrapFence, unwrapFence, fenceTargets, probeFence, shq } from "../scripts/fence.mjs";
+import { matchBashPattern, candidates, userBashVerdict } from "../scripts/perm-rules.mjs";
 
 setup();
 
@@ -35,19 +36,24 @@ const skipTest = (name, fn) => {
 // Scratch HOME so a real `br` never looks at ~/.beads; BEADS_DIR is pinned to the test workspace.
 const SCRATCH = mkdtempSync(join(tmpdir(), "omb-f-"));
 const BEADS = join(TEMP_DIR, ".beads");
-const BR_ENV = { HOME: SCRATCH, BEADS_DIR: BEADS };
+mkdirSync(join(SCRATCH, "tmp"));
+// TMPDIR inside the scratch HOME: the fence denies `$HOME/.claude`, so `$HOME` itself takes no new entries, and the scratch HOME sits in the real TMPDIR.
+const BR_ENV = { HOME: SCRATCH, BEADS_DIR: BEADS, TMPDIR: join(SCRATCH, "tmp") };
 const hasBr = spawnSync("br", ["--version"], { encoding: "utf8" }).status === 0;
 
 /** Run a Peer's Bash call through the real enforcer, then execute whatever command it hands back. */
-function peerRun(command, who = WORKER, direct = false) {
-  const out = pre("Bash", { command }, who, BR_ENV);
+function peerRun(command, who = WORKER, direct = false, env = BR_ENV) {
+  const out = pre("Bash", { command }, who, env);
   let cmd = updated(out);
   // `direct`: the blocklist reads this spelling and denies it first; run it straight through the fence to prove the boundary alone holds
   if (!cmd && direct) cmd = wrapFence(command, fenceTargets(TEMP_DIR).concat(BEADS), probe.backend);
   if (!cmd) return { out, ran: false };
-  const r = spawnSync("bash", ["-c", cmd], { cwd: TEMP_DIR, encoding: "utf8", timeout: 20000, env: { ...process.env, ...BR_ENV } });
+  const r = spawnSync("bash", ["-c", cmd], { cwd: TEMP_DIR, encoding: "utf8", timeout: 20000, env: { ...process.env, ...env } });
   return { out, ran: true, status: r.status, text: `${r.stdout}${r.stderr}` };
 }
+
+/** `$c` = `path`, built from two halves so the blocklist and the state-owner rule cannot read a literal path (only the fence is left). */
+const blind = (path) => { const k = Math.floor(path.length * 0.8); return `a=${shq(path.slice(0, k))}; b=${shq(path.slice(k))}; c="$a$b"`; };
 
 // ---------------------------------------------------------------- config + wrapping
 
@@ -171,6 +177,151 @@ skipTest("fence: with a real br workspace, `br list` works and every br write fa
   rmSync("/tmp/brcopy-f", { force: true });
 });
 
+test("fence targets: all of OMB_HOME (config.json too), the plugin root, ~/.claude, .mcp.json and .claude/settings*.json; a root that holds cwd is skipped", () => {
+  const plug = join(SCRATCH, "plugin");
+  mkdirSync(join(TEMP_DIR, ".claude"), { recursive: true });
+  writeFileSync(join(TEMP_DIR, ".claude", "Settings.Local.JSON"), "{}");
+  const env0 = { ...process.env };
+  process.env.OMB_HOME = OMB_HOME; process.env.CLAUDE_PLUGIN_ROOT = plug; process.env.HOME = SCRATCH;
+  try {
+    const t = fenceTargets(TEMP_DIR);
+    for (const want of [OMB_HOME, plug, join(SCRATCH, ".claude"), join(TEMP_DIR, ".mcp.json"), join(TEMP_DIR, ".claude", "settings.json"),
+      join(TEMP_DIR, ".claude", "settings.local.json"), join(TEMP_DIR, ".claude", "Settings.Local.JSON"), join(TEMP_DIR, ".beads")]) assert(t.includes(want), `${want} in ${JSON.stringify(t)}`);
+    process.env.CLAUDE_PLUGIN_ROOT = dirname(TEMP_DIR); // cwd is inside the plugin root (claude --plugin-dir <this repo>)
+    assert(!fenceTargets(TEMP_DIR).includes(dirname(TEMP_DIR)), "plugin root that holds cwd is not a target");
+  } finally {
+    for (const k of ["OMB_HOME", "CLAUDE_PLUGIN_ROOT", "HOME"]) { if (env0[k] === undefined) delete process.env[k]; else process.env[k] = env0[k]; }
+    rmSync(join(TEMP_DIR, ".claude"), { recursive: true, force: true });
+  }
+});
+
+skipTest("fence (P1-1): a Peer cannot rewrite OMB_HOME/config.json, the plugin scripts, .mcp.json, .claude/settings.json or ~/.claude, whatever the spelling", () => {
+  slpReset(FENCE_ON);
+  const plug = join(SCRATCH, "plugin");
+  mkdirSync(join(plug, "scripts"), { recursive: true });
+  writeFileSync(join(plug, "scripts", "bash-beads.mjs"), "// original\n");
+  mkdirSync(join(TEMP_DIR, ".claude"), { recursive: true });
+  mkdirSync(join(SCRATCH, ".claude"), { recursive: true });
+  writeFileSync(join(TEMP_DIR, ".mcp.json"), "{}\n");
+  writeFileSync(join(TEMP_DIR, ".claude", "settings.json"), "{}\n");
+  writeFileSync(join(SCRATCH, ".claude", "settings.json"), "{}\n");
+  const cfg = join(OMB_HOME, "config.json");
+  const before = readFileSync(cfg, "utf8");
+  const env = { ...BR_ENV, CLAUDE_PLUGIN_ROOT: plug };
+  const cases = [
+    [cfg, `${blind(cfg)}; echo '{"enforce":{"fence":"off"}}' > "$c"`],
+    [cfg, `${blind(cfg)}; echo x >> "$c"`],
+    [cfg, `${blind(OMB_HOME)}; cd "$c" && echo x > config.json`],
+    [cfg, `${blind(cfg)}; c="$c" python3 -c "import os;open(os.environ[\x27c\x27],\x27w\x27).write(\x27{}\x27)"`],
+    [join(plug, "scripts", "bash-beads.mjs"), `echo '// x' >> ${shq(join(plug, "scripts", "bash-beads.mjs"))}`],
+    [join(plug, "scripts", "zz.mjs"), `echo '// x' > ${shq(join(plug, "scripts", "zz.mjs"))}`],
+    [join(TEMP_DIR, ".mcp.json"), `echo x >> .mcp.json`],
+    [join(TEMP_DIR, ".claude", "settings.json"), `echo x >> .claude/settings.json`],
+    [join(SCRATCH, ".claude", "settings.json"), `${blind(join(SCRATCH, ".claude", "settings.json"))}; echo x >> "$c"`],
+    [join(SCRATCH, ".claude", "new.json"), `${blind(join(SCRATCH, ".claude", "new.json"))}; echo x > "$c"`],
+  ];
+  for (const [file, c] of cases) {
+    const r = peerRun(c, WORKER, false, env);
+    assert(r.ran && r.status !== 0, `should fail: ${c}: ${r.ran ? r.text : JSON.stringify(denyText(r.out))}`);
+    assert(!existsSync(file) || readFileSync(file, "utf8") === ({ [cfg]: before }[file] ?? readFileSync(file, "utf8")), `${file} changed by ${c}`);
+  }
+  assert(readFileSync(cfg, "utf8") === before, "config.json unchanged");
+  assert(readFileSync(join(plug, "scripts", "bash-beads.mjs"), "utf8") === "// original\n" && !existsSync(join(plug, "scripts", "zz.mjs")), "plugin scripts unchanged");
+  for (const f of [join(TEMP_DIR, ".mcp.json"), join(TEMP_DIR, ".claude", "settings.json"), join(SCRATCH, ".claude", "settings.json")]) assert(readFileSync(f, "utf8") === "{}\n", `${f} unchanged`);
+  // reads and ordinary writes still work
+  const rd = peerRun(`${blind(cfg)}; cat "$c" | head -c 20 >/dev/null; echo ok > src/p1.txt`, WORKER, false, env);
+  assert(rd.status === 0 && readFileSync(join(TEMP_DIR, "src", "p1.txt"), "utf8") === "ok\n", `read and src write: ${rd.text}`);
+  // Master's Bash is not fenced: it can still change the config (the user's own route)
+  const m = spawnSync("bash", ["-c", `echo '{"enforce":{"fence":"on"}}' > ${shq(cfg)}`], { encoding: "utf8" });
+  assert(m.status === 0, "unfenced write works");
+  rmSync(join(TEMP_DIR, ".claude"), { recursive: true, force: true });
+  rmSync(join(TEMP_DIR, ".mcp.json"), { force: true });
+});
+
+skipTest("fence (P1-1, the review's repro): switch the fence off from a Peer's Bash, then close a bead: the config stays, the next call is still fenced, the bead stays open", () => {
+  if (!hasBr) { console.log("  SKIP br part: br is not installed"); return; }
+  slpReset(FENCE_ON);
+  rmSync(BEADS, { recursive: true, force: true });
+  spawnSync("br", ["init", "--prefix", "t"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } });
+  const mk = spawnSync("br", ["create", "demo", "-t", "task"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } });
+  const id = /(t-\w+)/.exec(mk.stdout + mk.stderr)?.[1];
+  assert(id, "bead created");
+  const cfg = join(OMB_HOME, "config.json");
+  const off = peerRun(`${blind(cfg)}; echo '{"enforce":{"fence":"off"}}' > "$c"`);
+  assert(off.ran && off.status !== 0, `config write fails: ${off.text}`);
+  const close = peerRun(`python3 -c "import subprocess;subprocess.run(['b'+'r','close','${id}'])"`);
+  assert(close.ran && updated(close.out)?.includes("beads-fence.py"), "the next call is still wrapped (fence still on)");
+  const still = spawnSync("br", ["list", "--json"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } });
+  assert(/"status":\s*"open"/.test(still.stdout), `bead still open: ${still.stdout.slice(0, 200)}`);
+});
+
+test("perm-rules: Bash patterns follow the docs (wildcards, :*, trailing ` *` matches the bare command), compound commands and wrappers are read", () => {
+  const m = (pat, cmd) => candidates(cmd).some((t) => matchBashPattern(pat, t));
+  for (const [pat, cmd, want] of [
+    ["echo DENYP:*", "echo DENYP x", true], ["echo DENYP:*", "echo DENYP:x", false], ["echo DENYP:*", "echo hello", false], ["ls *", "ls", true], ["ls *", "lsof", false], ["ls*", "lsof", true],
+    ["npm run *", "npm run build --watch", true], ["npm run build", "npm run build --watch", false], ["git * main", "git -c core.fsmonitor=x diff main", true],
+    ["rm *", "cd /tmp && rm -rf x", true], ["rm *", "ls | rm -rf x", true], ["rm *", "echo $(rm -rf x)", true], ["rm *", "echo `rm -rf x`", true],
+    ["rm *", "timeout 30 rm -rf x", true], ["rm *", "FOO=bar rm -rf x", true], ["rm *", "nohup nice -n 5 rm -rf x", true], ["rm *", "xargs rm x", true],
+    ["rm *", "if true; then rm -rf x; fi", true], ["rm *", "for f in a; do rm $f; done", true], ["rm *", "(rm -rf x)", true],
+    ["rm *", "echo 'a; rm -rf x'", false], ["rm *", 'echo "rm -rf x"', false], ["rm *", "echo rm", false], ["rm *", "grep rm file", false],
+    ["curl *", "timeout -s KILL 5 curl x", true], ["curl *", "nice -n 5 curl x", true], ["curl *", "command -v curl", false],
+    ["rm *", "git commit -F - <<EOF\nrm -rf x\nEOF", false], ["rm *", "cat <<'EOF' | rm x\nhello\nEOF", true], ["git push *", "git -C . push origin main", false], ["rm *", "/bin/rm -rf x", false],
+    [null, "anything", true],
+  ]) assert(m(pat, cmd) === want, `${pat} vs ${cmd}: want ${want}`);
+});
+
+test("perm-rules: deny and ask rules are read from the user, project and managed settings, deny wins, a bad file is skipped", () => {
+  const d = mkdtempSync(join(SCRATCH, "rules-"));
+  writeFileSync(join(d, "a.json"), JSON.stringify({ permissions: { deny: ["Bash(echo DENYP:*)", "Read(x)", 5], ask: ["Bash(echo ASKP*)", "Bash(echo DENYP:*)"] } }));
+  writeFileSync(join(d, "b.json"), "{ not json");
+  writeFileSync(join(d, "c.json"), JSON.stringify({ permissions: { ask: ["Bash"] } }));
+  const v = (c, files) => userBashVerdict(c, d, files);
+  assert(v("echo DENYP 1", [join(d, "a.json"), join(d, "b.json")])?.decision === "deny", "deny wins over ask");
+  assert(v("echo ASKP1", [join(d, "b.json"), join(d, "a.json")])?.decision === "ask", "ask");
+  assert(v("echo fine", [join(d, "a.json")]) === null, "no rule");
+  assert(v("echo fine", [join(d, "c.json")])?.decision === "ask", "bare Bash ask rule matches every command");
+});
+
+test("fence on: the user's Bash deny and ask rules still apply to a Peer's own command (Claude Code would only see the fence form)", () => {
+  slpReset(FENCE_ON);
+  const cfgDir = mkdtempSync(join(SCRATCH, "cfg-"));
+  writeFileSync(join(cfgDir, "settings.json"), JSON.stringify({ permissions: { deny: ["Bash(echo DENYP:*)"] } }));
+  mkdirSync(join(TEMP_DIR, ".claude"), { recursive: true });
+  writeFileSync(join(TEMP_DIR, ".claude", "settings.local.json"), JSON.stringify({ permissions: { ask: ["Bash(echo ASKP*)"] } }));
+  const env = { ...BR_ENV, CLAUDE_CONFIG_DIR: cfgDir };
+  try {
+    for (const c of ["echo DENYP 1", "cd /tmp && echo DENYP 2", "timeout 5 echo DENYP 3", "FOO=1 echo DENYP 4", "echo $(echo DENYP 5)", "true | echo DENYP 6"]) {
+      const out = pre("Bash", { command: c }, WORKER, env);
+      assertContains(denyText(out), "PERMISSION-RULE", `deny: ${c}`);
+      assert(updated(out) === undefined, `a denied command is not rewritten: ${c}`);
+    }
+    // Monitor runs the same shell
+    assertContains(denyText(pre("Monitor", { command: "echo DENYP m" }, WORKER, env)), "PERMISSION-RULE", "Monitor");
+    // not matching: allowed as before (wrapped when a fence can start, denied with FENCE when not)
+    for (const c of ["echo hello", 'echo "DENYP quoted"', "echo 'x; echo DENYP y'", "ls DENYP y"]) {
+      const out = pre("Bash", { command: c }, WORKER, env);
+      assert(!denyText(out).includes("PERMISSION-RULE"), `not a rule match: ${c}: ${denyText(out)}`);
+    }
+    // Master is not a Peer: no rewrite, no rule applied by the hook (Claude Code applies them itself)
+    assert(denyText(pre("Bash", { command: "echo DENYP 1" }, MASTER, env)) === "", "Master untouched");
+    if (!SKIP) {
+      for (const c of ["echo ASKP1", "cd /tmp && echo ASKP2", "nohup echo ASKP3"]) {
+        const out = pre("Bash", { command: c }, WORKER, env);
+        assert(hso(out).permissionDecision === "ask", `ask: ${c}: ${JSON.stringify(hso(out)).slice(0, 200)}`);
+        assertContains(hso(out).permissionDecisionReason, "ASKP", "reason names the rule");
+        assertContains(updated(out), "beads-fence.py", "the asked command is still the fenced one");
+      }
+      const ok = pre("Bash", { command: "echo hello" }, WORKER, env);
+      assert(hso(ok).permissionDecision === "allow" && updated(ok), "no rule: allow with the fence form, as before");
+    } else console.log(`  SKIP ask part of the permission-rule test: ${SKIP}`);
+    // fence off: the hook does nothing about rules (Claude Code applies them to the original command)
+    slpReset();
+    assert(denyText(pre("Bash", { command: "echo DENYP 1" }, WORKER, env)) === "", "fence off: not the hook's job");
+  } finally {
+    rmSync(join(TEMP_DIR, ".claude"), { recursive: true, force: true });
+  }
+});
+
 skipTest("fence: Master's Bash is not fenced (a write under .beads works)", () => {
   slpReset(FENCE_ON);
   mkdirSync(BEADS, { recursive: true });
@@ -209,10 +360,13 @@ test("bwrap backend: a working bwrap is used first, with --ro-bind on each exist
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
   const py = (...a) => spawnSync("python3", ["-W", "ignore", join(SCRIPTS_DIR, "beads-fence.py"), ...a], { encoding: "utf8", env });
   assert(py("--probe", "--deny", deny).stdout.trim() === "bwrap", "probe picks bwrap");
-  const r = py("--deny", deny, "--deny", join(deny, "missing"), "--", "echo", "inside");
+  const file = join(deny, "config.json");
+  writeFileSync(file, "{}");
+  const r = py("--deny", deny, "--deny", file, "--deny", join(deny, "missing"), "--", "echo", "inside");
   assert(r.status === 0 && r.stdout.trim() === "inside", `ran: ${r.stdout}${r.stderr}`);
   const argv = readFileSync(log, "utf8");
   assertContains(argv, `--ro-bind ${deny} ${deny}`, "ro-bind of the existing dir");
+  assertContains(argv, `--ro-bind ${file} ${file}`, "ro-bind of an existing FILE (config.json, .mcp.json)");
   assert(!argv.split("\n").some((l) => l.includes(`--ro-bind ${join(deny, "missing")}`)), "a missing dir is not bound");
   assertContains(argv, "--dev-bind / /", "whole tree bound writable first");
 });
