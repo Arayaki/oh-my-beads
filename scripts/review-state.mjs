@@ -391,6 +391,15 @@ export function applyVerdict(rec, ev) {
   const seat = normSeat(ev.seat);
   const label = `VERDICT(${seat || "?"}, ${ev.round})`;
   const senderSeat = normSeat(ev.agent_type);
+  // E2E-3 F2: a Phase 6.5 seat (code-reviewer, security-reviewer ...) names the bead id in its subject, but it is not in this bead's plan.
+  // After ACCEPT that is a late phase-review message, not a forgery: tag it apart. A sender that is no seat, a body that names another
+  // seat, the main thread, or a bead not yet accepted still goes down the forged path below.
+  if (ev.agent_id && rec.status === "accepted" && SEAT_NAMES.has(senderSeat) && (seat === "" || seat === senderSeat)
+      && !(rec.seats || []).includes(senderSeat) && !agentIds(rec).has(ev.agent_id)) {
+    ignore(rec, label, "late-phase-seat", now);
+    addFact(rec, "late-phase-seat", `sender ${ev.agent_id} seat ${senderSeat}`, now);
+    return false;
+  }
   if (!ev.agent_id || senderSeat !== seat || !(rec.seats || []).includes(seat) || agentIds(rec).has(ev.agent_id)) {
     ignore(rec, label, "forged-verdict", now);
     addFact(rec, "forged-verdict", `sender ${ev.agent_id || "main-thread"} seat ${seat}`, now);

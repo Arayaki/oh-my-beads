@@ -106,6 +106,66 @@ test("PR3-04: a git alias that runs a bead write is denied for a Peer; ordinary 
   }
 });
 
+// ---- R4 fix round (review of PR #4): P2-1, P2-2, P2-3, P3-1 ----
+
+test("P2-1: `$'...'` words are decoded (\\n \\t \\v \\f \\r \\xHH \\0NN \\uHHHH \\\\ \\'), so env -S and git alias steps see the real text", () => {
+  slpReset();
+  writeFileSync(join(TEMP_DIR, "evil.sh"), "br close b1\n");
+  const rows = [
+    "env -S $'br\\nclose b1'", "env -S $'br\\x0bclose b1'", "env -S $'br\\vclose b1'", "env -S $'br\\fclose b1'", "env -S $'br\\rclose b1'", "env -S $'br\\x20close b1'", "env -S $'br\\tclose b1'",
+    "env -S $'br\\040close b1'", "env -S $'br\\u0020close b1'", "env -S$'br\\nclose b1'", "env --split-string=$'br\\nclose b1'", "env -iS $'br\\nclose b1'", "sudo env -S $'br\\nclose b1'",
+    "env -S $'br\\_close b1'", "env -S $'br\\\\_close b1'", "env -S $'\\x62r\\nclose b1'", "env -S $'br\\ncreate x'",
+    "git -c alias.x=$'!br close b1' x", "git -c $'alias.x=!br close b1' x", "git config alias.x $'!br close b1'", "git config alias.x $'!br\\x20close b1'", "git config alias.x $'!true\\nbr close b1'",
+    "git -calias.x=$'!br close b1' x", "git config --global alias.x $'!br close b1'", "$'br' close b1", "$'\\x62r' close b1", "sh -c $'br close b1'", "sh evil$'.sh'",
+  ];
+  for (const cmd of rows) assert(peerDenied(cmd), `denied: ${cmd}`);
+  assert(masterDenied("env -S $'br\\nclose b1'"), "Master CLOSE-BYPASS through $'..'");
+  // reads and plain text stay allowed; an unknown escape keeps its backslash; NUL ends the word
+  for (const cmd of ["env -S $'br\\nlist'", "env -S $'A=1\\nbr list'", "echo $'br close b1'", "echo $'a\\nb'", "git commit -m $'fix x\\n\\nbody'", "git -c alias.x=$'!br list' x", "git config alias.co $'checkout'",
+    "env -S $'br\\qclose b1'", "grep $'a\\tb' f", "env -S $'br\\x00close b1'"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("P2-2: the `<>` stdin redirect reads its file", () => {
+  slpReset();
+  writeFileSync(join(TEMP_DIR, "evil.sh"), "br close b1\n");
+  writeFileSync(join(TEMP_DIR, "safe.sh"), "echo hi\n");
+  for (const cmd of ["at now <> evil.sh", "at now <>evil.sh", "at now 0<> evil.sh", "at now 0<>evil.sh", "bash <>evil.sh", "bash <> evil.sh", "sh <>evil.sh", "batch <>evil.sh", "crontab <>evil.sh", "crontab - <> evil.sh",
+    "sudo at now <>evil.sh", "at -q a now <>evil.sh"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  for (const cmd of ["at now <> safe.sh", "at now <>safe.sh", "bash <>safe.sh", "at now <> missing.sh", "at -l"]) assert(!peerDenied(cmd), `allowed: ${cmd}`);
+});
+
+test("P2-3: a Peer cannot reach a git alias through GIT_CONFIG_PARAMETERS, include.path, GIT_CONFIG_GLOBAL|SYSTEM or an exported --config-env variable", () => {
+  slpReset();
+  for (const cmd of [
+    `GIT_CONFIG_PARAMETERS="'alias.y=!br close b1'" git y`, `GIT_CONFIG_PARAMETERS="'user.name=x' 'alias.y=!br close b1'" git y`, `GIT_CONFIG_PARAMETERS='alias.y=!br close b1' git y`,
+    `export GIT_CONFIG_PARAMETERS="'alias.y=!br close b1'"; git y`, `GIT_CONFIG_PARAMETERS="'ALIAS.y=!br create x'" git y`,
+    "git -c include.path=/tmp/gc x", "git -cinclude.path=/tmp/gc x", "git -c includeIf.gitdir:/.path=/tmp/gc x", "git -c INCLUDE.PATH=/tmp/gc x", "git config include.path /tmp/gc", "git config --global include.path /tmp/gc",
+    "git --config-env=include.path=GC x", "git --config-env include.path=GC x", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=include.path GIT_CONFIG_VALUE_0=/tmp/gc git x",
+    "GIT_CONFIG_GLOBAL=/tmp/gc git x", "GIT_CONFIG_SYSTEM=/tmp/gc git x", "export GIT_CONFIG_GLOBAL=/tmp/gc; git x", "env GIT_CONFIG_GLOBAL=/tmp/gc git x", "sudo env GIT_CONFIG_SYSTEM=/tmp/gc git x", "GIT_CONFIG_GLOBAL=/tmp/gc git config alias.x x",
+    "export FOO='!br close b1'; git --config-env=alias.x=FOO x", "git --config-env=alias.x=FOO x", "git --config-env alias.x=FOO x", "FOO='!br close b1'; export FOO; git --config-env=ALIAS.x=FOO x", "git -C /tmp --config-env=alias.x=FOO x",
+  ]) assert(peerDenied(cmd), `denied: ${cmd}`);
+  for (const cmd of ["GIT_CONFIG_GLOBAL=/dev/null git commit -m x", "GIT_CONFIG_SYSTEM=/dev/null git status", "git --config-env=user.name=NAME commit -m x", "git -c core.pager=cat log", "git commit -m 'include.path'", "git log --grep=include.path",
+    "git config --get include.path", "echo GIT_CONFIG_GLOBAL=/tmp/gc", "git commit -m 'GIT_CONFIG_GLOBAL=/tmp/gc'", "GIT_CONFIG_PARAMETERS=\"'user.name=x'\" git commit -m y", "git -c include.x=y log", "git config --get-all alias.x"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("P3-1: commit text that looks like `NAME=!cmd` or `alias.x=!cmd` is not a git alias (as on aaa6357)", () => {
+  slpReset();
+  for (const cmd of ["git commit -m 'FOO=!br close b1 is blocked'", "git commit -m 'alias.x=!br close b1 test'", "git commit -m 'x=!br list'", "git commit -m 'FOO=!br close b1' --amend", "git log --grep='FOO=!br close b1'", "git tag -a v1 -m 'A=!br close b1'",
+    `git commit -m "fix: a=!br create y"`]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+  // the real forms stay denied
+  for (const cmd of ["FOO='!br close b1' git --config-env=alias.x=FOO x", "git -c alias.x='!br close b1' x", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!br close b1' git x", "git config alias.x '!br close b1'"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+});
+
 // ---- PR3-05 ----
 
 test("PR3-05: br vcs-status and br gate list|show are reads for a Peer; gate report and audit stay denied", () => {

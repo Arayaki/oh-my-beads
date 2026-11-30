@@ -39,6 +39,8 @@ test("docs: every references/*.md named by master SKILL.md exists, and every fil
   assert(named.size >= 8, `SKILL.md names only ${named.size} reference files (phase detail not moved)`);
   for (const f of named) assert(existsSync(join(REFS, f)), `named but missing: ${f}`);
   for (const f of files) assert(named.has(f), `not named by SKILL.md: ${f}`);
+  // E2E-3 F1: a relative skills/master/references/ path does not resolve when Master runs in a user project.
+  assert(!/skills\/master\/references\//.test(s), "master SKILL.md has a relative skills/master/references/ path; use ${CLAUDE_SKILL_DIR}/references/");
 });
 
 test("docs: master SKILL.md has a 'Before Phase N read references/<file>.md' pointer for phases 0-7", () => {

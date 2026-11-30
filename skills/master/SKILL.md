@@ -141,7 +141,7 @@ If you'd prefer the full Mr.Beads workflow, let me know and I'll proceed."
 Set session.json → `active: false` and STOP. Do not continue to Phase 0.
 
 **Simple → Compressed path:**
-Skip Phase 0 and Phase 1 entirely (but still write `feature_slug` and `slp` to session.json, see Phase 0 Step 0.4 in `skills/master/references/phase-0-memory.md`).
+Skip Phase 0 and Phase 1 entirely (but still write `feature_slug` and `slp` to session.json, see Phase 0 Step 0.4 in `${CLAUDE_SKILL_DIR}/references/phase-0-memory.md`).
 Jump to Phase 2 with inline planning:
 - Master writes a brief 1-paragraph plan (no Architect spawn needed)
 - Present plan at HITL Gate 2 for user approval
@@ -166,7 +166,7 @@ Jump to Phase 2 with inline planning:
    </HARD-GATE>
 
    Before Phase 1 read `${CLAUDE_SKILL_DIR}/references/phase-1-requirements.md` (Explorers map, Scout explores, Master runs Q&A,
-   Scout synthesizes). The Q&A loop protocol is `skills/master/references/phase1-qa-loop.md`.
+   Scout synthesizes). The Q&A loop protocol is `${CLAUDE_SKILL_DIR}/references/phase1-qa-loop.md`.
 
    <HARD-GATE>
    **ONE question per AskUserQuestion call, never batched.** The `questions` array holds exactly one entry. Ask the
@@ -187,7 +187,7 @@ Jump to Phase 2 with inline planning:
 
    Before Phase 2 read `${CLAUDE_SKILL_DIR}/references/phase-2-planning.md` (Architect spawn, simple-path inline plan, plan persistence).
    **HITL Gate 2:** first line `GATE 2` (a revision writes `GATE 2 <revision>`, max 3; protocol in
-   `skills/master/references/plan-revision.md`). After approval write `.oh-my-beads/plans/plan.md` and `.oh-my-beads/plan.md`.
+   `${CLAUDE_SKILL_DIR}/references/plan-revision.md`). After approval write `.oh-my-beads/plans/plan.md` and `.oh-my-beads/plan.md`.
 
    Update session.json: `current_phase: "phase_2_planning"` → `current_phase: "phase_3_decomposition"`
 
@@ -307,7 +307,7 @@ so the agent definition (tools, maxTurns, effort) applies.
 </Tool_Usage>
 
 <Examples>
-See `skills/master/references/examples.md` for Good/Bad orchestration examples.
+See `${CLAUDE_SKILL_DIR}/references/examples.md` for Good/Bad orchestration examples.
 </Examples>
 
 <Escalation_And_Stop_Conditions>
@@ -345,5 +345,5 @@ See `skills/master/references/examples.md` for Good/Bad orchestration examples.
 </Final_Checklist>
 
 <Advanced>
-See `skills/master/references/advanced.md` for State Transitions (phase state values and handoff template), Sub-Agent Context Isolation, the Phase-at-a-Time Loop, and Error Recovery. Read it when updating `session.json` at a phase transition or recovering from an error.
+See `${CLAUDE_SKILL_DIR}/references/advanced.md` for State Transitions (phase state values and handoff template), Sub-Agent Context Isolation, the Phase-at-a-Time Loop, and Error Recovery. Read it when updating `session.json` at a phase transition or recovering from an error.
 </Advanced>
