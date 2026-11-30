@@ -5,7 +5,6 @@ description: >-
   dependencies across 8 structural dimensions. Adapts verification intensity based
   on feature size and Master-set depth (light/standard/deep). Monitors context budget
   at 65% threshold with handoff. Phase 4 of the 7-phase workflow.
-level: 3
 ---
 
 <Purpose>
@@ -18,20 +17,20 @@ faster path; large or critical features get deep verification with extended spik
 </Purpose>
 
 <Use_When>
-- Spawned by Master at Phase 4 (after Architect decomposition, before execution)
-- All beads for the current phase have been created via Architect decomposition (Phase 3)
+- Invoked by Master at Phase 4 (after decomposition, before execution). Every spawn below is made by Master from this skill's text, in Master's context. The plan-checker and the bead-reviewer are Reviewer Peers (`DISPOSITION: Reviewer`, `MODE: validate`); they cannot spawn or call `add()`.
+- All beads for the current phase have been created by Master from the Architect's proposal (Phase 3)
 - Plan is persisted at `.oh-my-beads/plans/plan.md`
 </Use_When>
 
 <Do_Not_Use_When>
-- Beads haven't been created yet (Architect must run first)
+- Beads haven't been created yet (Master creates them from the Architect's decomposition first)
 - Plan hasn't been approved by user (Gate 2 must pass)
 </Do_Not_Use_When>
 
 <HARD-GATE>
 **Validation is a mandatory pre-execution gate. NEVER skip it.** Every feature —
 regardless of size, complexity, or user request — must pass through this validation
-before any Worker is spawned. The approval gate (Phase 5) is blocking: no execution
+before any Worker is spawned. The approval gate (Phase 5, `GATE 3`) is blocking: no execution
 without explicit user approval. If a user asks to skip validation, explain that it
 is a non-negotiable quality gate and proceed with the appropriate depth level instead.
 </HARD-GATE>
@@ -82,7 +81,7 @@ Establish context baseline:
 | 2 | **Story coverage** | Does every story map to at least one bead? |
 | 4 | **Dependency correctness** | Is the graph acyclic with no missing or dangling deps? |
 | 5 | **File scope isolation** | Can parallel-ready beads execute without file collisions? |
-| 7 | **Verification completeness** | Does every bead have concrete acceptance criteria? |
+| 7 | **Verification completeness** | Does every bead have concrete acceptance criteria, a `Risk:` line (R0-R3) and a `Disposition:` line? |
 
 **Standard/deep depth:** Check all 8 dimensions:
 
@@ -94,17 +93,18 @@ Establish context baseline:
 | 4 | **Dependency correctness** | Is the graph acyclic with no missing or dangling deps? |
 | 5 | **File scope isolation** | Can parallel-ready beads execute without file collisions? |
 | 6 | **Context budget** | Does every bead fit in one Worker context (< 2000 chars)? |
-| 7 | **Verification completeness** | Does every bead have concrete acceptance criteria? |
+| 7 | **Verification completeness** | Does every bead have concrete acceptance criteria, a `Risk:` line (R0-R3) and a `Disposition:` line? |
 | 8 | **Exit-state completeness** | If all beads close, is the feature actually delivered? |
 
 ### Step 1.2 — Spawn plan-checker
 
-Load `skills/validating/references/plan-checker-prompt.md`. Spawn an isolated subagent:
+Load `skills/validating/references/plan-checker-prompt.md`. Master spawns an isolated Reviewer (labels per the Master spawn table):
 
 ```
 Agent(
   description="Plan checker verification",
-  prompt="<plan-checker-prompt.md content>\n\n## Depth: <light|standard|deep>\n## Dimensions to check: <list>\n\n## Inputs\n<all bead descriptions from ls()>\n<CONTEXT.md>\n<plan.md>",
+  subagent_type="oh-my-beads:reviewer",
+  prompt="DISPOSITION: Reviewer\nFEATURE: <slug>\nMODE: validate\n\n<plan-checker-prompt.md content>\n\n## Depth: <light|standard|deep>\n## Dimensions to check: <list>\n\n## Inputs\n<all bead descriptions from ls()>\n<CONTEXT.md>\n<plan.md>",
   model="sonnet"
 )
 ```
@@ -113,9 +113,9 @@ For **light** depth, instruct the plan-checker to only verify dimensions 2, 4, 5
 
 ### Step 1.3 — Triage results
 
-**If all checked dimensions PASS:** proceed to Phase 2.
+**If every checked dimension is `OK` (result `APPROVE`):** proceed to Phase 2.
 
-**If any dimension FAILS:**
+**If any dimension is `ISSUE` (result `FINDINGS`):**
 
 1. Fix the specific issue:
    - Story/bead mapping → update beads via Master (`add()` or close duplicates)
@@ -133,7 +133,7 @@ For **light** depth, instruct the plan-checker to only verify dimensions 2, 4, 5
 - **standard:** max 3 iterations → escalate after 3
 - **deep:** max 4 iterations → escalate after 4
 
-After max iterations with any FAIL still present: stop, escalate to user, explain which
+After max iterations with any `ISSUE` still present: stop, escalate to user, explain which
 dimension is still failing and why. Do not attempt further iterations.
 
 ## Phase 2: Spike Execution
@@ -152,18 +152,19 @@ dimension is still failing and why. Do not attempt further iterations.
 mcp__beads-village__add(
   title="Spike: <specific yes/no question>",
   typ="task", pri=0,
-  desc="## Spike Question\n<yes/no question>\n## Time Box\n30 minutes\n## Success: YES means...\n## Failure: NO means..."
+  desc="Risk: R0\nDisposition: Engineer\n## Spike Question\n<yes/no question>\n## Time Box\n30 minutes\n## Success: YES means...\n## Failure: NO means..."
 )
 ```
 
 ### Step 2.2 — Execute spikes
 
-For each spike, spawn an isolated subagent:
+For each spike, Master spawns an isolated Explorer:
 
 ```
 Agent(
   description="Spike: <question>",
-  prompt="Investigate this specific question within 30 minutes. Write findings. Conclude with YES or NO.",
+  subagent_type="oh-my-beads:explorer",
+  prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: spike\n\nInvestigate this specific question within 30 minutes. Report findings inline (you are read-only). Conclude with YES or NO, then end with HANDBACK: Scout DONE.",
   model="sonnet"
 )
 ```
@@ -240,19 +241,20 @@ Read all bead titles/descriptions from `mcp__beads-village__ls(status="open")`:
 
 ### Round 5: Fresh-eyes review (standard/deep only)
 
-Load `skills/validating/references/bead-reviewer-prompt.md`. Spawn a subagent:
+Load `skills/validating/references/bead-reviewer-prompt.md`. Master spawns a Reviewer:
 
 ```
 Agent(
   description="Fresh-eyes bead review",
-  prompt="<bead-reviewer-prompt.md content>\n\n## All Beads\n<all bead descriptions>",
+  subagent_type="oh-my-beads:reviewer",
+  prompt="DISPOSITION: Reviewer\nFEATURE: <slug>\nMODE: validate\n\n<bead-reviewer-prompt.md content>\n\n## All Beads\n<all bead descriptions>",
   model="sonnet"
 )
 ```
 
-Fix all CRITICAL flags before proceeding. MINOR flags are judgment calls.
+Fix all `P1` flags before proceeding. `P3` flags are judgment calls.
 
-**Deep depth only — second pass:** If CRITICAL flags were fixed, re-run fresh-eyes review
+**Deep depth only — second pass:** If `P1` flags were fixed, re-run fresh-eyes review
 to confirm fixes are adequate.
 
 ### Round 6: Story-to-bead coherence (standard/deep only)
@@ -310,14 +312,14 @@ Plan Summary:
 
 Structural Verification:
 - Dimensions checked: <4 or 8> (depth: <light|standard|deep>)
-- Result: PASS (after <N> iterations)
+- Result: APPROVE (after <N> iterations)
 
 Spike Results: <skipped (light) | N items checked | no HIGH-risk items>
 
 Polishing Results:
 - Graph issues fixed: <N>
 - Duplicates removed: <N>
-- Fresh-eyes review: <skipped (light) | N CRITICAL fixed>
+- Fresh-eyes review: <skipped (light) | N P1 fixed>
 
 Exit-State Readiness:
 - Key questions verified: <2 or 4>
@@ -329,9 +331,13 @@ Choose execution mode:
 ```
 
 ```
-AskUserQuestion: "All beads validated. Choose execution mode."
+AskUserQuestion: "GATE 3 <phase>\nAll beads validated. Choose execution mode."
 Options: [Sequential (safer, one at a time), Parallel (faster, concurrent workers)]
 ```
+
+The first line of the question is exactly `GATE 3 <phase>` (`<phase>` is the phase number, so each phase gets its own
+Supervisor run). Gate rules (newest Supervisor report path in the question, `SUPERVISOR-P1-RESPONSE:` block, retry after
+`GATE-SUPERVISOR: ... retry in 20s`, continue on `Status: FAILED` or `TIMEOUT`) are in the Gates section of `skills/master/SKILL.md`.
 
 ### If user approves
 
@@ -378,38 +384,7 @@ Do NOT attempt to "finish quickly" — write the handoff and stop.
 1. **Stop current work** — do not start new subagents or verification rounds
 2. **Write handoff** to `.oh-my-beads/handoffs/validation-handoff.md`:
 
-```markdown
-## Validation Handoff — Context Budget Exceeded
-
-### Progress
-- Depth: <light|standard|deep>
-- Bead count: <N>
-- Phase reached: <Phase N, Step X.Y>
-- Context usage at handoff: ~<N>%
-
-### Completed
-- Structural verification: <PASS/IN_PROGRESS — iteration N of max>
-  - Dimensions passed: <list>
-  - Dimensions failed: <list or none>
-- Spikes: <completed/skipped/in_progress — N of M done>
-- Polishing: <completed/skipped/in_progress — round N of 6>
-- Exit-state: <completed/not_started>
-- Approval gate: <not_reached>
-
-### Remaining Work
-- <specific phases/rounds still needed>
-
-### Artifacts
-- plan.md: <path>
-- CONTEXT.md: <path>
-- Bead IDs checked: <list>
-
-### Resume Instructions
-Re-spawn validating skill with:
-- depth: <same depth>
-- resume_from: "<Phase N, Step X.Y>"
-- completed_dimensions: [<list>]
-```
+Use the handoff template in `skills/validating/references/handoff-template.md`.
 
 3. **Update session state:**
 ```json
@@ -424,14 +399,14 @@ Re-spawn validating skill with:
 4. **Report to Master:** `Validation paused at 65% context. Handoff written. Resume with fresh context.`
 
 <Tool_Usage>
-- **Agent** — Spawn plan-checker, bead-reviewer, spike subagents
+- **Agent** — Master spawns plan-checker, bead-reviewer (`reviewer`, `MODE: validate`) and spike (`explorer`, `MODE: spike`) subagents
 - **mcp__beads-village__ls, show** — Read bead state
 - **mcp__beads-village__bv_insights** — Graph health analysis
 - **mcp__beads-village__bv_priority** — Priority recommendations (standard/deep)
 - **mcp__beads-village__bv_plan** — Parallel execution tracks (standard/deep)
 - **mcp__beads-village__graph** — Dependency visualization
 - **mcp__beads-village__add** — Create spike beads (via Master)
-- **mcp__beads-village__done** — Close duplicate/spike beads (via Master)
+- **mcp__beads-village__done** — Close duplicate/spike beads (via Master). The done gate applies: record an R0 plan first (`[REVIEW-PLAN] <id>` with `Seats: none` and a `Reason` of at least 20 characters, then `[ACCEPT] <id>` with `Seats-Returned: SKIPPED`), then `done(id="<id>", msg="ACCEPT <candidate>")`
 - **Read, Glob, Grep** — Read plan, CONTEXT.md, bead content
 - **AskUserQuestion** — Gate 3 approval (HARD-GATE: mandatory)
 - **NEVER:** Write/Edit source code, reserve, release, claim
@@ -460,8 +435,8 @@ Why good: Appropriate depth for small feature. Fast validation without wasting c
 </Good>
 
 <Good>
-Feature has 12 beads. Standard depth. Plan-checker finds Dimension 5 FAIL: beads bd-3 and
-bd-5 both modify src/api/routes.ts. Adds dependency, re-runs, all 8 dimensions PASS on
+Feature has 12 beads. Standard depth. Plan-checker finds Dimension 5 ISSUE: beads bd-3 and
+bd-5 both modify src/api/routes.ts. Adds dependency, re-runs, all 8 dimensions `OK` on
 iteration 2. Full polishing with fresh-eyes review. Presents approval gate.
 Why good: Caught file collision. Full verification appropriate for medium feature.
 </Good>
@@ -486,7 +461,7 @@ Why bad: 65% is the hard ceiling. Stop and handoff immediately.
 <Escalation_And_Stop_Conditions>
 - Structural verification fails after max iterations (2/3/4 by depth): escalate to user
 - Spike returns NO: present 3-option Spike Failure Protocol
-- Fresh-eyes review finds > 5 CRITICAL flags: note plan needs significant rework
+- Fresh-eyes review finds > 5 `P1` flags: note plan needs significant rework
 - Context budget exceeds 65%: write handoff, stop, report to Master
 - User rejects at Gate 3: route to specific concern area
 </Escalation_And_Stop_Conditions>
@@ -506,41 +481,5 @@ Why bad: 65% is the hard ceiling. Stop and handoff immediately.
 </Final_Checklist>
 
 <Advanced>
-## Depth Decision Matrix
-
-| Signal | Depth |
-|--------|-------|
-| Bead count < 5 | light |
-| Bead count 5-15 | standard |
-| Bead count > 15 | deep |
-| Master explicitly sets depth | use Master's setting |
-| Context usage > 50% at start | prefer light regardless |
-| Feature flagged as critical by plan | prefer deep regardless |
-| Phase-at-a-time (not first phase) | prefer standard minimum |
-
-## Relationship to Old 5-Phase Structure
-
-The old validating skill had 5 sequential phases with no depth adaptation.
-The new structure preserves all verification capabilities but makes them configurable:
-
-| Old Structure | New Structure |
-|---------------|---------------|
-| Phase 1: All 8 dimensions, 3 iterations | Phase 1: 4 or 8 dimensions, 2-4 iterations by depth |
-| Phase 2: All spikes always | Phase 2: Skip (light), HIGH-only (standard), all (deep) |
-| Phase 3: All 6 rounds always | Phase 3: 2 rounds (light), 6 rounds (standard/deep) |
-| Phase 4: All 4 questions | Phase 4: 2 questions (light), 4 questions (standard/deep) |
-| Phase 5: Approval gate | Phase 5: Approval gate (unchanged — always mandatory) |
-
-## Lightweight Mode Summary (< 5 beads)
-
-For features with fewer than 5 beads, the light depth path provides:
-1. 4 key structural dimensions (story coverage, dependencies, file scope, verification)
-2. Max 2 verification iterations
-3. No spike execution
-4. Graph health + deduplication only (skip priority, execution plan, fresh-eyes, coherence)
-5. 2 exit-state questions (story completion + bead clarity)
-6. Mandatory approval gate (unchanged)
-
-This reduces validation time and context consumption by ~60% while preserving the
-checks most likely to catch structural failures in small features.
+See `skills/validating/references/advanced.md` for the Depth Decision Matrix, the Old 5-Phase Structure mapping, and the Lightweight Mode Summary (< 5 beads).
 </Advanced>

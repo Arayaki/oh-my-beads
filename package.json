@@ -1,6 +1,6 @@
 {
   "name": "oh-my-beads",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Multi-agent orchestration plugin for Claude Code using beads_village",
   "type": "module",
   "files": [
@@ -11,12 +11,12 @@
     "scripts",
     ".mcp.json",
     "AGENTS.md",
-    "CLAUDE.md",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node test/run-tests.mjs"
+    "test": "node test/run-tests.mjs",
+    "validate": "claude plugin validate --strict ."
   },
   "repository": {
     "type": "git",

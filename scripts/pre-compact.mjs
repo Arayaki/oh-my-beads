@@ -13,9 +13,8 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdirSync } from "fs";
 import { join, dirname } from "path";
-import { resolveStateDir, resolveHandoffsDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, hookOutput as _hookOutput } from "./helpers.mjs";
-import { loadMemory, formatSummary } from "./project-memory.mjs";
+import { resolveStateDir, resolveHandoffsDir } from "./state-tools/resolve-state-dir.mjs";
+import { readJson, writeJsonAtomic } from "./helpers.mjs";
 
 // --- Helpers ---
 function writeTextFile(path, content) {
@@ -26,8 +25,11 @@ function writeTextFile(path, content) {
   } catch { /* best effort */ }
 }
 
-const hookOutput = (additionalContext, systemMessage) => {
-  _hookOutput("PreCompact", additionalContext, systemMessage);
+// PreCompact: Claude Code discards `systemMessage`/`continue`, and uses plain stdout
+// as extra instructions for the compaction summary (REF hooks.md "PreCompact").
+// Post-compaction re-injection is done by session-start.mjs (source === "compact").
+const emitCompactionInstructions = (text) => {
+  if (text) process.stdout.write(text);
 };
 
 // --- Main ---
@@ -39,11 +41,10 @@ process.stdin.on("end", () => {
   try {
     data = JSON.parse(input.trim());
   } catch {
-    hookOutput(null);
     return;
   }
 
-  const directory = data.cwd || data.directory || process.cwd();
+  const directory = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(directory, data);
   const handoffsDir = resolveHandoffsDir(directory);
 
@@ -52,7 +53,6 @@ process.stdin.on("end", () => {
   const session = readJson(sessionFile);
 
   if (!session || !session.active) {
-    hookOutput(null);
     return;
   }
 
@@ -143,39 +143,18 @@ process.stdin.on("end", () => {
   session.last_compaction = now;
   writeJsonAtomic(sessionFile, session);
 
-  // 4. Build systemMessage for re-injection after compaction
+  // 4. Plain-text instructions for the compaction summary (what it must preserve).
+  // Project memory + priority context + checkpoint are re-injected by the SessionStart
+  // `compact` branch, so they are not duplicated here.
   const mode = session.mode || "mr.beads";
   const modeLabel = mode === "mr.fast" ? "Mr.Fast" : "Mr.Beads";
-  const systemMsg = [
-    `[oh-my-beads POST-COMPACTION CONTEXT]`,
+  emitCompactionInstructions([
+    `[oh-my-beads] When summarizing, preserve these facts verbatim:`,
     `Mode: ${modeLabel} | Phase: ${phase} | Feature: ${feature}`,
-    `Reinforcements: ${session.reinforcement_count || 0} | Failures: ${session.failure_count || 0}`,
+    activeAgents.length > 0 ? `Active subagents: ${activeAgents.map(a => `${a.role}(${a.id})`).join(", ")}` : "",
     filesModified.length > 0 ? `Files modified: ${filesModified.join(", ")}` : "",
-    activeAgents.length > 0 ? `Active subagents: ${activeAgents.map(a => a.role).join(", ")}` : "",
-    ``,
-    `Resume: Read .oh-my-beads/state/session.json and .oh-my-beads/handoffs/ for full context.`,
-    mode === "mr.beads" ? `Check beads_village ls(status="ready") for next work.` : `Continue the Mr.Fast workflow.`,
-    checkpoint.worker_prompt_file ? `Worker prompt file: ${checkpoint.worker_prompt_file} — re-read this to recover your bead assignment.` : "",
-  ].filter(Boolean).join("\n");
-
-  // 4b. Append project memory summary so it survives compaction
-  let finalSystemMsg = systemMsg;
-  try {
-    const projectStateRoot = getProjectStateRoot(directory);
-    const memory = loadMemory(projectStateRoot);
-    const memorySummary = formatSummary(memory, 650);
-    if (memorySummary) {
-      finalSystemMsg += `\n\n# Project Memory (Post-Compaction Recovery)\n${memorySummary}`;
-    }
-  } catch { /* best effort */ }
-
-  // 5. Emit context so Claude knows about the checkpoint
-  hookOutput(
-    `[oh-my-beads] Pre-compaction checkpoint saved.\n` +
-    `Phase: ${phase} | Feature: ${feature}\n` +
-    `Files modified: ${filesModified.length} | Active subagents: ${activeAgents.length}\n` +
-    `Handoff written to .oh-my-beads/handoffs/\n` +
-    `After compaction, read the handoff to resume.`,
-    finalSystemMsg
-  );
+    checkpoint.worker_prompt_file ? `Worker prompt file: ${checkpoint.worker_prompt_file}` : "",
+    `A checkpoint and handoff were saved under .oh-my-beads/ (state/checkpoint.json, handoffs/).`,
+    mode === "mr.beads" ? `Next step after compaction: check beads_village ls(status="ready") for next work.` : `Next step after compaction: continue the Mr.Fast workflow.`,
+  ].filter(Boolean).join("\n"));
 });

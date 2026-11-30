@@ -10,16 +10,24 @@
  *
  * This is what makes the 7-step workflow autonomous.
  *
- * Claude Code Stop hook input schema:
+ * This is the ONLY Stop hook wired in hooks.json (it absorbed context-guard-stop.mjs:
+ * Stop hooks run in parallel, so a separate guard could never override this one's block).
+ *
+ * Claude Code Stop hook input schema (REF hooks.md "Stop input"):
  *   - hook_event_name: 'Stop'
- *   - stop_hook_active: boolean
- *   - last_assistant_message?: string
+ *   - stop_hook_active: boolean (true when already continuing because of a stop hook)
+ *   - last_assistant_message: string
+ *   - background_tasks: [{id, type, status, description, agent_type?, ...}]
+ *   - session_crons: [...]
  *   - session_id, transcript_path, cwd (base fields)
  *
- * NOTE: Claude Code does NOT send stop_reason, user_requested, or
- * context_limit fields. Context limits and user aborts are handled
- * by the engine BEFORE the Stop hook fires. The Stop hook only fires
- * when the model decides to stop on its own.
+ * Claude Code itself caps consecutive stop-hook continuations at 8 (reset by any tool
+ * call; raise with CLAUDE_CODE_STOP_HOOK_BLOCK_CAP). We additionally allow the stop when
+ * stop_hook_active is true and no tool call ran since our last block (no progress).
+ *
+ * Context limits and user aborts are handled by the engine BEFORE the Stop hook fires.
+ * Context pressure below is a best-effort heuristic on the transcript tail (the fields
+ * it reads are not documented hook input); when it trips we checkpoint and allow the stop.
  *
  * Safety:
  * - Max 50 reinforcements before allowing stop (circuit breaker)
@@ -28,15 +36,19 @@
  * - Pre-compact checkpoint writing for session recovery
  */
 
-const { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } = require("fs");
+// Headless Supervisor child: this hook is not wrapped by run.cjs, so guard here (W13).
+if (process.env.OMB_SUPERVISOR_RUN === "1") process.exit(0);
+
+const { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, openSync, fstatSync, readSync, closeSync } = require("fs");
 const { join, dirname } = require("path");
 const { createHash } = require("crypto");
 const { homedir } = require("os");
-const { readJson, writeJsonAtomic: writeJson } = require("./helpers.cjs");
+const { readJson, writeJsonAtomic: writeJson, stopBlockOutput } = require("./helpers.cjs");
 
 // --- Constants ---
 const MAX_REINFORCEMENTS = 50;
 const STALE_THRESHOLD_MS = 2 * 60 * 60 * 1000; // 2 hours
+const CONTEXT_PRESSURE_THRESHOLD = 0.85; // best-effort heuristic, see header
 
 // --- Inline system-level state dir resolution (CJS cannot import ESM) ---
 function getSystemRoot() {
@@ -48,7 +60,7 @@ function pHash(cwd) {
 }
 
 function resolveStateDirCjs(directory, data) {
-  const sessionId = data?.session_id ?? data?.sessionId ?? process.env.CLAUDE_SESSION_ID ?? null;
+  const sessionId = data?.session_id ?? null;
   const projectRoot = join(getSystemRoot(), "projects", pHash(directory));
   if (sessionId) return join(projectRoot, "sessions", sessionId);
   return projectRoot;
@@ -56,7 +68,7 @@ function resolveStateDirCjs(directory, data) {
 
 // Legacy path for migration fallback reads
 function resolveLegacyStateDirCjs(directory, data) {
-  const sessionId = data?.session_id ?? data?.sessionId ?? process.env.CLAUDE_SESSION_ID ?? null;
+  const sessionId = data?.session_id ?? null;
   if (sessionId) return join(directory, ".oh-my-beads", "state", "sessions", sessionId);
   return join(directory, ".oh-my-beads", "state");
 }
@@ -103,8 +115,43 @@ function allowStop() {
   process.stdout.write(JSON.stringify({ continue: true, suppressOutput: true }));
 }
 
-function blockStop(reason) {
-  process.stdout.write(JSON.stringify({ decision: "block", reason }));
+const blockStop = stopBlockOutput;
+
+/**
+ * True when Stop input lists in-flight OMB subagents (documented `background_tasks`).
+ * The session is then "paused waiting for background work", not done.
+ */
+function hasOmbBackgroundWork(data) {
+  const tasks = Array.isArray(data.background_tasks) ? data.background_tasks : [];
+  return tasks.some((t) =>
+    t && String(t.status || "").toLowerCase() === "running" &&
+    t.type === "subagent" && /^oh-my-beads:/i.test(String(t.agent_type || ""))
+  );
+}
+
+/**
+ * Best-effort context pressure from the tail of the transcript.
+ * shortcut: regex over undocumented transcript fields; returns null when absent.
+ * Replace once Claude Code documents a context-usage hook field.
+ */
+function detectContextPressure(transcriptPath) {
+  if (!transcriptPath || !existsSync(transcriptPath)) return null;
+  try {
+    const fd = openSync(transcriptPath, "r");
+    const stats = fstatSync(fd);
+    const readSize = Math.min(stats.size, 8192);
+    const buffer = Buffer.alloc(readSize);
+    readSync(fd, buffer, 0, readSize, stats.size - readSize);
+    closeSync(fd);
+    const tail = buffer.toString("utf8");
+    const contextMatch = tail.match(/"context_window"\s*:\s*(\d+)/);
+    const inputMatch = tail.match(/"input_tokens"\s*:\s*(\d+)/);
+    if (contextMatch && inputMatch) {
+      const contextWindow = parseInt(contextMatch[1], 10);
+      if (contextWindow > 0) return parseInt(inputMatch[1], 10) / contextWindow;
+    }
+  } catch { /* best effort */ }
+  return null;
 }
 
 function writeCheckpoint(stateDir, directory, state, reason) {
@@ -148,7 +195,7 @@ async function main() {
   let data = {};
   try { data = JSON.parse(input); } catch {}
 
-  const directory = data.cwd || data.directory || process.cwd();
+  const directory = data.cwd || process.cwd();
   const stateDir = resolveStateDirCjs(directory, data);
   const stateFile = join(stateDir, "session.json");
   const legacyStateDir = resolveLegacyStateDirCjs(directory, data);
@@ -199,6 +246,31 @@ async function main() {
   // Awaiting confirmation (skill not yet initialized) → allow stop
   if (state.awaiting_confirmation) { allowStop(); return; }
 
+  // OMB subagents still running in the background → session is waiting, not done.
+  if (hasOmbBackgroundWork(data)) { allowStop(); return; }
+
+  // Context pressure (merged from context-guard-stop.mjs): checkpoint and let the stop through.
+  const contextUsage = detectContextPressure(data.transcript_path);
+  if (contextUsage !== null && contextUsage >= CONTEXT_PRESSURE_THRESHOLD) {
+    writeCheckpoint(stateDir, directory, state, "context_pressure");
+    state.last_checked_at = new Date().toISOString();
+    state.context_limit_stop = true;
+    writeJson(effectiveStateFile, state);
+    allowStop();
+    return;
+  }
+
+  // Loop guard: already continuing because of a stop hook and no tool call ran since
+  // our last block → nothing changed, blocking again cannot make progress.
+  const toolCount = (readJson(join(stateDir, "tool-tracking.json")) || {}).tool_count || 0;
+  if (data.stop_hook_active === true && state.last_block_tool_count === toolCount) {
+    state.last_checked_at = new Date().toISOString();
+    state.stop_allowed_reason = "stop_hook_active_no_progress";
+    writeJson(effectiveStateFile, state);
+    allowStop();
+    return;
+  }
+
   // Circuit breaker: max reinforcements reached → allow stop + deactivate
   const count = (state.reinforcement_count || 0) + 1;
   if (count > MAX_REINFORCEMENTS) {
@@ -212,6 +284,7 @@ async function main() {
 
   // BLOCK THE STOP — session is active, phase is not terminal
   state.reinforcement_count = count;
+  state.last_block_tool_count = toolCount;
   state.last_checked_at = new Date().toISOString();
   writeJson(effectiveStateFile, state);
 

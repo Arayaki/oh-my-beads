@@ -1,10 +1,10 @@
 {
   "name": "oh-my-beads",
-  "version": "1.3.0",
-  "description": "Multi-agent orchestration plugin for Claude Code. Combines role-based specialization (Scout, Architect, Worker, Reviewer) under a Master Orchestrator, using beads_village for task tracking and concurrency safety.",
+  "version": "1.4.0",
+  "description": "Multi-agent orchestration plugin for Claude Code. A Master (Lead) spawns role-typed Peers (Scout, Architect, Worker, Reviewer seats) that return structured handbacks, hooks gate done() on a verdict bound to a frozen candidate, and a Supervisor observes and reports. Uses beads_village for task tracking and concurrency safety.",
   "author": {
     "name": "sangnhat",
-    "email": "sangnhat@example.com"
+    "email": "nhatsang.dev@gmail.com"
   },
   "repository": "https://github.com/Arayaki/oh-my-beads",
   "homepage": "https://github.com/Arayaki/oh-my-beads",
@@ -17,28 +17,7 @@
     "beads-village",
     "task-management"
   ],
-  "agents": [
-    "./agents/master.md",
-    "./agents/scout.md",
-    "./agents/fast-scout.md",
-    "./agents/architect.md",
-    "./agents/worker.md",
-    "./agents/reviewer.md",
-    "./agents/explorer.md",
-    "./agents/executor.md",
-    "./agents/verifier.md",
-    "./agents/code-reviewer.md",
-    "./agents/security-reviewer.md",
-    "./agents/test-engineer.md"
-  ],
-  "skills": "./skills/",
-  "setup": "./skills/setup/SKILL.md",
-  "mcpServers": "./.mcp.json",
-  "prerequisites": {
-    "node": ">=18.0.0",
-    "beads-village": {
-      "description": "MCP server for task tracking and file locking",
-      "install": "See https://github.com/Arayaki/oh-my-beads#prerequisites"
-    }
+  "engines": {
+    "claude-code": ">=2.1.323"
   }
 }

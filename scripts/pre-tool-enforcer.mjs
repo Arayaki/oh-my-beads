@@ -13,7 +13,7 @@
  * | Scout            | Edit, reserve, claim, done (Write→CONTEXT.md) |
  * | Fast Scout       | Edit, reserve, claim, done, Agent (Write only BRIEF.md) |
  * | Architect        | Edit, reserve, claim, done (Write→plans/ only)       |
- * | Worker           | ls, assign, graph, done, Agent, AskUserQuestion      |
+ * | Worker           | graph, add, assign, done, Agent, AskUserQuestion     |
  * | Reviewer         | Write, Edit, reserve, release, claim, done, Agent    |
  * | Explorer         | Write, Edit, Agent                                   |
  * | Executor         | Agent, AskUserQuestion                               |
@@ -25,42 +25,70 @@
  * Bash safeguards (all roles):
  * - Block: rm -rf /, drop database, format commands
  * - Warn: git push --force, git reset --hard
+ *
+ * Mr.Beads gates (spec W7; active session with mode "mr.beads" only, Mr.Fast and
+ * inactive sessions pass untouched). Order:
+ *   Bash safety, state-owner, close-bypass, done gate, spawn rule + review spawn,
+ *   supervisor gate, then role detection and role tables.
+ * A hook error in a gate allows the call (a gate must not strand a session).
+ * Under OMB_SUPERVISOR_RUN=1 (the headless Supervisor child) only Bash safety and the
+ * supervisor role table apply.
  */
 
-import { existsSync } from "fs";
-import { join } from "path";
-import { resolveStateDir } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, getQuietLevel } from "./helpers.mjs";
+import { join, resolve, sep } from "path";
+import { homedir } from "os";
+import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
+import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "./helpers.mjs";
+import { getEnforceConfig, getSupervisorConfig } from "./config.mjs";
+import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "./review-state.mjs";
+import { gateCheck } from "./supervisor-launch.mjs";
+import { beadCliCalls, isBeadRead } from "./bash-beads.mjs";
 
 // --- Role Restrictions ---
+// Canonical beads-village tool name. Incoming names are canonicalised with
+// canonicalToolName() so both `mcp__beads-village__X` and
+// `mcp__plugin_oh-my-beads_beads-village__X` hit the same deny list entry.
 const BV = (name) => `mcp__beads-village__${name}`;
+function canonicalToolName(toolName) {
+  const cmd = beadsVillageCommand(toolName);
+  return cmd ? BV(cmd) : toolName;
+}
+
+// Only Master (main thread) closes, creates, assigns, defers or deletes beads (PR-01, RR2-08). Every Peer
+// role carries these in its deny list; runGates denies them for any subagent as a second layer.
+const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer")];
 
 const ROLE_RESTRICTIONS = {
   master: {
     deny: ["Edit", "MultiEdit"],
     msg: "Master NEVER edits source code directly — delegate to Workers. Write is allowed only for .oh-my-beads/ state/plan files.",
-    fileRestriction: /(?:^|[/\\])\.oh-my-beads[/\\]/,
+    // Master writes only under <cwd>/.oh-my-beads/ and never under the hook-owned
+    // project state root (a function: it needs the hook's cwd).
+    fileRestriction: (filePath, cwd) => {
+      const abs = resolve(cwd, filePath);
+      return inside(abs, join(cwd, ".oh-my-beads")) && !inside(abs, getProjectStateRoot(cwd));
+    },
   },
   scout: {
-    deny: ["Edit", BV("reserve"), BV("claim"), BV("done")],
-    msg: "Scout is read-only except for CONTEXT.md output. Can spawn Explorer subagents.",
+    deny: ["Edit", "Agent", BV("reserve"), BV("claim"), ...MASTER_ONLY],
+    msg: "Scout is read-only except for CONTEXT.md output. Master spawns Explorers.",
     fileRestriction: /CONTEXT\.md$/,
   },
   architect: {
-    deny: ["Edit", BV("reserve"), BV("claim"), BV("done")],
-    msg: "Architect does not write code, only plans.",
+    deny: ["Edit", "Agent", BV("reserve"), BV("claim"), ...MASTER_ONLY],
+    msg: "Architect does not write code, only plans. Master spawns Explorers and creates beads.",
     fileRestriction: /(?:^|[/\\])\.oh-my-beads[/\\]plans?[/\\]/,
   },
   worker: {
-    deny: [BV("ls"), BV("assign"), BV("graph"), BV("done"), "Agent", "AskUserQuestion"],
+    deny: [BV("graph"), ...MASTER_ONLY, "Agent", "AskUserQuestion"], // RR2-07: the Worker calls ls(status="ready")
     msg: "Worker must not orchestrate or close beads.",
   },
   reviewer: {
-    deny: ["Write", "Edit", BV("reserve"), BV("release"), BV("claim"), BV("done"), "Agent"],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY, "Agent"],
     msg: "Reviewer is read-only.",
   },
   explorer: {
-    deny: ["Write", "Edit", "Agent"],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
     msg: "Explorer is read-only.",
   },
   executor: {
@@ -68,15 +96,15 @@ const ROLE_RESTRICTIONS = {
     msg: "Executor must not spawn sub-agents or ask user questions.",
   },
   verifier: {
-    deny: ["Write", "Edit", "Agent"],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
     msg: "Verifier is read-only.",
   },
   "code-reviewer": {
-    deny: ["Write", "Edit", "Agent"],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
     msg: "Code Reviewer is read-only.",
   },
   "security-reviewer": {
-    deny: ["Write", "Edit", "Agent"],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
     msg: "Security Reviewer is read-only.",
   },
   "fast-scout": {
@@ -86,19 +114,38 @@ const ROLE_RESTRICTIONS = {
     fileRestriction: /BRIEF\.md$/,
   },
   "test-engineer": {
-    deny: ["Agent"],
+    deny: ["Agent", ...MASTER_ONLY],
     msg: "Test Engineer must not spawn sub-agents.",
     // Note: test-engineer CAN use Write/Edit, but only on test files.
     // The fileRestriction is checked separately below.
     fileRestriction: /\.(test|spec)\.[^/]+$|(?:^|[/\\])(?:tests?|__tests__)[/\\]/,
   },
+  supervisor: {
+    deny: ["Edit", "MultiEdit", "Agent", "AskUserQuestion",
+      BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY],
+    msg: "Supervisor observes only. It writes its report and nothing else.",
+    fileRestriction: /(?:^|[/\\])supervisor-\d+\.md$/,
+  },
 };
+
+// Roles that must never spawn (spec W7 spawn rule); Master is the only spawner.
+const NO_SPAWN_ROLES = new Set(["scout", "architect", "reviewer", "supervisor"]);
+const REVIEW_SEATS = new Set(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
+
+/** True when `child` is `parent` or below it (both absolute). */
+function inside(child, parent) {
+  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+const FILE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 
 // --- Dangerous Bash Commands ---
 const BASH_BLOCKLIST = [
   { pattern: /rm\s+(-[a-zA-Z]*f[a-zA-Z]*\s+)?\/\s*$/,   reason: "Refusing rm on root filesystem" },
   { pattern: /rm\s+-rf\s+\/(?!\S)/,                        reason: "Refusing rm -rf /" },
-  { pattern: /rm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)*\/\*/,    reason: "Refusing rm on root glob" },
+  // RR2-01: the old `(-[a-zA-Z]*[rf][a-zA-Z]*\s+)*` matched `-rrrr` in n ways per option, 2^n on a failed match.
+  // `-[a-zA-Z]+` matches an option in one way (the rule also covers `rm -v /*`).
+  { pattern: /rm\s+(?:-[a-zA-Z]+\s+)*\/\*/,                  reason: "Refusing rm on root glob" },
   { pattern: /--no-preserve-root/,                          reason: "Refusing --no-preserve-root" },
   { pattern: /find\s+\/\s+.*-delete/,                       reason: "Refusing find / -delete" },
   { pattern: /mkfs\b/,                                     reason: "Refusing filesystem format" },
@@ -117,34 +164,39 @@ const BASH_WARNINGS = [
 ];
 
 // --- Helpers ---
-function detectRole(input) {
-  // Check env var first (set when spawning sub-agents)
+/**
+ * Role from hook input `agent_type` (present only inside a subagent; plugin
+ * agents report `oh-my-beads:<name>`). OMB_AGENT_ROLE is a fallback only.
+ * Main thread (no agent_type) → null (master/unrestricted).
+ * @returns {{role: string|null, fromAgentType: boolean, omb: boolean}}
+ */
+function detectRole(data) {
+  // The headless Supervisor child always runs under the supervisor role table.
+  if (process.env.OMB_SUPERVISOR_RUN === "1") return { role: "supervisor", fromAgentType: false, omb: true };
+  const agentType = typeof data.agent_type === "string" ? data.agent_type : "";
+  if (agentType) {
+    const name = stripAgentPrefix(agentType);
+    if (name && ROLE_RESTRICTIONS[name]) {
+      return { role: name, fromAgentType: true, omb: agentType.toLowerCase().startsWith("oh-my-beads:") };
+    }
+  }
+
   const envRole = process.env.OMB_AGENT_ROLE;
   if (envRole) {
     const normalized = envRole.toLowerCase().replace(/_/g, "-");
-    if (ROLE_RESTRICTIONS[normalized]) return normalized;
+    if (ROLE_RESTRICTIONS[normalized]) return { role: normalized, fromAgentType: false, omb: true };
   }
 
-  // Priority 2: No env var → no role restriction.
-  // OMB_AGENT_ROLE env var is the ONLY reliable role indicator.
-  // Heuristics (searching prompt text, subagent_type, description) cause
-  // false matches: subagent_type describes the TARGET not the CALLER,
-  // and prompt text naturally mentions other role names.
-  // Spawned agents get their own OMB_AGENT_ROLE via agent frontmatter.
-  return null;
+  return { role: null, fromAgentType: false, omb: false };
 }
 
 function extractBashCommand(data) {
-  return data.tool_input?.command
-    ?? data.toolInput?.command
-    ?? null;
+  return data.tool_input?.command ?? null;
 }
 
 function extractFilePath(data) {
   return data.tool_input?.file_path
-    ?? data.toolInput?.file_path
-    ?? data.tool_input?.filePath
-    ?? data.toolInput?.filePath
+    ?? data.tool_input?.notebook_path
     ?? null;
 }
 
@@ -152,20 +204,14 @@ function emitDecision(decision, reason) {
   const quiet = getQuietLevel();
 
   if (decision === "block") {
-    // Claude Code's PreToolUse engine uses hookSpecificOutput.permissionDecision
-    // to enforce tool blocking. 'deny' prevents the tool from executing.
-    // Top-level decision:'block' is a fallback for older versions.
-    // additionalContext kept so the model sees why it was blocked.
+    // PreToolUse deny: only hookSpecificOutput.permissionDecision/Reason
+    // (top-level decision/reason are deprecated for this event).
     // Blocks are always emitted regardless of quiet level (critical).
     const output = {
-      continue: true,
-      decision: "block",
-      reason: `[oh-my-beads] ${reason}`,
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
         permissionDecisionReason: `[oh-my-beads] ${reason}`,
-        additionalContext: `BLOCKED: ${reason}`,
       },
     };
     process.stdout.write(JSON.stringify(output));
@@ -193,6 +239,178 @@ function emitDecision(decision, reason) {
   }
 }
 
+// --- Mr.Beads gates (spec W7) ---
+
+// RR-01: bead CLI calls in Bash are parsed (scripts/bash-beads.mjs), not matched by literal string.
+// shortcut: a blocklist for an honest model, not a boundary (see the list in bash-beads.mjs: a program name
+// built at run time, a script over 64 KB, an alias, a remote shell). Upgrade only with an OS sandbox.
+const MASTER_BASH_DENY_SUBS = new Set(["close", "done", "delete"]);
+// RR-02: the verb may follow options (`--session-id s1 write`), so match it anywhere in the segment.
+// RR2-01: tested per segment (split first), not by one regex with a `[^...]*` tail from every occurrence (quadratic).
+const STATE_BRIDGE_WRITE_SEG_RE = /\b(?:write|clear)\b/;
+const stateBridgeWrite = (command) => command.split(/[\n;&|]/).some((seg) => seg.includes("state-bridge.cjs") && STATE_BRIDGE_WRITE_SEG_RE.test(seg));
+const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
+// RR2-06: `.beads` (the bead database) is Master-only for a Peer; reads stay allowed.
+const BEADS_PATH_RE = /\.beads(?![\w-])/;
+const BEADS_BASH_WRITE_RE = /\bsqlite3?\b|\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset|clean)\b/;
+// RR2-10: the user-level state home (`~/.oh-my-beads`, `$OMB_HOME`), not the project's own `.oh-my-beads/`.
+const OMB_HOME_RE = /\bOMB_HOME\b|(?:~|\$\{?HOME\}?|\/home\/[^/\s]+|\/Users\/[^/\s]+|\/root)\/\.oh-my-beads/;
+const FIND_DELETE_RE = /\bfind\b[^\n]*-delete\b/;
+const AP1_RE = /expected verdict|should (?:pass|approve)|prior findings:/i;
+
+/** Session context for the gates; `beads` is true only for an active mr.beads session. */
+function sessionContext(data) {
+  const cwd = data.cwd || process.cwd();
+  const { stateDir } = resolveStateDir(cwd, data);
+  const session = readJson(join(stateDir, "session.json"));
+  return { cwd, S: stateDir, beads: !!(session?.active && session.mode === "mr.beads") };
+}
+
+/**
+ * Run the Mr.Beads gates. Returns { type: "deny"|"warn", reason } or null (no objection).
+ * Any exception allows: a gate must not strand a session.
+ */
+function runGates(data, rawToolName, toolName) {
+  const ctx = sessionContext(data);
+  if (!ctx.beads) return null;
+  const { cwd, S } = ctx;
+  const input = data.tool_input || {};
+
+  // 1. State owner: hook-owned files under the project state root.
+  if (toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit") {
+    const fp = extractFilePath(data);
+    if (fp && inside(resolve(cwd, fp), getProjectStateRoot(cwd))) {
+      return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
+    }
+  }
+
+  // 1a. RR2-06: a Peer never edits the bead database (`<cwd>/.beads`) with a file tool; Master may.
+  if (FILE_WRITE_TOOLS.has(toolName) && data.agent_id) {
+    const fp = extractFilePath(data);
+    if (fp && inside(resolve(cwd, fp), join(cwd, ".beads"))) {
+      return { type: "deny", reason: "BEAD-AUTHORITY: .beads is Master-only" };
+    }
+  }
+
+  // 1b. State owner through Bash (PR-07): a subagent may not write or clear hook-owned state.
+  //     Reads stay allowed (the Supervisor reads state). A guard for an honest model, not a boundary.
+  if (toolName === "Bash" && data.agent_id) {
+    const command = extractBashCommand(data) || "";
+    const root = getProjectStateRoot(cwd);
+    // RR-02: also a path with a glob or `~` in place of the literal state root.
+    // RR2-10: also the state home itself (`cd ~/.oh-my-beads && rm -rf projects`, `$OMB_HOME`, `find ... -delete`).
+    const omb = process.env.OMB_HOME;
+    const touchesRoot = command.includes(root) || /\.oh-my-beads\/projects\b/.test(command)
+      || OMB_HOME_RE.test(command) || command.includes(join(homedir(), ".oh-my-beads")) || (omb && command.includes(omb));
+    if (stateBridgeWrite(command) || (touchesRoot && (BASH_WRITE_RE.test(command) || FIND_DELETE_RE.test(command)))) {
+      return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
+    }
+    // RR2-06: a Peer may read `.beads` but not write it by shell, `sqlite3` or a git restore.
+    if (BEADS_PATH_RE.test(command) && (BASH_WRITE_RE.test(command) || BEADS_BASH_WRITE_RE.test(command))) {
+      return { type: "deny", reason: "BEAD-AUTHORITY: .beads is Master-only" };
+    }
+  }
+
+  // 2. Bead CLI through Bash (RR-01). A Peer (agent_id) may only read beads: close, create, update,
+  //    assign, delete and every unknown subcommand are denied. Master may not close outside done().
+  if (toolName === "Bash") {
+    const calls = beadCliCalls(extractBashCommand(data), { cwd });
+    if (data.agent_id) {
+      if (calls.some((c) => !isBeadRead(c))) {
+        return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
+      }
+    } else if (calls.some((c) => MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=|-s=?)?closed$/i.test(x))))) {
+      return { type: "deny", reason: "CLOSE-BYPASS: use done() after ACCEPT" };
+    }
+  }
+
+  // 3. Done gate. A subagent that calls done() gets the gate's own reason when the gate
+  //    denies; otherwise (gate passes, warns or is blind) it is still denied (PR-01).
+  if (toolName === BV("done")) {
+    const peer = !!data.agent_id; // only the main thread has no agent_id (spike U6)
+    const onlyMaster = { type: "deny", reason: "DONE-GATE: only Master closes beads" };
+    let mode = getEnforceConfig().doneGate;
+    if (mode === "off") return peer ? onlyMaster : null;
+    const id = String(input.id ?? "");
+    const blind = (readHealth(S).msg_seen || 0) === 0;
+    if (blind) {
+      updateHealth(S, (h) => { h.facts = h.facts || []; if (!h.facts.includes("gate-blind")) h.facts.push("gate-blind"); });
+      if (mode === "deny") mode = "warn";
+    }
+    const r = evaluateDoneGate(S, cwd, id);
+    if (r.ok) return peer ? onlyMaster : r.warn ? { type: "warn", reason: r.warn } : null;
+    if (peer && mode !== "deny") return onlyMaster;
+    return { type: mode === "deny" ? "deny" : "warn", reason: blind ? `${r.reason} (gate-blind: no msg seen by PostToolUse)` : r.reason };
+  }
+
+  // 3b. Master-only bead authority for add/assign (PR-01) and cleanup/defer/undefer (RR2-08), any subagent, known role or not.
+  if ((toolName === BV("add") || toolName === BV("assign")) && data.agent_id) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: only Master creates or assigns beads" };
+  }
+  if ((toolName === BV("cleanup") || toolName === BV("defer") || toolName === BV("undefer")) && data.agent_id) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: only Master cleans up, defers or undefers beads" };
+  }
+
+  // 4. Spawn rule and review spawn gate.
+  if (toolName === "Agent") {
+    const seat = stripAgentPrefix(input.subagent_type);
+    if (!seat || seat === "general-purpose") {
+      return { type: "deny", reason: "SPAWN-RULE: subagent_type required (oh-my-beads:<role>)" };
+    }
+    // PR-03: a subagent of an unknown type (no role table) cannot spawn; the known roles
+    // are handled by their own tables below.
+    const caller = stripAgentPrefix(data.agent_type);
+    if (data.agent_id && !ROLE_RESTRICTIONS[caller]) {
+      return { type: "deny", reason: `SPAWN-RULE: only Master spawns Peers (role ${caller || "unknown"})` };
+    }
+    // PR-03: Master spawns only OMB Peers: `oh-my-beads:<role>` or a bare role name; never
+    // the Supervisor or Master itself, never another plugin's agent.
+    const rawType = String(input.subagent_type).toLowerCase();
+    const prefixOk = !rawType.includes(":") || rawType.startsWith("oh-my-beads:");
+    if (!prefixOk || !ROLE_RESTRICTIONS[seat] || seat === "master") {
+      return { type: "deny", reason: `SPAWN-RULE: unknown subagent_type ${input.subagent_type} (use oh-my-beads:<role>)` };
+    }
+    if (seat === "supervisor") {
+      return { type: "deny", reason: "SPAWN-RULE: Master never spawns the Supervisor" };
+    }
+    if (REVIEW_SEATS.has(seat)) {
+      const prompt = typeof input.prompt === "string" ? input.prompt : "";
+      const beadM = /^\s*BEAD:\s*(\S+)/m.exec(prompt);
+      const hasPhase = /^\s*PHASE-REVIEW:/m.test(prompt);
+      const validate = /^\s*MODE: validate\b/m.test(prompt);
+      if (!beadM && !hasPhase && !validate) {
+        return { type: "deny", reason: "REVIEW-SPAWN: missing label BEAD|PHASE-REVIEW|MODE" };
+      }
+      const roundM = /^ROUND: (\d+)$/m.exec(prompt);
+      let round = roundM ? parseInt(roundM[1], 10) : 1;
+      if (beadM) {
+        const id = beadM[1];
+        const rec = readReview(S, id);
+        if (!rec || rec.status !== "frozen") return { type: "deny", reason: `REVIEW-SPAWN: no frozen REVIEW-PLAN for ${id}` };
+        if (!(rec.seats || []).includes(seat)) return { type: "deny", reason: `REVIEW-SPAWN: seat ${seat} not in plan seats for ${id}` };
+        if (roundM && round !== rec.round) {
+          updateReview(S, id, (r) => {
+            r.facts = r.facts || [];
+            r.facts.push({ fact: "round-mismatch", detail: `prompt ${round}, plan ${r.round}`, at: new Date().toISOString() });
+          });
+        }
+        if (!roundM) round = rec.round;
+      }
+      if (round === 1 && AP1_RE.test(prompt)) return { type: "deny", reason: "REVIEW-SPAWN: brief violates AP-1" };
+    }
+    return null;
+  }
+
+  // 5. Supervisor gate on GATE questions.
+  if (toolName === "AskUserQuestion") {
+    const cfg = getSupervisorConfig();
+    if (!cfg.at.includes("gate")) return null;
+    const r = gateCheck({ cwd, S, toolInput: input, transcript: data.transcript_path, cfg });
+    return r.allow ? null : { type: "deny", reason: r.reason };
+  }
+  return null;
+}
+
 // --- Main ---
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -206,7 +424,10 @@ process.stdin.on("end", () => {
     return;
   }
 
-  const toolName = data.tool_name ?? data.toolName ?? "";
+  const rawToolName = data.tool_name ?? "";
+  const toolName = canonicalToolName(rawToolName);
+
+  let pendingWarn = null;
 
   // --- Bash safety checks (all roles, always active) ---
   if (toolName === "Bash") {
@@ -220,53 +441,74 @@ process.stdin.on("end", () => {
       }
       for (const { pattern, warning } of BASH_WARNINGS) {
         if (pattern.test(command)) {
-          emitDecision("warn", warning);
-          return;
+          // PR-02: a warning must not skip the Mr.Beads gates (e.g. a chained `br close`).
+          pendingWarn = warning;
+          break;
         }
       }
     }
   }
 
-  // --- Inactive session early-return ---
-  // When no OMB_AGENT_ROLE is set (i.e., not a spawned subagent), check if
-  // there's an active OMB session. If not, skip all role enforcement.
-  // This avoids unnecessary work for every tool call outside OMB context.
-  // When OMB_AGENT_ROLE IS set, the agent was spawned by OMB — always enforce.
-  if (!process.env.OMB_AGENT_ROLE) {
-    const directory = data.cwd || data.directory || process.cwd();
+  // --- Mr.Beads gates (skipped inside the Supervisor child) ---
+  if (process.env.OMB_SUPERVISOR_RUN !== "1") {
+    let gate = null;
+    try { gate = runGates(data, rawToolName, toolName); } catch (err) {
+      process.stderr.write(`[oh-my-beads] gate error ignored: ${err?.message}\n`);
+    }
+    if (gate?.type === "deny") {
+      emitDecision("block", gate.reason);
+      return;
+    }
+    if (gate) pendingWarn = pendingWarn ? `${pendingWarn} ${gate.reason}` : gate.reason; // a warning still lets the role table deny
+  }
+  const allow = () => (pendingWarn ? emitDecision("warn", pendingWarn) : emitDecision("allow"));
+
+  // --- Role detection ---
+  // Subagent roles come from hook input agent_type (OMB_AGENT_ROLE is a fallback).
+  // Main thread (no agent_type) → no role → unrestricted.
+  const { role, fromAgentType, omb } = detectRole(data);
+
+  // No role detected → allow
+  if (!role) {
+    allow();
+    return;
+  }
+
+  // An OMB-owned agent (plugin prefix or env role) is always enforced. A bare,
+  // unprefixed agent_type (e.g. a user's own "worker" agent) is enforced only
+  // while an OMB session is active.
+  if (fromAgentType && !omb) {
+    const directory = data.cwd || process.cwd();
     const { stateDir } = resolveStateDir(directory, data);
     const session = readJson(join(stateDir, "session.json"));
     if (!session || !session.active) {
-      emitDecision("allow");
+      allow();
       return;
     }
   }
 
-  const role = detectRole(data);
-
-  // No role detected → allow
-  if (!role) {
-    emitDecision("allow");
-    return;
-  }
-
   const restrictions = ROLE_RESTRICTIONS[role];
-  if (!restrictions) {
-    emitDecision("allow");
+
+  // Spawn rule: only Master spawns Peers.
+  if (toolName === "Agent" && NO_SPAWN_ROLES.has(role)) {
+    emitDecision("block", `SPAWN-RULE: only Master spawns Peers (role ${role})`);
     return;
   }
 
   // Check tool deny list
   const blocked = restrictions.deny.find((t) => toolName === t);
   if (blocked) {
-    emitDecision("block", `${restrictions.msg} Tool '${toolName}' is not allowed for ${role} role.`);
+    emitDecision("block", `${restrictions.msg} Tool '${rawToolName}' is not allowed for ${role} role.`);
     return;
   }
 
-  // Check file restriction (test-engineer, master, scout, architect)
-  if (restrictions.fileRestriction && (toolName === "Write" || toolName === "Edit")) {
+  // Check file restriction (test-engineer, master, scout, architect, supervisor)
+  if (restrictions.fileRestriction && FILE_WRITE_TOOLS.has(toolName)) {
     const filePath = extractFilePath(data);
-    if (filePath && !restrictions.fileRestriction.test(filePath)) {
+    const allowed = typeof restrictions.fileRestriction === "function"
+      ? restrictions.fileRestriction(filePath ?? "", data.cwd || process.cwd())
+      : restrictions.fileRestriction.test(filePath ?? "");
+    if (filePath && !allowed) {
       emitDecision("block",
         `${role} can only modify allowed files matching its fileRestriction. ` +
         `Attempted: ${filePath}`
@@ -275,5 +517,5 @@ process.stdin.on("end", () => {
     }
   }
 
-  emitDecision("allow");
+  allow();
 });

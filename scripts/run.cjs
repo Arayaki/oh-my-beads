@@ -41,6 +41,12 @@ if (args.length === 0) {
   process.exit(0);
 }
 
+// Headless Supervisor child (OMB_SUPERVISOR_RUN=1): every hook is silent except the
+// enforcer, which applies the supervisor role table (spec 2.2, W13).
+if (process.env.OMB_SUPERVISOR_RUN === "1" && require("path").basename(args[0]) !== "pre-tool-enforcer.mjs") {
+  process.exit(0);
+}
+
 const target = resolveTarget(args[0]);
 const scriptArgs = args.slice(1);
 

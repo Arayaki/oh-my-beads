@@ -3,20 +3,25 @@
 /**
  * oh-my-beads consolidated SubagentStop handler.
  *
- * Handles all SubagentStop hook responsibilities:
- *
  * 1. Update subagent-tracking.json (mark agent as stopped)
  * 2. Verify deliverables by role (Scout → CONTEXT.md, Architect → plan, etc.)
- * 3. Report warnings/results as additionalContext
+ * 3. If deliverables are missing: emit {decision:"block", reason} — this keeps the
+ *    subagent running and delivers `reason` as its next instruction.
+ *    On success: print nothing (additionalContext would ALSO keep the subagent running).
  *
- * Input (stdin JSON): SubagentStop hook payload from Claude Code
- * Output (stdout JSON): Standard hook output with verification results
+ * Input (documented SubagentStop fields): stop_hook_active, agent_id, agent_type,
+ * agent_transcript_path, last_assistant_message, plus common fields (cwd, session_id).
+ * Output (stdout JSON): only on missing deliverables.
+ *
+ * Loop guard: when stop_hook_active is true the subagent is already continuing because
+ * of a stop hook, so we never block again.
  */
 
-import { readFileSync, existsSync, readdirSync } from "fs";
+import { readFileSync, existsSync, readdirSync, openSync, readSync, closeSync } from "fs";
 import { join } from "path";
 import { resolveStateDir, getArtifactsDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, simpleOutput } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, stopBlockOutput, stripAgentPrefix } from "./helpers.mjs";
+import { readReview, updateReview } from "./review-state.mjs";
 
 // --- Role deliverables (from subagent-tracker) ---
 const ROLE_DELIVERABLES = {
@@ -34,11 +39,11 @@ const ROLE_DELIVERABLES = {
   },
   worker: {
     messages: true,
-    description: "Bead completion message to Master via msg()",
+    description: "HANDBACK: Engineer DONE and [DONE] <id> message to Master",
   },
   reviewer: {
     messages: true,
-    description: "Review verdict (PASS/MINOR/FAIL) message to Master",
+    description: "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
   },
 };
 
@@ -98,13 +103,7 @@ const EXPECTATIONS = {
     checks: [
       {
         name: "Analysis summary delivered",
-        check: (dir, _feature, agentId) => {
-          const trackingFile = resolveStateFile(dir, "subagent-tracking.json");
-          const tracking = safeReadJson(trackingFile);
-          if (!tracking?.agents) return true;
-          const agent = tracking.agents.find(a => a.id === agentId);
-          return !agent || (agent.status === "stopped" && (agent.exit_code ?? 0) === 0);
-        },
+        check: (_dir, _feature, _agentId, ctx) => hasFinalMessage(ctx),
       },
     ],
   },
@@ -126,7 +125,10 @@ const EXPECTATIONS = {
     checks: [
       {
         name: "Tool tracking shows file modifications",
-        check: (dir) => {
+        check: (dir, _feature, _agentId, ctx) => {
+          // PR-19: a Worker that hands back BLOCKED or REOPEN_REQUEST may have written nothing.
+          const hb = parseHandback(ctx?.lastMessage);
+          if (hb && hb.result !== "DONE") return true;
           const trackingFile = resolveStateFile(dir, "tool-tracking.json");
           const tracking = safeReadJson(trackingFile);
           return tracking?.files_modified?.length > 0;
@@ -139,45 +141,118 @@ const EXPECTATIONS = {
     checks: [
       {
         name: "Review verdict delivered",
-        check: (dir, _feature, agentId) => {
-          const trackingFile = resolveStateFile(dir, "subagent-tracking.json");
-          const tracking = safeReadJson(trackingFile);
-          if (!tracking?.agents) return false;
-          const agent = tracking.agents.find(a => a.id === agentId);
-          return agent?.status === "stopped" && (agent.exit_code ?? 0) === 0;
-        },
+        check: (_dir, _feature, _agentId, ctx) => hasFinalMessage(ctx),
       },
     ],
   },
 };
 
-// --- Helpers ---
-function detectRole(data) {
-  const role = data.agent_role ?? data.agentRole ?? data.role ?? null;
-  if (role) return role.toLowerCase();
-
-  const agentType = data.agent_type ?? data.agentType ?? null;
-  if (agentType) {
-    const normalized = agentType.toLowerCase().replace(/_/g, "-");
-    const stripped = normalized.includes(":") ? normalized.split(":").pop() : normalized;
-    for (const r of ["fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier"]) {
-      if (stripped === r || stripped.includes(r)) return r;
-    }
-  }
-
-  const text = [
-    data.description ?? "",
-    data.agent_description ?? "",
-    data.prompt ?? "",
-  ].join(" ").toLowerCase();
-
-  for (const r of ["fast-scout", "scout", "architect", "worker", "reviewer", "master"]) {
-    if (text.includes(r)) return r;
-  }
-  return "unknown";
+/** Subagent produced a closing message (documented `last_assistant_message`). */
+function hasFinalMessage(ctx) {
+  return typeof ctx?.lastMessage === "string" && ctx.lastMessage.trim().length > 0;
 }
 
-function verifyDeliverables(directory, role, agentId, featureSlug) {
+// --- Helpers ---
+const KNOWN_ROLES = new Set([
+  "fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier",
+  "code-reviewer", "security-reviewer", "test-engineer", "supervisor",
+]);
+
+// --- Handback block (spec W1) ---
+const HANDBACK_RE = /^HANDBACK: (Engineer|Architect|Reviewer|Scout|TestEngineer|TestcaseAuthor) (DONE|APPROVE|FINDINGS|REOPEN_REQUEST|DEPENDENCY_REQUEST|BLOCKED)\s*$/gm;
+const REVIEWER_ROLES = new Set(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
+// Exempt from the handback check: explorer, master, executor and fast-scout (Mr.Fast), and the Supervisor.
+const HANDBACK_EXEMPT = new Set(["explorer", "master", "executor", "fast-scout", "supervisor", "unknown"]);
+const CMD_LINE_RE = /=> exit \d+/;
+
+/** Last matching header line of the final message, or null. */
+function parseHandback(text) {
+  if (typeof text !== "string") return null;
+  let last = null;
+  for (const m of text.matchAll(HANDBACK_RE)) last = { disposition: m[1], result: m[2], index: m.index + m[0].length };
+  if (!last) return null;
+  const body = text.slice(last.index);
+  const field = (name) => {
+    const fm = new RegExp(`^${name}:[ \\t]*(.*)$`, "m").exec(body);
+    return fm ? fm[1].trim() : null;
+  };
+  // A field block runs from its key line to the next `Key:` line (list items start "- ").
+  const block = (name) => {
+    const re = new RegExp(`^${name}:[ \\t]*(.*)$`, "m");
+    const fm = re.exec(body);
+    if (!fm) return null;
+    const rest = body.slice(fm.index + fm[0].length);
+    const next = /^[A-Z][A-Za-z-]*:/m.exec(rest);
+    return (fm[1] + "\n" + (next ? rest.slice(0, next.index) : rest)).trim();
+  };
+  return { ...last, field, block };
+}
+
+/** Handback rules of W1. Returns a list of problems (empty = ok). */
+function handbackProblems(role, hb, mode) {
+  const header = 'HANDBACK: header missing or invalid. End your final message with a line "HANDBACK: <Disposition> <RESULT>" (see W1).';
+  if (!hb) return [header];
+  const reviewerDisp = hb.disposition === "Reviewer";
+  const allowed = reviewerDisp
+    ? ["APPROVE", "FINDINGS", "REOPEN_REQUEST", "DEPENDENCY_REQUEST", "BLOCKED"]
+    : ["DONE", "REOPEN_REQUEST", "DEPENDENCY_REQUEST", "BLOCKED"];
+  if (!allowed.includes(hb.result)) return [header];
+  const problems = [];
+  const counts = hb.field("Counts");
+  const countsOk = counts !== null && /P1=\d+\s+P2=\d+\s+P3=\d+/.test(counts);
+  if (reviewerDisp && hb.result === "APPROVE" && !(countsOk && /P1=0\b/.test(counts))) {
+    problems.push("HANDBACK: Reviewer APPROVE needs \"Counts: P1=0 P2=<n> P3=<n>\".");
+  }
+  if (reviewerDisp && hb.result === "FINDINGS" && !countsOk) {
+    problems.push("HANDBACK: Reviewer FINDINGS needs \"Counts: P1=<n> P2=<n> P3=<n>\".");
+  }
+  if (reviewerDisp && (hb.result === "APPROVE" || hb.result === "FINDINGS") && ["review", "batch", "specialist", "learnings"].includes(mode)) {
+    if (hb.field("Bead") === null && hb.field("Phase-Review") === null) {
+      problems.push("HANDBACK: Reviewer handback needs \"Bead:\" or \"Phase-Review:\".");
+    }
+  }
+  if (role === "verifier" && reviewerDisp && (hb.result === "APPROVE" || hb.result === "FINDINGS")) {
+    if (!CMD_LINE_RE.test(hb.block("Commands") || "")) {
+      problems.push('HANDBACK: verifier needs at least one "Commands:" line "<cmd> => exit <n>".');
+    }
+  }
+  if (hb.disposition === "Engineer" && hb.result === "DONE") {
+    if (hb.block("Commands") === null || !CMD_LINE_RE.test(hb.block("Commands"))) {
+      problems.push('HANDBACK: Engineer DONE needs "Commands:" with at least one "<cmd> => exit <n>" line.');
+    }
+    const c = hb.field("Checks-After-Last-Write");
+    if (c !== "yes" && c !== "no") problems.push('HANDBACK: Engineer DONE needs "Checks-After-Last-Write: yes|no".');
+  }
+  return problems;
+}
+
+/** `MODE: <x>` label of the spawn prompt, read from the first lines of the agent transcript. */
+function readSpawnMode(path) {
+  try {
+    if (!path || !existsSync(path)) return null;
+    const fd = openSync(path, "r");
+    const buf = Buffer.alloc(65536);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    closeSync(fd);
+    const lines = buf.toString("utf8", 0, n).split("\n").slice(0, 5);
+    for (const line of lines) {
+      let obj; try { obj = JSON.parse(line); } catch { continue; }
+      const strings = [];
+      const walk = (v) => { if (typeof v === "string") strings.push(v); else if (v && typeof v === "object") Object.values(v).forEach(walk); };
+      walk(obj);
+      for (const t of strings) { const m = /^MODE: (\S+)/m.exec(t); if (m) return m[1]; }
+    }
+  } catch { /* unknown */ }
+  return null;
+}
+
+/** Role from documented `agent_type` ("oh-my-beads:worker" → "worker"). */
+function detectRole(data) {
+  const name = stripAgentPrefix(data.agent_type);
+  return name && KNOWN_ROLES.has(name) ? name : "unknown";
+}
+
+function verifyDeliverables(directory, role, agentId, featureSlug, ctx) {
   const expectations = EXPECTATIONS[role];
   if (!expectations) {
     return { verified: true, checks: [{ name: "no expectations defined", passed: true, detail: `Role '${role}' has no deliverable checks` }] };
@@ -185,7 +260,7 @@ function verifyDeliverables(directory, role, agentId, featureSlug) {
 
   const results = expectations.checks.map(c => {
     try {
-      const passed = c.check(directory, featureSlug, agentId);
+      const passed = c.check(directory, featureSlug, agentId, ctx);
       return { name: c.name, passed, detail: passed ? "OK" : "NOT FOUND" };
     } catch (err) {
       return { name: c.name, passed: false, detail: `Error: ${err.message}` };
@@ -193,6 +268,30 @@ function verifyDeliverables(directory, role, agentId, featureSlug) {
   });
 
   return { verified: results.every(r => r.passed), checks: results };
+}
+
+/** Candidate and Counts of a Reviewer handback are checked against the stored bead record (facts only). */
+function recordHandbackFacts(stateDir, hb) {
+  if (hb.disposition !== "Reviewer") return;
+  const bead = hb.field("Bead");
+  if (!bead) return;
+  const rec = readReview(stateDir, bead);
+  if (!rec) return;
+  const cand = hb.field("Candidate");
+  const counts = hb.field("Counts");
+  const issues = [];
+  if (cand && cand !== "unreported" && rec.candidate && cand !== rec.candidate) issues.push("candidate-mismatch");
+  const m = counts && /P1=(\d+)\s+P2=(\d+)\s+P3=(\d+)/.exec(counts);
+  if (m) {
+    const seats = Object.values(rec.seats_returned || {});
+    const match = seats.some((r) => r.p1 === +m[1] && r.p2 === +m[2] && r.p3 === +m[3]);
+    if (seats.length && !match) issues.push("counts-mismatch");
+  }
+  if (!issues.length) return;
+  updateReview(stateDir, bead, (r) => {
+    r.facts = r.facts || [];
+    for (const f of issues) r.facts.push({ fact: f, detail: counts || cand || "", at: new Date().toISOString() });
+  });
 }
 
 // --- Main ---
@@ -204,30 +303,35 @@ process.stdin.on("end", () => {
   try {
     data = JSON.parse(input.trim());
   } catch {
-    simpleOutput(null);
-    return;
+    return; // nothing to verify; print nothing → subagent stops normally
   }
 
-  const directory = data.cwd || data.directory || process.cwd();
+  const directory = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(directory, data);
   const trackingFile = join(stateDir, "subagent-tracking.json");
 
   const role = detectRole(data);
-  const agentId = data.agent_id ?? data.agentId ?? data.id ?? `${role}-${Date.now()}`;
-  const featureSlug = data.feature_slug ?? data.featureSlug ?? null;
+  const agentId = data.agent_id ?? `${role}-${Date.now()}`;
 
   // 1. Update subagent tracking state
-  let tracking = readJson(trackingFile) || { agents: [] };
+  const tracking = readJson(trackingFile) || { agents: [] };
   const agent = tracking.agents.find(a => a.id === agentId);
-
   if (agent) {
     agent.status = "stopped";
     agent.stopped_at = new Date().toISOString();
-    agent.exit_code = data.exit_code ?? data.exitCode ?? 0;
+    if (typeof data.agent_transcript_path === "string") agent.transcript_path = data.agent_transcript_path;
     writeJsonAtomic(trackingFile, tracking);
   }
 
-  // 2. Collect warnings from file-based deliverable checks (subagent-tracker style)
+  // Loop guard: already continuing because of a stop hook → never block again.
+  if (data.stop_hook_active === true) return;
+
+  // Deliverables are only enforced for OMB roles inside an active OMB session.
+  const session = readJson(join(stateDir, "session.json"));
+  if (!session?.active || role === "unknown") return;
+  const featureSlug = session.feature_slug ?? null;
+
+  // 2. Collect missing deliverables from file-based checks
   const warnings = [];
   const expected = ROLE_DELIVERABLES[role];
 
@@ -270,28 +374,31 @@ process.stdin.on("end", () => {
     }
   }
 
-  const exitCode = data.exit_code ?? data.exitCode ?? 0;
-  if (exitCode !== 0) {
-    warnings.push(`Agent exited with code ${exitCode}`);
-  }
-
-  // 3. Run detailed deliverable verification
-  const verification = verifyDeliverables(directory, role, agentId, featureSlug);
-  const failedChecks = verification.checks.filter(c => !c.passed);
-  for (const check of failedChecks) {
+  // 3. Detailed deliverable verification
+  const verification = verifyDeliverables(directory, role, agentId, featureSlug, {
+    lastMessage: data.last_assistant_message,
+    transcriptPath: data.agent_transcript_path,
+  });
+  for (const check of verification.checks.filter(c => !c.passed)) {
     warnings.push(`Deliverable check failed: ${check.name} (${check.detail})`);
   }
 
-  // 4. Report results
+  // 3b. Handback block (W1): Mr.Beads sessions only, Peers only.
+  if (session.mode === "mr.beads" && !HANDBACK_EXEMPT.has(role)) {
+    const hb = parseHandback(data.last_assistant_message);
+    const mode = hb ? readSpawnMode(data.agent_transcript_path) : null;
+    warnings.push(...handbackProblems(role, hb, mode));
+    if (hb) {
+      try { recordHandbackFacts(stateDir, hb); } catch { /* facts are best effort */ }
+    }
+  }
+
+  // 4. Block only when something is missing; print nothing on success.
   if (warnings.length > 0) {
-    simpleOutput(
-      `[oh-my-beads] Subagent stopped: ${role} (${agentId})\n` +
-      `WARNINGS:\n${warnings.map(w => `  - ${w}`).join("\n")}\n` +
-      `Verify deliverables before proceeding.`
-    );
-  } else {
-    simpleOutput(
-      `[oh-my-beads] Subagent completed: ${role} (${agentId}). Deliverables verified.`
+    stopBlockOutput(
+      `[oh-my-beads] Subagent ${role} (${agentId}) is not done yet:\n` +
+      `${warnings.map(w => `  - ${w}`).join("\n")}\n` +
+      `Produce the missing deliverables before finishing.`
     );
   }
 });

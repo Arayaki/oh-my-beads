@@ -1,33 +1,68 @@
 # Oh-My-Beads -- Multi-Agent Orchestration for Claude Code
 
-Oh-My-Beads (OMB) is a Claude Code plugin that coordinates specialized agents through structured workflows. It splits complex features into dependency-tracked beads managed by beads_village MCP, routes each bead through the right agent (Scout, Architect, Worker, Reviewer), and enforces human-in-the-loop gates so nothing ships without your approval. For smaller fixes it offers a lightweight two-step path that skips the ceremony entirely.
+Oh-My-Beads (OMB) is a Claude Code plugin that coordinates specialized agents through structured workflows. It splits complex features into dependency-tracked beads managed by beads_village MCP, routes each bead through the right agent (Scout, Architect, Worker, Reviewer), and enforces human-in-the-loop gates so nothing ships without your approval. Mr.Beads runs as Supervisor-Lead-Peer: the Master (Lead) is the only role that spawns agents and accepts work, Peers return structured handbacks, hooks refuse `done()` without a verdict bound to a frozen candidate, and a Supervisor observes and reports. For smaller fixes it offers a lightweight two-step path that skips the ceremony entirely.
 
 ## Quick Start
 
 Just say `omb build me X` or `mr.fast fix Y` in Claude Code.
 
 ```
-omb build me a REST API with auth        # Full 8-step workflow
+omb build me a REST API with auth        # Full 7-phase workflow
 mr.fast fix the login validation bug     # Lightweight 2-step workflow
 cancel omb                               # Cancel active session
+/oh-my-beads:supervise                    # Observe a running Mr.Beads session (second terminal)
 ```
 
 ## Two Modes
 
 ### Mr.Beads -- Full Autonomous Workflow
 
-Eight phases with three mandatory human-in-the-loop (HITL) gates. Designed for complex features, multi-file changes, and new systems.
+Seven phases with three mandatory human-in-the-loop (HITL) gates. Designed for complex features, multi-file changes, and new systems.
 
-- **Phase 1** -- Scout clarifies requirements via Socratic dialogue
+- **Phase 1** -- Scout clarifies requirements via Socratic dialogue (Master spawns the Explorers first)
 - **Gate 1** -- You approve locked decisions
-- **Phase 2** -- Architect produces implementation plan
+- **Phase 2** -- Architect produces the implementation plan; Master persists it after Gate 2
 - **Gate 2** -- You approve plan (with feedback loop)
-- **Phase 3** -- Plan persisted to survive compaction
-- **Phase 4** -- Architect decomposes plan into beads (tasks)
-- **Phase 5** -- Validation across 8 dimensions, spikes, bead polishing
+- **Phase 3** -- Architect proposes beads for the current phase, Master creates them (`Risk` and `Disposition` on each)
+- **Phase 4** -- Validation across 8 dimensions, spikes, bead polishing
 - **Gate 3** -- You choose Sequential or Parallel execution
-- **Phases 6-7** -- Workers implement, Reviewers verify per-bead + full-feature review
-- **Phase 8** -- Summary and compounding (learning flywheel)
+- **Phase 5** -- Workers implement, one bead each, and stop after `[DONE]`
+- **Phase 6** -- Per bead: Master freezes the candidate with `[REVIEW-PLAN]`, spawns the Reviewer seats the risk needs, rules, records `[ACCEPT]`, then calls `done()`. A `verifier` runs batch verification. **Phase 6.5**: specialist seats review the whole round.
+- **Phase 7** -- Summary and compounding (learning flywheel). Loop back to Phase 3 while phases remain.
+
+Every Peer ends with a `HANDBACK: <Disposition> <RESULT>` block (`Engineer`, `Architect`, `Reviewer`, `Scout`, `TestEngineer`, `TestcaseAuthor`). Reviewer seats return `APPROVE` or `FINDINGS` (P1-P3). Only Master records `ACCEPT`, `CHANGES_REQUESTED` or `BLOCKED`.
+
+#### Review selection
+
+| Risk | Typical bead | Seats |
+|------|--------------|-------|
+| R0 | docs, comments, config text, container bead | none, with a recorded reason |
+| R1 | single code bead | `reviewer` |
+| R2 | 3+ files, shared interface, data format | `reviewer`, `verifier` |
+| R3 | auth, secrets, crypto, permissions, hook code | `reviewer`, `verifier`, `security-reviewer` |
+
+Selection is advisory. The hook enforces that a plan exists and every planned seat returned with `P1=0` before `done()`; the Supervisor lists deviations.
+
+#### Supervisor
+
+The Supervisor observes Master and writes `.oh-my-beads/history/<feature>/supervisor-<n>.md` (facts, findings P1-P3, open questions, no verdicts). It is never spawned by Master:
+
+- A hook starts a detached headless run at every `[ROUND-CLOSE]` (default) and, if you opt in, at the three gates.
+- You can run `/oh-my-beads:supervise` in a second terminal. `/oh-my-beads:supervise relay <text>` sends your words to Master as a `[RELAY]` message.
+- A missing or logged-out `claude` binary makes the report `Status: FAILED`; the workflow is never blocked by it. `doctor omb` runs the pre-flight.
+
+Config in `~/.oh-my-beads/config.json` (all optional):
+
+```json
+{
+  "models": { "supervisor": "opus" },
+  "supervisor": { "at": ["round"], "timeoutSec": 180, "maxBudgetUsd": 1, "bin": "claude" },
+  "enforce": { "doneGate": "deny" },
+  "review": { "skipMaxFiles": 1 }
+}
+```
+
+`supervisor.at` takes `"round"` and/or `"gate"`; `[]` turns the Supervisor off. `enforce.doneGate` is `deny`, `warn` or `off`.
 
 ### Mr.Fast -- Lightweight Workflow
 
@@ -39,8 +74,8 @@ Two steps, zero gates. Designed for bug fixes, small changes, and root cause ana
 ## Workflow Diagram
 
 ```
-                           Mr.Beads (8-step)
-                           =================
+                           Mr.Beads (7-phase, SLP)
+                           =======================
 
   User ──> keyword-detector ──> prompt-leverage ──> Bootstrap
                                                        |
@@ -50,25 +85,29 @@ Two steps, zero gates. Designed for bug fixes, small changes, and root cause ana
           |
       [GATE 1] ── user approves decisions
           |
-  Phase 2: Architect (planning)
+  Phase 2: Architect (planning) + plan persistence
           |
       [GATE 2] ── user approves plan
           |
-  Phase 3: Plan persistence
+  Phase 3: Architect proposes beads, Master creates them
           |
-  Phase 4: Architect (decomposition into beads)
-          |
-  Phase 5: Validation (8 dimensions + spikes + polish)
+  Phase 4: Validation (8 dimensions + spikes + polish)
           |
       [GATE 3] ── user chooses Sequential / Parallel
           |
-  Phase 6: Worker(s) implement beads
+  Phase 5: Worker(s) implement beads ── [DONE] <id>
           |
-  Phase 7: Reviewer per-bead + full-feature review
+  Phase 6: [REVIEW-PLAN] ─> seats [APPROVE]/[FINDINGS] ─> [ACCEPT] ─> done()
           |
-  Phase 8: Summary + Compounding
+  Phase 6.5: specialist seats, round review
+          |
+  [ROUND-CLOSE] ─> Supervisor report ─> next phase (Phase 3) or Phase 7
+          |
+  Phase 7: Summary + Compounding
           |
          Done
+
+  Supervisor (hook-started or /oh-my-beads:supervise): observes, writes reports, no verdicts
 
 
                            Mr.Fast (2-step)
@@ -87,7 +126,20 @@ Two steps, zero gates. Designed for bug fixes, small changes, and root cause ana
 
 ## Installation
 
-### Marketplace (recommended)
+Requires Claude Code 2.1.323 or later.
+
+### One-step install
+
+In Claude Code:
+
+```
+/plugin install oh-my-beads --marketplace Arayaki/oh-my-beads
+```
+
+From a shell: `claude plugin install oh-my-beads --marketplace Arayaki/oh-my-beads`.
+Then run `/reload-plugins` and `setup omb` to initialize the workspace.
+
+### Settings-based install
 
 Add to your `~/.claude/settings.json`:
 
@@ -98,7 +150,8 @@ Add to your `~/.claude/settings.json`:
       "source": {
         "source": "github",
         "repo": "Arayaki/oh-my-beads"
-      }
+      },
+      "autoUpdate": true
     }
   },
   "enabledPlugins": {
@@ -107,13 +160,31 @@ Add to your `~/.claude/settings.json`:
 }
 ```
 
-Then run `setup omb` in Claude Code to initialize the workspace.
+`autoUpdate` is off by default for third-party marketplaces; this turns on background updates
+([docs](https://code.claude.com/docs/en/plugins/loading.md#which-marketplaces-and-plugins-auto-update)).
+Then run `setup omb` in Claude Code.
+
+### Updating
+
+Run `update omb`, or by hand: `claude plugin marketplace update oh-my-beads` then
+`claude plugin update oh-my-beads@oh-my-beads`, then `/reload-plugins` in your session.
 
 ### Local Development
 
 1. Clone the repository
-2. Claude Code auto-discovers `.claude-plugin/plugin.json` in the working directory
+2. Start Claude Code with `claude --plugin-dir /path/to/OhMyBeads`. Claude Code does not scan a project directory for plugins, so the flag is required
 3. Skills become available as `/oh-my-beads:<skill-name>`
+4. A `--plugin-dir` plugin replaces an installed copy with the same name for that session
+5. Run `npm run validate` (`claude plugin validate --strict .`) before committing
+
+## What OMB runs on your machine
+
+OMB is not a prompt-only plugin. When enabled it executes code with your user permissions
+(not sandboxed; see [plugin security](https://code.claude.com/docs/en/plugins/security.md)):
+
+- **Hooks (10 events)**, Node scripts in `scripts/` started from `hooks/hooks.json`: `UserPromptSubmit`, `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `PreCompact`, `SubagentStart`, `SubagentStop`, `SessionEnd`. They detect keywords, enforce per-role tool limits, gate `done()` on a recorded verdict, check each Peer's handback block, track subagents and write session state under `~/.oh-my-beads/`. With `supervisor.at` containing `round` or `gate`, a hook also starts a detached `claude -p --agent oh-my-beads:supervisor` process (read-only tools, one report file, budget from `supervisor.maxBudgetUsd`); set `supervisor.at` to `[]` to prevent it.
+- **MCP server**: `npx -y beads-village` (from `.mcp.json`), which downloads the `beads-village` package from the npm registry and runs it with `BEADS_WORKING_DIR` set to your project directory. It provides task tracking and file locks.
+- **Statusline copy** (optional): `SessionStart` copies `statusline.mjs` into the plugin data directory `~/.claude/plugins/data/oh-my-beads-oh-my-beads/`.
 
 ## Configuration
 
@@ -121,24 +192,25 @@ Then run `setup omb` in Claude Code to initialize the workspace.
 |----------|---------|-------------|
 | `OMB_MAX_OUTPUT_CHARS` | (none) | Limit agent output size |
 
-Session state is stored in `.oh-my-beads/state/session.json` (runtime only, not committed).
+Session state is stored under `~/.oh-my-beads/projects/<hash>/` (runtime only, not committed): `session.json`, per-session `reviews/<bead-id>.json` and `supervisor.json`. Supervisor reports go to `.oh-my-beads/history/<feature>/supervisor-<n>.md`.
 
 ## Agent Roster
 
 | Agent | Role | Writes Code | Model |
 |-------|------|-------------|-------|
-| Master | Orchestrates the 8-step workflow, enforces gates | No | opus |
+| Master (Lead) | Orchestrates the 7-phase workflow, spawns all Peers, records ACCEPT / CHANGES_REQUESTED / BLOCKED, calls `done()` | No | opus |
 | Scout | Socratic requirements clarification (Phase 1) | No | opus |
 | Fast Scout | Rapid codebase analysis for Mr.Fast | No | sonnet |
-| Architect | Planning, decomposition, bead creation (Phases 2-4) | No | opus |
-| Worker | Implements a single bead with file locking (Phase 6) | Yes | sonnet |
-| Reviewer | Per-bead and full-feature quality review (Phase 7) | No | sonnet |
+| Architect | Planning and bead proposals (Phases 2-3); Master creates the beads | No | opus |
+| Worker | Implements a single bead with file locking (Phase 5) | Yes | sonnet |
+| Reviewer | Review seat: `APPROVE` or `FINDINGS` per bead and per phase (Phases 4, 6, 6.5) | No | sonnet |
 | Explorer | Fast codebase search | No | haiku |
 | Executor | General implementation for Mr.Fast | Yes | sonnet/opus |
 | Verifier | Independent correctness checks | No | sonnet |
 | Code Reviewer | Deep code review | No | opus |
 | Security Reviewer | OWASP-focused security audit | No | sonnet |
 | Test Engineer | Writes and maintains test files only | Tests only | sonnet |
+| Supervisor | Observes Master from outside, writes `supervisor-<n>.md`, no verdicts | Report file only | opus |
 
 ## Skills
 
@@ -146,26 +218,29 @@ Session state is stored in `.oh-my-beads/state/session.json` (runtime only, not 
 |-------|---------|
 | `using-oh-my-beads` | Mr.Beads bootstrap and entry point |
 | `mr-fast` | Mr.Fast bootstrap and entry point |
-| `master` | Master Orchestrator (8-step enforcement) |
+| `master` | Master Orchestrator (7-phase SLP Lead) |
 | `scout` | Phase 1 -- Socratic exploration |
 | `fast-scout` | Mr.Fast -- rapid analysis |
-| `architect` | Phases 2-4 -- planning and decomposition |
-| `worker` | Phase 6 -- single-bead implementation |
-| `reviewer` | Phase 7 -- per-bead review and full-feature review |
-| `validating` | Phase 5 -- 8-dimension pre-execution verification |
-| `swarming` | Phase 6 (parallel) -- orchestrated concurrent workers |
-| `compounding` | Phase 8 -- structured learning capture |
+| `architect` | Phases 2-3 -- planning and decomposition |
+| `worker` | Phase 5 -- single-bead implementation |
+| `reviewer` | Phases 6-6.5 -- seat protocol for per-bead and round review |
+| `validating` | Phase 4 -- 8-dimension pre-execution verification |
+| `swarming` | Phase 5 (parallel) -- orchestrated concurrent workers |
+| `compounding` | Phase 7 -- structured learning capture |
 | `debugging` | Error recovery -- triage, reproduce, diagnose, fix |
+| `supervise` | User-run Supervisor: observation report, `relay <text>` |
 | `prompt-leverage` | Automatic prompt enhancement (both modes) |
 | `cancel` | Cancel active session |
 | `doctor` | Diagnose workspace health |
 | `setup` | Initialize workspace and prerequisites |
+| `update-plugin` | Update OMB through the Claude Code plugin CLI |
+| `statusline` | Configure the OMB status line HUD |
 
 ## Prerequisites
 
 - **Node.js 18+** -- all scripts are zero-dependency
 - **beads_village MCP server** -- task tracking and concurrency management
-- **Claude Code** -- the plugin host environment
+- **Claude Code 2.1.323+** -- the plugin host environment (`engines` in `plugin.json`)
 
 ## Troubleshooting
 
@@ -175,7 +250,7 @@ Run the doctor skill to diagnose workspace issues:
 /oh-my-beads:doctor
 ```
 
-This checks beads_village connectivity, state file integrity, hook configuration, and agent definitions.
+This checks plugin load state, beads_village connectivity, state file integrity, environment switches, and agent definitions.
 
 ## Testing
 
@@ -183,8 +258,8 @@ This checks beads_village connectivity, state file integrity, hook configuration
 node test/run-tests.mjs
 ```
 
-127 tests across 19 suites covering keyword detection, persistent mode, tool enforcement, state management, deliverable verification, prompt leverage, failure tracking, session lifecycle, and context guards.
+482 tests covering keyword detection, persistent mode, tool enforcement, state management, handback verification, the done gate and review state, Supervisor launch and gate handshake, prompt leverage, failure tracking, session lifecycle, and context guards.
 
 ## License
 
-MIT
+MIT (see [LICENSE](LICENSE))

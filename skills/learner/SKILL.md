@@ -4,7 +4,7 @@ description: >-
   Extracts reusable, codebase-specific knowledge from the current session and saves it
   as a learned skill file that the skill-injector can auto-discover and inject in future
   prompts. Quality over quantity — only genuinely hard-won debugging insights.
-level: 4
+argument-hint: "[insight to capture]"
 ---
 
 <Purpose>

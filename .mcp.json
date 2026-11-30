@@ -4,7 +4,7 @@
       "command": "npx",
       "args": ["-y", "beads-village"],
       "env": {
-        "BEADS_WORKING_DIR": "${workspaceFolder}"
+        "BEADS_WORKING_DIR": "${CLAUDE_PROJECT_DIR}"
       }
     }
   }

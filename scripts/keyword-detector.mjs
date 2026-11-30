@@ -295,8 +295,12 @@ let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (input += chunk));
 process.stdin.on("end", () => {
-  // Guard: skip keyword matching for subagent workers (prevents infinite spawn loops)
-  if (process.env.OMB_AGENT_ROLE || process.env.OMB_TEAM_WORKER) {
+  // Guard: skip keyword matching inside subagents (prevents infinite spawn loops).
+  // Documented signal: hook input carries agent_id / agent_type only inside a subagent.
+  // OMB_AGENT_ROLE / OMB_TEAM_WORKER env vars are kept as fallbacks.
+  let hookInput = null;
+  try { hookInput = JSON.parse(input.trim()); } catch { /* plain text prompt */ }
+  if (hookInput?.agent_id || hookInput?.agent_type || process.env.OMB_AGENT_ROLE || process.env.OMB_TEAM_WORKER) {
     hookOutput(null);
     return;
   }

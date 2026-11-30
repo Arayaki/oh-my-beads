@@ -2,13 +2,12 @@
 name: compounding
 description: >-
   Capture learnings from completed features to make future work faster.
-  Invoke after Phase 6 review completes and all beads are closed. Runs 4 parallel
-  analysis agents (patterns/decisions/failures/exit-audit), synthesizes into
-  .oh-my-beads/history/learnings/YYYYMMDD-<slug>.md, promotes critical items to
+  Invoke after Phase 6 review completes and all beads are closed. Master runs 4 parallel
+  read-only analysts (patterns/decisions/failures/exit-audit), synthesizes into
+  .oh-my-beads/history/learnings/YYYYMMDD-[slug].md, promotes critical items to
   critical-patterns.md. Trigger: Phase 7 of Master workflow, or manual invocation.
   Key output: critical-patterns.md is read by Scout and Architect at session start —
   this is the flywheel that makes the ecosystem smarter over time.
-level: 3
 ---
 
 <Purpose>
@@ -38,8 +37,8 @@ every cycle.
 
 <Execution_Policy>
 - Complete all phases in order
-- Phase 2 (4-agent analysis) runs in parallel
-- Only the orchestrator writes the final learnings file — agents write to temp
+- Phase 2 (4-analyst analysis) runs in parallel. Master spawns the analysts (`oh-my-beads:explorer`, haiku-class and read-only, run with `model="sonnet"`, `MODE: analysis`). `executor` is a Mr.Fast Engineer with write tools and is not used here.
+- Only the orchestrator (Master) writes the final learnings file — analysts are read-only and return their tables in the handback
 - Be specific — "test more carefully" is worthless; name the file, the function, the scenario
 - Do NOT fabricate findings — if the feature ran smoothly, write that
 </Execution_Policy>
@@ -87,14 +86,17 @@ If ANY gate fails, do NOT create the skill file. Log the skip reason and move on
 
 2. **Phase 2: Four-Category Analysis (4 Parallel Agents)**
 
-   Launch four agents simultaneously. Each writes findings to a temp file.
-   Do NOT have agents write the final learnings file.
+   Master launches four analysts simultaneously. Each returns its findings in its final message
+   (the `Facts:` field of `HANDBACK: Scout DONE`, with `Inferences:` and `Unknowns:`). They are read-only: no temp files.
+   Do NOT have analysts write the final learnings file. Every prompt starts with the labels
+   `DISPOSITION: Scout`, `FEATURE: <slug>`, `MODE: analysis`.
 
    **Agent 1: Pattern Extractor**
    ```
    Agent(
      description="Extract reusable patterns",
-     prompt="Read the feature artifacts. Identify REUSABLE PATTERNS:
+     subagent_type="oh-my-beads:explorer",
+     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\n\nRead the feature artifacts. Identify REUSABLE PATTERNS:
 
 - Code patterns: utilities, abstractions worth standardizing
 - Architecture patterns: structural decisions that worked
@@ -110,7 +112,7 @@ Fill this table for each pattern found:
 Be specific. Name actual files, functions, and modules.
 If fewer than 2 patterns found, state that explicitly.
 
-Write to: /tmp/omb-compounding-{feature-slug}-patterns.md",
+Return the table in your handback `Facts:` field and end with `HANDBACK: Scout DONE`.",
      model="sonnet"
    )
    ```
@@ -119,7 +121,8 @@ Write to: /tmp/omb-compounding-{feature-slug}-patterns.md",
    ```
    Agent(
      description="Analyze key decisions",
-     prompt="Read the feature artifacts. Identify significant DECISIONS:
+     subagent_type="oh-my-beads:explorer",
+     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\n\nRead the feature artifacts. Identify significant DECISIONS:
 
 - Good calls: saved time or prevented problems
 - Bad calls: required rework
@@ -132,7 +135,7 @@ Fill this table for each decision:
 |----------|-------------|----------------------|---------|-----|----------------|
 | <what was decided> | <what was chosen> | <what was rejected> | <how it played out> | GOOD_CALL / BAD_CALL / SURPRISE / TRADEOFF | <imperative advice> |
 
-Write to: /tmp/omb-compounding-{feature-slug}-decisions.md",
+Return the table in your handback `Facts:` field and end with `HANDBACK: Scout DONE`.",
      model="sonnet"
    )
    ```
@@ -141,7 +144,8 @@ Write to: /tmp/omb-compounding-{feature-slug}-decisions.md",
    ```
    Agent(
      description="Analyze failures and waste",
-     prompt="Read the feature artifacts. Identify FAILURES, BLOCKERS, WASTE:
+     subagent_type="oh-my-beads:explorer",
+     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\n\nRead the feature artifacts. Identify FAILURES, BLOCKERS, WASTE:
 
 - Bugs and root causes
 - Wrong assumptions requiring backtracking
@@ -158,7 +162,7 @@ Fill this table for each failure:
 
 If the feature ran smoothly, write that honestly. Do not fabricate failures.
 
-Write to: /tmp/omb-compounding-{feature-slug}-failures.md",
+Return the table in your handback `Facts:` field and end with `HANDBACK: Scout DONE`.",
      model="sonnet"
    )
    ```
@@ -167,7 +171,8 @@ Write to: /tmp/omb-compounding-{feature-slug}-failures.md",
    ```
    Agent(
      description="Compare planned outcomes vs actual outcomes",
-     prompt="Read the feature artifacts. Compare what was PLANNED vs what was DELIVERED.
+     subagent_type="oh-my-beads:explorer",
+     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\n\nRead the feature artifacts. Compare what was PLANNED vs what was DELIVERED.
 
 Read these artifacts:
 - plan.md: the approved implementation plan (stories, acceptance criteria)
@@ -201,7 +206,7 @@ Produce a structured comparison:
 - Actual exit state: <from WRAP-UP.md and reality>
 - Gap: <what differs>
 
-Write to: /tmp/omb-compounding-{feature-slug}-exit-audit.md",
+Return the table in your handback `Facts:` field and end with `HANDBACK: Scout DONE`.",
      model="sonnet"
    )
    ```
@@ -210,7 +215,7 @@ Write to: /tmp/omb-compounding-{feature-slug}-exit-audit.md",
 
    After all four agents complete:
 
-   **Step 3.1 — Read all four temp files**
+   **Step 3.1 — Read the four analyst handbacks** (the `Facts:` tables)
 
    **Step 3.2 — Triage each finding:**
    - `domain`: which technical area — use one of the standard domain tags:
@@ -219,6 +224,9 @@ Write to: /tmp/omb-compounding-{feature-slug}-exit-audit.md",
    - `severity`: `critical` (affects multiple features, prevents serious waste) vs `standard` (valuable but specific)
    - `applicable-when`: concise condition for when future agents should apply this
    - `category`: `pattern` | `decision` | `failure` | `exit-audit`
+   - `anti_patterns`: which of the shipped anti-pattern ids (`AP-1`..`AP-8`) the feature hit. Take them from
+     `reviews/<id>.json` `ap[]` under the session state dir, from the `supervisor-<n>.md` reports in
+     `.oh-my-beads/history/<feature>/`, and from the analysts' findings. Use `[]` when none were hit.
 
    **Step 3.3 — Create slug:** `<primary-topic>-<secondary-topic>` (e.g., `auth-token-refresh`)
 
@@ -314,7 +322,7 @@ Write to: /tmp/omb-compounding-{feature-slug}-exit-audit.md",
 
    For each candidate, apply all three promotion gates:
 
-   | Gate | Question | FAIL → Skip |
+   | Gate | Question | Gate fails → Skip |
    |------|----------|-------------|
    | **Reusable** | Does this apply to future features, not just this one? | One-time migration fix, environment-specific issue → skip |
    | **Actionable** | Does it contain a concrete fix an agent can apply? | Vague advice like "be more careful" → skip |
@@ -400,10 +408,10 @@ Write to: /tmp/omb-compounding-{feature-slug}-exit-audit.md",
 
 <Tool_Usage>
 - **Read, Glob, Grep** — Gather artifacts from feature history
-- **Agent** — Spawn 4 parallel analysis agents (pattern/decision/failure/exit-audit)
+- **Agent** — Master spawns 4 parallel analysts (`oh-my-beads:explorer`, `MODE: analysis`: pattern/decision/failure/exit-audit)
 - **Write** — Learnings file, critical-patterns.md, and promoted skill files (.oh-my-beads/skills/*.md)
 - **Bash** — Git log for commit history
-- **NEVER:** Edit source code, reserve, claim, done
+- **NEVER:** Edit source code, reserve, claim, done, spawn the Supervisor
 </Tool_Usage>
 
 <Examples>
@@ -437,7 +445,7 @@ Cannot be promoted to a skill — no error messages, no file paths, no actionabl
 <Final_Checklist>
 - [ ] All feature artifacts read (CONTEXT.md, plan.md, state files)
 - [ ] 4 analysis agents completed (patterns, decisions, failures, exit-audit)
-- [ ] Learnings file written with YAML frontmatter and domain tags
+- [ ] Learnings file written with YAML frontmatter, domain tags and `anti_patterns:`
 - [ ] Critical findings promoted to critical-patterns.md (if any)
 - [ ] critical-patterns.md pruned if >50 entries (oldest 20 archived to critical-patterns-archive.md)
 - [ ] Skill promotion: qualifying learnings promoted to .oh-my-beads/skills/ (HARD-GATE quality gates applied)

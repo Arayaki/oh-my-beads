@@ -62,21 +62,24 @@ function hookOutput(hookEventName, additionalContext, systemMessage) {
 }
 
 /**
- * Produce simple hook output JSON without hookSpecificOutput.
- *
- * Use this for hook events whose hookEventName is NOT in Claude Code's
- * allowed union (e.g., SessionEnd, SubagentStop, Stop).
- *
- * @param {string|null} [additionalContext] — Advisory context for Claude (included at top level if provided).
- * @param {string} [systemMessage] — Optional system message for re-injection.
+ * Produce plain hook output JSON without hookSpecificOutput (for events whose JSON is discarded).
+ * Top-level `additionalContext` is not a documented field, so it is not emitted.
+ * @param {string} [systemMessage] — Optional warning shown to the user.
  */
-function simpleOutput(additionalContext, systemMessage) {
+function simpleOutput(systemMessage) {
   const output = {
     continue: true,
     ...(systemMessage ? { systemMessage } : {}),
-    ...(additionalContext ? { additionalContext } : {}),
   };
   process.stdout.write(JSON.stringify(output));
+}
+
+/**
+ * Stop / SubagentStop block: keeps the agent running and delivers `reason` as its next instruction.
+ * @param {string} reason
+ */
+function stopBlockOutput(reason) {
+  process.stdout.write(JSON.stringify({ decision: "block", reason }));
 }
 
 /**
@@ -90,4 +93,4 @@ function getQuietLevel() {
   return parseInt(process.env.OMB_QUIET || "0", 10) || 0;
 }
 
-module.exports = { readJson, writeJsonAtomic, hookOutput, simpleOutput, getQuietLevel };
+module.exports = { readJson, writeJsonAtomic, hookOutput, simpleOutput, stopBlockOutput, getQuietLevel };

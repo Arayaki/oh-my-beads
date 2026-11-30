@@ -12,13 +12,22 @@
  *   [OMB#1.1.0] idle
  *
  * Reads from stdin (Claude Code statusline JSON) and .oh-my-beads/state/.
- * Zero dependencies. Never writes to stderr. Always exits 0.
+ * Zero dependencies, self-contained (safe to copy alone). Never writes to stderr.
+ * Always ends output with a newline and exits 0. Honors COLUMNS (drops trailing elements).
  */
 
 import { readFileSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
+import { createHash } from "crypto";
+import { homedir } from "os";
+
+// Inlined from state-tools/resolve-state-dir.mjs so this file still runs when it is
+// copied alone to ${CLAUDE_PLUGIN_DATA}/statusline.mjs (no sibling modules there).
+function getProjectStateRoot(cwd) {
+  const root = process.env.OMB_HOME || join(homedir(), ".oh-my-beads");
+  return join(root, "projects", createHash("sha256").update(cwd).digest("hex").slice(0, 8));
+}
 
 // --- ANSI Colors ---
 const RESET = "\x1b[0m";
@@ -31,16 +40,19 @@ const CYAN = "\x1b[36m";
 const MAGENTA = "\x1b[35m";
 
 // --- Version ---
+// shortcut: when copied alone to ${CLAUDE_PLUGIN_DATA} there is no plugin.json beside it,
+// so the label drops the version. Upgrade by also copying plugin.json if a version is wanted there.
 const VERSION = (() => {
   try {
     const __dirname = dirname(fileURLToPath(import.meta.url));
     const pluginPath = join(__dirname, "..", ".claude-plugin", "plugin.json");
     if (existsSync(pluginPath)) {
-      return JSON.parse(readFileSync(pluginPath, "utf8")).version || "1.1.0";
+      return JSON.parse(readFileSync(pluginPath, "utf8")).version || null;
     }
   } catch {}
-  return "1.1.0";
+  return null;
 })();
+const LABEL = VERSION ? `[OMB#${VERSION}]` : "[OMB]";
 
 // --- Phase display mapping ---
 const PHASE_DISPLAY = {
@@ -197,7 +209,7 @@ const AGENT_CODES = {
   master: "M", scout: "S", "fast-scout": "F", architect: "A",
   worker: "W", reviewer: "R", explorer: "e", executor: "x",
   verifier: "V", "code-reviewer": "CR", "security-reviewer": "K",
-  "test-engineer": "T",
+  "test-engineer": "T", supervisor: "Sv",
 };
 
 function getAgentCode(role) {
@@ -271,7 +283,7 @@ function buildStatus(session, stdin, directory) {
   const sep = `${DIM} | ${RESET}`;
 
   // [OMB#1.1.0] label
-  elements.push(`${BOLD}[OMB#${VERSION}]${RESET}`);
+  elements.push(`${BOLD}${LABEL}${RESET}`);
 
   if (!session || !session.active) {
     elements.push(`${DIM}idle${RESET}`);
@@ -279,7 +291,7 @@ function buildStatus(session, stdin, directory) {
     const ctxPercent = stdin?.context_window?.used_percentage;
     const ctx = renderContext(ctxPercent);
     if (ctx) elements.push(ctx);
-    return elements.join(sep);
+    return fitToWidth(elements, sep);
   }
 
   // Mode
@@ -320,7 +332,26 @@ function buildStatus(session, stdin, directory) {
   // R/F counters
   elements.push(renderCounters(session));
 
-  return elements.join(sep);
+  return fitToWidth(elements, sep);
+}
+
+// --- Width fitting (COLUMNS) ---
+
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+const visibleLength = (str) => [...str.replace(ANSI_RE, "")].length;
+
+/**
+ * Join elements, dropping trailing ones until the line fits COLUMNS - 4
+ * (Claude Code reserves 4 columns for its own spacing). Always keeps the first
+ * two elements. Without a valid COLUMNS value the full line is returned.
+ */
+function fitToWidth(elements, sep) {
+  const cols = parseInt(process.env.COLUMNS || "", 10);
+  const parts = elements.filter(Boolean);
+  if (!Number.isFinite(cols) || cols <= 4) return parts.join(sep);
+  const max = cols - 4;
+  while (parts.length > 2 && visibleLength(parts.join(sep)) > max) parts.pop();
+  return parts.join(sep);
 }
 
 // --- Stdin Reading ---
@@ -348,22 +379,30 @@ function readStdin() {
 // --- Main ---
 
 async function main() {
+  let output = "";
+  try {
+    output = await render();
+  } catch {
+    output = `${LABEL}`;
+  }
+  // Replace spaces with non-breaking spaces for terminal alignment (OMC pattern)
+  process.stdout.write(output.replace(/ /g, "\u00A0") + "\n");
+  process.exitCode = 0;
+}
+
+async function render() {
   // Support both stdin (Claude Code statusline) and argv (manual invocation)
   const stdin = await readStdin();
   let directory = process.cwd();
 
-  if (stdin?.cwd) {
-    directory = stdin.cwd;
+  if (stdin?.workspace?.current_dir || stdin?.cwd) {
+    directory = stdin.workspace?.current_dir || stdin.cwd;
   } else if (process.argv[2]) {
     directory = process.argv[2];
   }
 
   const session = readSession(directory);
-  const output = buildStatus(session, stdin, directory);
-
-  // Replace spaces with non-breaking spaces for terminal alignment (OMC pattern)
-  const formatted = output.replace(/ /g, "\u00A0");
-  process.stdout.write(formatted + "\n");
+  return buildStatus(session, stdin, directory);
 }
 
-main();
+main().catch(() => { process.stdout.write("\n"); process.exitCode = 0; });

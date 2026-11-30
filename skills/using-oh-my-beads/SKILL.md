@@ -3,20 +3,20 @@ name: using-oh-my-beads
 description: >-
   Bootstrap and entry point for the Oh-My-Beads plugin. Initializes the Master
   Orchestrator, handles session resume, validates prerequisites (beads_village MCP),
-  and routes to the 8-step workflow. Invoke this skill to start any Oh-My-Beads session.
-level: 4
+  and routes to the 7-phase workflow. Invoke this skill to start any Oh-My-Beads session.
+argument-hint: "[task description]"
 ---
 
 <Purpose>
 Oh-My-Beads is a multi-agent orchestration plugin for Claude Code. It uses beads_village
 as the single source of truth for task tracking, dependency management, and concurrency safety.
 This bootstrap skill validates prerequisites, checks for active sessions, and hands off to the
-Master Orchestrator for the strict 8-step workflow.
+Master Orchestrator for the strict 7-phase workflow.
 </Purpose>
 
 <Use_When>
 - User says "oh-my-beads", "omb", "mr.beads", "mrbeads", or invokes `/oh-my-beads:using-oh-my-beads`
-- User wants to start the full Mr.Beads workflow (8-step, multi-agent orchestration)
+- User wants to start the full Mr.Beads workflow (7-phase, multi-agent orchestration)
 - User wants to resume a previous Mr.Beads session
 - User has a non-trivial feature request that benefits from structured decomposition
 </Use_When>
@@ -32,11 +32,20 @@ Complex features require coordinated phases: requirements gathering, planning, d
 parallel implementation, per-task review, and compounding learnings. Oh-My-Beads orchestrates
 all phases through specialized agents (Scout, Architect, Worker, Reviewer) under a Master
 Orchestrator, with beads_village providing concurrency-safe task tracking.
+
+**Roles (13 agent files).** The user is the Human and owns the 3 gates, scope, cost and cancel.
+Master is the Lead: it frames work, spawns Peers, rules on their handbacks, records the verdict
+(`ACCEPT`, `CHANGES_REQUESTED`, `BLOCKED`) and calls `done()`. The other 11 existing agents are Peers
+(Engineer, Architect, Reviewer, Scout, TestEngineer, TestcaseAuthor are dispositions named in the spawn prompt,
+not separate files). The 13th file, `supervisor`, observes Master and writes a report; it has no write, verdict,
+close or accept power, and Master never spawns it. Hooks start it at round close (and at the gates when the user opts in),
+and the user can run `/oh-my-beads:supervise` in a second terminal. A Peer's verdict is not acceptance, and `done()`
+is refused unless Master recorded `ACCEPT` for a frozen candidate. Mr.Fast is unchanged.
 </Why_This_Exists>
 
 <Execution_Policy>
 - All 3 HITL gates are mandatory and blocking
-- The 8-step sequence is strict: no skipping, no reordering
+- The 7-phase sequence is strict: no skipping, no reordering
 - beads_village is the ONLY source of truth for task state
 - All work on the primary directory (no git worktrees)
 - Sub-agents get isolated context (only what they need)
@@ -84,7 +93,7 @@ Orchestrator, with beads_village providing concurrency-safe task tracking.
    ```
 
 6. **Hand Off to Master**
-   Load the `oh-my-beads:master` skill to begin the 8-step workflow.
+   Load the `oh-my-beads:master` skill to begin the 7-phase workflow.
    Pass the user's original request and the feature slug.
 </Steps>
 
@@ -134,13 +143,14 @@ Why bad: Trivial fix. Oh-My-Beads is overkill — just fix it directly.
 |-------|-------|---------|
 | `oh-my-beads:using-oh-my-beads` | Bootstrap | Entry point, pre-flight |
 | `oh-my-beads:mr-fast` | Bootstrap | Mr.Fast entry point |
-| `oh-my-beads:master` | All | 8-step state machine |
+| `oh-my-beads:master` | All | 7-phase state machine |
 | `oh-my-beads:scout` | 1 | Socratic requirements |
 | `oh-my-beads:fast-scout` | Mr.Fast | Rapid analysis |
 | `oh-my-beads:architect` | 2-4 | Planning, decomposition |
 | `oh-my-beads:worker` | 6 | Implementation |
 | `oh-my-beads:reviewer` | 5, 7 | Validation, code review |
-| `oh-my-beads:cancel` | Any | Session cancellation |
+| `oh-my-beads:supervise` | Any | User-run Supervisor report (second terminal) |
+| `oh-my-beads:cancel` | Any | Session cancellation (also stops a running Supervisor) |
 | `oh-my-beads:doctor` | Any | Workspace diagnostics |
 
 ## Error Recovery

@@ -3,10 +3,9 @@ name: debugging
 description: >-
   Systematic debugging for blocked Workers, test failures, build errors, runtime crashes,
   and integration issues. Invoked standalone ("debug this error") or by other skills
-  (Reviewer spawns debugger on failure, Swarming invokes on blocker). Reads
+  (Master invokes it after FINDINGS or BLOCKED, Swarming invokes on blocker). Reads
   critical-patterns.md to avoid re-solving known issues. Writes debug notes for
   compounding to capture.
-level: 3
 ---
 
 <Purpose>
@@ -14,6 +13,11 @@ Resolve blockers and failures systematically. Do not guess — triage first, the
 then diagnose, then fix. This skill is the debugger-of-last-resort for the OMB ecosystem:
 when a Worker fails, a build breaks, a test goes red, or an integration snaps, debugging
 provides the structured protocol to find and fix the root cause.
+
+Reviewers and other Peers never spawn or invoke this skill; they return FINDINGS or BLOCKED and
+Master decides. When Master runs it, Master does Steps 1-3 (triage, reproduce, diagnose) and
+sends the fix to a Worker (resume with `CHANGES_REQUESTED`, or a fix bead that Master creates).
+Master never edits source code itself.
 
 The compounding flywheel matters here too: 30-40% of recurring failures are already documented
 in critical-patterns.md. Check before investigating.
@@ -25,7 +29,8 @@ in critical-patterns.md. Check before investigating.
 - A runtime crash or exception occurs
 - An integration breaks (API mismatch, env config, auth)
 - A Worker is stuck (circular dependency, conflicting changes, unresolvable blocker)
-- Reviewer or Swarming hands off with a failure that needs root cause analysis
+- Master invokes it after a Reviewer returned FINDINGS or a Peer returned BLOCKED (or after 3 consecutive findings of the same class on one bead)
+- Swarming hands off with a failure that needs root cause analysis
 - User says "debug this", "why is this failing", "fix this error"
 </Use_When>
 
@@ -163,12 +168,12 @@ After checks 3a-3e, write a one-sentence root cause:
 - Run verification immediately
 
 **Substantial fix** (cross-cutting change, logic redesign, multiple files):
-- Create a fix bead before implementing:
+- Create a fix bead before implementing (Master creates it; a Peer proposes it in its handback, since Peers never call add):
   ```
   mcp__beads-village__add(
     title="Fix: <root cause summary>",
     typ="bug", pri=0,
-    desc="## Root Cause\n<from Step 3f>\n## Fix\n<approach>\n## Verification\n<command>"
+    desc="## Root Cause\n<from Step 3f>\n## Fix\n<approach>\n## Verification\n<command>\nRisk: R1\nDisposition: Engineer"
   )
   ```
 - Implement in the fix bead's scope
@@ -179,9 +184,10 @@ After checks 3a-3e, write a one-sentence root cause:
 - Report via beads_village messaging before implementing:
   ```
   mcp__beads-village__msg(
-    subj="Decision violation found: <decision-id>",
-    body="Bead <id> violated decision <D#>: <what was done vs what was decided>. Proposed fix: <approach>.",
-    to="master",
+    subj="[REOPEN_REQUEST] <id>",
+    body="Failed-Premise: bead <id> violated decision <D#>: <what was done vs what was decided>\nConsequence: <what breaks>\nEvidence: <file:line>\nDecision-Needed: <proposed fix: approach>",
+    to="all",
+    thread="<id>",
     importance="high"
   )
   ```
@@ -205,9 +211,10 @@ If verification fails → do not report success. Return to Step 3 with new infor
 
 ```
 mcp__beads-village__msg(
-  subj="Fix applied: <classification from Step 1>",
-  body="Root cause: <sentence from 3f>.\nFix: <what was changed>.\nVerification: passed.",
-  to="master"
+  subj="[CHECKPOINT] <id>",
+  body="Progress: root cause <sentence from 3f>; fix <what was changed>\nRemaining: Master reviews the fix (new REVIEW-PLAN round)\nState: verification command <cmd> => exit 0",
+  to="all",
+  thread="<id>"
 )
 ```
 
@@ -247,8 +254,8 @@ Append to .oh-my-beads/history/learnings/critical-patterns.md:
 - **Bash** — Run builds, tests, git blame, reproduction commands
 - **mcp__beads-village__show** — Read bead context (if in OMB session)
 - **mcp__beads-village__inbox** — Check for related blocker reports
-- **mcp__beads-village__msg** — Report fixes and decision violations
-- **mcp__beads-village__add** — Create fix beads for substantial fixes
+- **mcp__beads-village__msg** — Report fixes and decision violations (`to="all"`, `thread` = bead id)
+- **mcp__beads-village__add** — Create fix beads for substantial fixes (Master only; Peers propose the bead in their handback)
 - **Edit, Write** — Apply code fixes + write debug notes
 - **NEVER:** reserve, release, claim (Worker's job), Agent, AskUserQuestion
 </Tool_Usage>
@@ -286,7 +293,7 @@ Why bad: Fixed the test, not the bug. Possible decision violation uncaught.
 - [ ] Root cause identified with file:line (Step 3f one-sentence)
 - [ ] Fix applied and verified with exact failing command
 - [ ] No regressions in broader test suite
-- [ ] Fix reported (msg to Master if in OMB session)
+- [ ] Fix reported (msg on the bead thread if in OMB session)
 - [ ] Debug note written for compounding (if new pattern)
 </Final_Checklist>
 
@@ -311,18 +318,20 @@ When a Worker is stuck (cannot make progress, not a code error):
 **Waiting for another Worker** → report to orchestrator and yield:
 ```
 mcp__beads-village__msg(
-  subj="Blocked: waiting on <bead-id>",
-  body="<bead-id> cannot proceed until <dependency> completes. Pausing.",
-  to="master"
+  subj="[DEPENDENCY_REQUEST] <id>",
+  body="Owner: <bead-id that must finish>\nMinimum-Interface: <what must exist>\nEvidence: <bead-id> cannot proceed until <dependency> completes. Pausing.",
+  to="all",
+  thread="<id>"
 )
 ```
 
 **Genuinely blocked** (circular dep, impossible constraint, conflicting decisions):
 ```
 mcp__beads-village__msg(
-  subj="Hard blocker: <description>",
-  body="Cannot resolve: <what is impossible and why>. Options: <A> or <B>. Needs human decision.",
-  to="master",
+  subj="[BLOCKED] <id>",
+  body="Missing: <what is impossible and why>\nEvidence: <circular dep, conflicting decisions, file:line>\nDecision-Needed: <A> or <B>; needs human decision",
+  to="all",
+  thread="<id>",
   importance="high"
 )
 ```
@@ -345,9 +354,9 @@ Do not spin. One report, then pause and let the orchestrator escalate.
 
 | Invoker | When | What debugging receives |
 |---------|------|----------------------|
-| **Reviewer** (Phase 7) | Bead fails review with test/build error | Classification + error output + bead ID |
-| **Swarming** (Phase 6) | Worker reports BLOCKED | Blocker description + bead ID |
+| **Master** (Phase 6) | After FINDINGS from a Reviewer seat, or a Peer's BLOCKED, or 3 consecutive findings of one class | Classification + error output + bead ID |
+| **Swarming** (Phase 5) | Worker returns BLOCKED | Blocker description + bead ID |
 | **Worker** | Self-verify fails | Error output + bead context |
 | **User** | "debug this error" | Error description or output |
-| **Master** | Post-execution build fails | Full error log |
+| **Master** | Post-execution or batch verification fails | Full error log |
 </Advanced>

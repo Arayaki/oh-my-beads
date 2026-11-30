@@ -68,6 +68,12 @@
 | Story 2: <name> | <outcome> | <why next> | <what it enables> | <observable> |
 | Story 3: <name> | <outcome> | <why last> | <what it enables> | <observable> |
 
+Each story becomes one bead whose description ends with these lines (exact keys):
+```
+Risk: R0|R1|R2|R3
+Disposition: Engineer|TestEngineer|TestcaseAuthor
+```
+
 ---
 
 ## 7. Out Of Scope
@@ -93,11 +99,11 @@
 
 ---
 
-## 10. is_final_phase
+## 10. Is-Final-Phase
 
 > Is this the last phase of the feature?
 
-**is_final_phase**: `true` | `false`
+**Is-Final-Phase**: `true` | `false`
 
 If `false`: next phase is **Phase <N+1> — <Name>**.
 If `true`: after this phase completes, proceed to summary and compounding.

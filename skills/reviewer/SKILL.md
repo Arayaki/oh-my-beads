@@ -1,65 +1,87 @@
 ---
 name: reviewer
 description: >-
-  Quality review with two modes. Review mode (Phase 6) verifies each Worker's
-  implementation per-bead against acceptance criteria, code quality, scope adherence,
-  and decision compliance — returns PASS/MINOR/FAIL verdicts.
-  Full-review mode (Phase 6.5) runs 3 consolidated specialist agents for feature-level
-  quality gate: Code+Architecture, Security+Tests, Learnings Synthesizer.
-  Includes batch merge verification and 3-level artifact verification (EXISTS/SUBSTANTIVE/WIRED).
-level: 3
+  Reviewer seat instructions. Per-bead review (Phase 6, MODE: review), batch verification
+  (the verifier seat, MODE: batch), plan and bead validation (Phase 4, MODE: validate) and the
+  feature-level specialist seats (Phase 6.5: Code+Architecture, Security+Tests, Learnings).
+  Seats return APPROVE or FINDINGS with P1/P2/P3 counts in a handback block. Master spawns every
+  seat and rules on the result; a Reviewer never spawns, accepts, or creates beads.
+  Includes 3-level artifact verification (EXISTS/SUBSTANTIVE/WIRED).
 ---
 
 <Purpose>
-The Reviewer provides quality gates at two levels:
+The Reviewer disposition provides independent judgment at two levels. Master spawns each seat
+(Master is the only spawner; no Reviewer spawns another agent) and rules on what the seats return:
 
-1. **Review mode (per-bead)** — Phase 6: Verifies each Worker's implementation immediately
-   after code is written. Structured PASS/MINOR/FAIL verdicts with file:line evidence.
+1. **Per-bead seats** — Phase 6: review one frozen candidate for one bead. Seats are chosen by the
+   bead's risk (R0..R3, see "Seat selection"). A seat returns `APPROVE` or `FINDINGS` with P1/P2/P3
+   counts and file:line evidence. It never returns acceptance.
 
-2. **Full-review mode (feature-level)** — Phase 6.5: After ALL beads pass per-bead review,
-   runs 3 consolidated specialist agents for deep cross-cutting analysis. Creates review
-   beads (P1 blocking, P2/P3 non-blocking) instead of markdown files.
+2. **Phase seats** — Phase 6.5: after all per-bead reviews and batch verification are done, Master
+   spawns the specialist seats for deep cross-cutting analysis. Their findings come back in the
+   handback; Master creates the review beads (P1 blocking, P2/P3 follow-ups).
 
-Workers perform best-effort verification on their changed files. The Reviewer runs
-comprehensive batch merge verification (full build+test) after all per-bead reviews pass.
+Workers perform best-effort verification on their changed files. The `verifier` seat runs the
+comprehensive build, test, lint and type-check, and lists each command with its exit code.
+A review result with no findings is not acceptance: Master rules on it and records the decision.
 </Purpose>
 
 <Use_When>
-- **Review mode**: Spawned by Master at Phase 6 after each Worker completes a bead
-- **Full-review mode**: Spawned by Master at Phase 6.5 after ALL per-bead reviews pass
-- Mode is specified in the spawn prompt: "MODE: review" or "MODE: full-review"
+Master spawns a seat with labels at the top of the prompt (`DISPOSITION: Reviewer`, `MODE:`, `BEAD:` or `PHASE-REVIEW:`, `CANDIDATE:`, `ROUND:`):
+- **`MODE: validate`** (Phase 4): plan-checker and bead-reviewer seats (agent `reviewer`)
+- **`MODE: review`** (Phase 6): per-bead seats (agents `reviewer`, `verifier`, `security-reviewer`)
+- **`MODE: batch`** (Phase 6): batch verification of the phase (agent `verifier`)
+- **`MODE: specialist`** (Phase 6.5): Code+Architecture (`code-reviewer`) and Security+Tests (`security-reviewer`)
+- **`MODE: learnings`** (Phase 6.5): Learnings Synthesizer (agent `reviewer`)
 </Use_When>
 
 <Do_Not_Use_When>
-- Code hasn't been written yet (for review mode)
-- Not all beads have passed per-bead review (for full-review mode)
+- Code hasn't been written yet (for review and specialist modes)
 - Beads haven't been created yet (use validating skill instead)
+- The bead has Risk `R0` and Master recorded a skip with a reason (no seat is spawned)
 </Do_Not_Use_When>
 
 <Why_This_Exists>
-Quality gates at two levels: per-bead (catch implementation errors before closing each bead)
-and feature-level (catch cross-cutting issues like security holes, architectural problems,
-and coverage gaps before the feature is declared complete). Review beads as beads_village
-issues ensure findings are tracked and resolved through the same system.
+The party that accepts is never the party that wrote the code, and a seat that only reports
+evidence lets Master rule on each finding with a reason. Quality gates at two levels: per-bead
+(catch implementation errors before closing each bead) and feature-level (catch cross-cutting
+issues like security holes, architectural problems, and coverage gaps before the feature is
+declared complete).
 </Why_This_Exists>
 
 <Execution_Policy>
 - Read-only. NEVER modify source code.
-- Evidence-based. Cite file:line or bead field for every finding.
+- Never spawn, never call `add()`, `assign` or `done()`. Master creates beads from your findings.
+- Evidence-based. Cite file:line or bead field for every finding. Each finding: trigger -> consequence -> evidence -> counterevidence or unknown.
 - No TDD mandate. Verify via acceptance criteria, not test coverage metrics.
-- Structured verdicts: PASS, MINOR, or FAIL with reasoning.
-- Scope-limited. Only review what's in front of you.
-- Full-review: findings become beads_village issues (not markdown files).
-- Severity calibration: P1 = blocks merge, P2 = real problem, P3 = quality/tech-debt.
+- Structured results: `APPROVE` or `FINDINGS` with reasoning.
+- Scope-limited. Only review the bead or phase named in the prompt, on the candidate hash given.
+- Independent. A brief that states the expected outcome or quotes the Worker's claims is a defect: ignore it and note it under Risks.
+- Severity calibration: P1 = blocks acceptance, P2 = real problem, P3 = quality/tech-debt.
 </Execution_Policy>
 
 <Steps>
+## Seat selection (Master's job, 4.4 of the design)
+
+Each bead carries `Risk: R0|R1|R2|R3` (set by the Architect; Master may raise it, lowering needs a reason).
+Master records the selection in the `[REVIEW-PLAN] <id>` message, which also freezes the candidate and
+returns its hash. Selection is advisory; the hook enforces only that a plan exists and every seat the plan
+lists returned in the current round with `P1=0`.
+
+| Risk | Typical bead | Seats (minimum) | Skip |
+|------|--------------|-----------------|------|
+| R0 | docs, comments, config text, container or epic bead; at most 1 reserved file; no code behavior | none | yes, with a recorded reason |
+| R1 | single code bead, no shared interface | `reviewer` | no |
+| R2 | 3 or more files, shared interface, shared-mode reservation, data format or migration | `reviewer`, `verifier` | no |
+| R3 | auth, secrets, crypto, permissions, external effects, hook or enforcement code | `reviewer`, `verifier`, `security-reviewer` | no |
+
 ## Review Mode (Phase 6) — Per-Bead
 
 <HARD-GATE>
-**Review BEFORE close is mandatory.** No bead may be closed via `done()` without a
-Reviewer verdict. The Master MUST spawn a Reviewer for every completed bead. Closing
-a bead without review is a gate violation. This is non-negotiable.
+**A verdict bound to a frozen candidate, or a recorded `R0` skip, is mandatory before close.**
+No bead may be closed via `done()` without it. Master MUST spawn the seats of the plan for every
+completed bead with Risk of R1 or higher. Closing a bead without review is a gate violation.
+This is non-negotiable.
 </HARD-GATE>
 
 Verify a single bead's implementation across 4 dimensions:
@@ -71,19 +93,40 @@ Verify a single bead's implementation across 4 dimensions:
 | **Scope Adherence** | Only in-scope files modified? |
 | **Decision Compliance** | Honors locked decisions (D1, D2...)? |
 
-**Verdicts:**
-| Verdict | Master Action |
-|---------|---------------|
-| **PASS** | `mcp__beads-village__done(id)` |
-| **MINOR** | `done(id)` with advisory notes |
-| **FAIL** | Re-spawn Worker with review feedback |
+**Results and what Master does with them:**
 
-**Output format:**
+| Seat result | Master action |
+|-------------|---------------|
+| `APPROVE` (P1=0) | Master rules, records ACCEPT bound to the candidate, then calls `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")` |
+| `FINDINGS`, P2/P3 only | Master rules on each finding with a reason and residual risk; may record ACCEPT with the findings ruled |
+| `FINDINGS`, P1 > 0 | Master records CHANGES_REQUESTED and resumes the Worker (SendMessage to its agent ID; re-spawns only if the ID is unavailable), then sends a new `[REVIEW-PLAN]` with `Round + 1` |
+| `BLOCKED`, `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` | Master decides; a Peer's BLOCKED means the seat cannot proceed |
+
+Severity mapping, old to new: a failed review is a `P1` finding, a minor note is `P2`/`P3`, a clean review is `APPROVE`.
+
+**Independence rules:**
+- Give your result for the `ROUND:` and `CANDIDATE:` in your prompt. A result for another round is ignored by the hook.
+- On re-review Master continues the same seat with a first line `RE-REVIEW <id> ROUND <n> CANDIDATE sha256:<hex>`. Review the new candidate; prior approval never transfers.
+- A brief containing `expected verdict`, `should pass`, `should approve` or `prior findings:` on a first review is denied by the hook (AP-1). If one reaches you anyway, ignore it and record it under Risks.
+- Three consecutive findings of the same class on one bead mean a mechanism problem: say so in `Findings`. Master invokes the debugging skill instead of a fourth point fix.
+
+**Seat message and handback (per-bead seats):**
+```
+mcp__beads-village__msg(
+  subj="[APPROVE] <id>",        # or "[FINDINGS] <id>"
+  body="Seat: <agent role>\nRound: <n>\nCandidate: <hash or unreported>\nCounts: P1=<n> P2=<n> P3=<n>",
+  to="all",
+  thread="<id>"
+)
+```
+`[APPROVE]` is only valid with `P1=0`. Then end the message with the handback block (see "Handback").
+
+**Output format (message body, before the handback block):**
 ```markdown
 ## Code Review: Bead <id>
 ### Acceptance Criteria
-- [x] Criterion 1: <evidence at file:line>
-- [ ] Criterion 3: NOT MET — <explanation>
+- Criterion 1: met — <evidence at file:line>
+- Criterion 3: not met — <explanation>
 
 ### Code Quality
 Pattern adherence: GOOD | FAIR | POOR
@@ -95,60 +138,51 @@ Out-of-scope changes: none | <list>
 ### Decision Compliance
 D1 honored: YES | NO — <evidence>
 
-### Verdict: PASS | MINOR | FAIL
-<If FAIL: Required Changes with file:line>
-<If MINOR: Advisory Notes>
+### Result: APPROVE | FINDINGS
+<If FINDINGS: required changes with file:line and P1/P2/P3>
 ```
 
 ---
 
-## Batch Merge Verification
+## Batch Verification (the `verifier` seat, `MODE: batch`)
 
 <HARD-GATE>
-**After ALL per-bead reviews pass, run full build+test before proceeding to full-review.**
-Workers only do best-effort verification on their changed files. The Reviewer is
-responsible for running the comprehensive project-wide verification (build, test, lint,
-type-check) after all implementation is merged. If batch verification fails, identify
-the failing bead(s) and re-spawn Worker(s) to fix. Do NOT proceed to full-review
-with a broken build.
+**After ALL per-bead reviews are done, Master spawns the `verifier` on the phase candidate
+(`PHASE-REVIEW:`) before the phase seats.** Workers only do best-effort verification on their
+changed files. The verifier is responsible for the comprehensive project-wide verification
+(build, test, lint, type-check). Do NOT proceed to the phase seats with a broken build.
 </HARD-GATE>
-
-After all per-bead reviews pass and before entering full-review mode:
 
 **Note:** If project memory is available in the spawn prompt (via `## Build Commands` section),
 use its `test`, `build`, and `lint` commands instead of guessing. This avoids wasted attempts
-with wrong commands and speeds up batch verification.
+with wrong commands.
 
 1. Run the project's full build+test suite (prefer project memory commands if available)
-2. Run lint and type-check if available (prefer project memory commands if available)
-3. If failures detected:
-   - Identify which bead's changes caused the failure
-   - Re-spawn Worker with failure context
-   - Re-review the fix
-   - Re-run batch verification
-   - Max 2 iterations, then escalate to user
-4. Report batch verification results to Master:
+2. Run lint and type-check if available
+3. Record every command as `<cmd> => exit <n>` in `Commands`. A handback with no such line is blocked
+4. If a command fails:
+   - Return `FINDINGS` with a `P1` for each failure, naming the bead(s) whose changes caused it
+   - Master resumes the responsible Worker(s) with `CHANGES_REQUESTED` and re-runs the seat (max 2 iterations, then escalate to the user)
+5. A criterion checked only by lint or syntax is not verified: list it under `Unchecked`
 
-```
-mcp__beads-village__msg(
-  subj="[BATCH VERIFY] <feature-name>: <PASS|FAIL>",
-  body="Batch verification complete.\n\nBuild: PASS|FAIL\nTests: <N> passed, <M> failed\nLint: PASS|FAIL\nType-check: PASS|FAIL\n\n<If FAIL: details of failures and responsible beads>",
-  to="master"
-)
-```
+No separate batch message subject exists. The handback is the report.
 
 ---
 
-## Full-Review Mode (Phase 6.5) — Feature-Level
+## Specialist Seats (Phase 6.5) — Feature-Level
 
-After all beads pass per-bead review AND batch merge verification passes, this mode
-runs a deep cross-cutting analysis. 4 phases, each using beads_village for state
-and coordination.
+After all per-bead reviews and batch verification are done, Master spawns the seats below. 4 steps.
+**Round risk** is the maximum bead risk of the phase.
+
+| Round risk | Seats | Batch verification |
+|------------|-------|--------------------|
+| all R0 | skipped; Master records `[ROUND-REVIEW] <slug> <k>` with `Reason:` | not required if no source changed, else `verifier` |
+| max R1 | `code-reviewer` (Code+Architecture) and `reviewer` `MODE: learnings` | `verifier` on the phase candidate |
+| R2 or R3 | `code-reviewer`, `security-reviewer`, `reviewer` `MODE: learnings` | `verifier` on the phase candidate |
 
 ### Tie-Breaking Protocol
 
-When specialist agents disagree on severity or verdict for the same finding,
-the Master aggregates using a most-severe-wins rule:
+When seats disagree on severity for the same finding, Master aggregates using a most-severe-wins rule:
 
 **Priority hierarchy (highest to lowest):**
 1. **Security+Tests** — Security and correctness findings take precedence
@@ -156,65 +190,26 @@ the Master aggregates using a most-severe-wins rule:
 3. **Learnings Synthesizer** — Pattern identification (lowest priority)
 
 **Aggregation rules:**
-- If ANY specialist returns a P1 finding, the aggregate verdict is FAIL
+- If ANY seat returns a P1 finding, the aggregate result is FINDINGS and Phase 7 is blocked until the P1 is fixed
 - Same code region, different severities → higher severity wins (P1 > P2 > P3)
-- Specialists disagree on whether something is a finding → higher-priority specialist decides
+- Seats disagree on whether something is a finding → higher-priority seat decides
 - Security P2 outranks Code+Architecture P2
 
-### Phase 1: Preparation
+### Step 1: Preparation
 
-Read all required context:
+Master puts in the prompt: CONTEXT.md decisions, plan.md, the phase diff (`git diff <pre-execution-commit>..HEAD`),
+and the list of closed beads. Seats read these; they do not call `ls` or `add`.
 
-```
-Read .oh-my-beads/history/<feature>/CONTEXT.md      # Locked decisions
-Read .oh-my-beads/plans/plan.md                      # Approved plan
-mcp__beads-village__ls(status="closed")              # All completed beads
-```
+### Step 2: Seat prompts
 
-Gather the git diff of all changes made during execution:
-```bash
-git diff <pre-execution-commit>..HEAD
-```
+Seat instructions: `skills/reviewer/references/review-agent-prompts.md` (Code+Architecture, Security+Tests,
+Learnings Synthesizer). Master pastes the shared context block and the lens prompt into each spawn.
+Code+Architecture and Security+Tests run in parallel. The Learnings Synthesizer runs after them and
+receives their findings in its prompt.
 
-### Phase 2: Specialist Review (3 Agents)
+### Step 3: Artifact Verification
 
-Reference: `skills/reviewer/references/review-agent-prompts.md`
-
-#### Step 2.1: Spawn Agents 1-2 in Parallel
-
-Each agent receives isolated context (git diff + CONTEXT.md + plan.md) and creates
-review beads via `mcp__beads-village__add()` for each finding.
-
-```
-Agent(
-  description="Code + Architecture review",
-  prompt="<shared-context-block>\n\n<agent-1-code-architecture-prompt>",
-  model="sonnet",
-  run_in_background=true
-)
-Agent(
-  description="Security + Tests review",
-  prompt="<shared-context-block>\n\n<agent-2-security-tests-prompt>",
-  model="sonnet",
-  run_in_background=true
-)
-```
-
-#### Step 2.2: Learnings Synthesizer (Agent 3, after 1-2 complete)
-
-Runs after agents 1-2 finish. Cross-references findings with learnings history.
-
-```
-Agent(
-  description="Learnings synthesis",
-  prompt="<shared-context-block>\n\n<agent-3-learnings-prompt>",
-  model="sonnet"
-)
-```
-
-### Phase 3: Artifact Verification
-
-3-level verification for every deliverable listed in CONTEXT.md and plan.md:
+3-level verification for every deliverable listed in CONTEXT.md and plan.md (done by the Code+Architecture seat):
 
 | Level | Check | How |
 |-------|-------|-----|
@@ -230,17 +225,13 @@ For each deliverable:
   - WIRED: YES/NO — <where it's integrated>
 ```
 
-Artifacts that fail SUBSTANTIVE or WIRED checks become P1 review beads.
+Artifacts that fail SUBSTANTIVE or WIRED checks are `P1` findings.
 
-### Phase 4: Summary and Gating
+### Step 4: Summary and Gating (Master)
 
-#### Step 4.1: Collect All Review Beads
-
-```
-mcp__beads-village__search(query="review", status="open")
-```
-
-#### Step 4.2: Classify Results
+Master collects the findings from the handbacks and creates the review beads from
+`skills/reviewer/references/review-bead-template.md` (`P1` = fix bead in the same round, `P2/P3` = follow-up beads).
+Seats do not call `add()`.
 
 ```markdown
 ## Full Review Summary
@@ -258,7 +249,7 @@ mcp__beads-village__search(query="review", status="open")
 <deliverable verification table with EXISTS/SUBSTANTIVE/WIRED results>
 
 ### Learnings Synthesis
-<summary from Agent 3>
+<summary from the Learnings Synthesizer>
 
 ### Gate Decision
 - P1 count: <N>
@@ -266,126 +257,145 @@ mcp__beads-village__search(query="review", status="open")
 - If P1 = 0: **CLEAR** — proceed to Phase 7
 ```
 
-#### Step 4.3: P1 Resolution Loop
+**P1 resolution loop (Master):** if P1 findings exist, resume or spawn Worker(s) to fix the P1 beads, run
+the per-bead review on each fix, close via `done()` after ACCEPT, and re-check. Max 2 iterations, then
+escalate to the user.
 
-If P1 findings exist:
-1. Spawn Worker(s) to fix P1 beads
-2. Re-run per-bead review on each fix
-3. Close P1 beads via `mcp__beads-village__done(id)`
-4. Re-check: `mcp__beads-village__search(query="review-p1", status="open")`
-5. Repeat until P1 count = 0 (max 2 iterations, then escalate to user)
+---
 
-Report to Master:
+## Validate Mode (Phase 4, `MODE: validate`)
+
+Used by the validating skill for the plan-checker and bead-reviewer seats. No `BEAD:` or `PHASE-REVIEW:`
+label. Mark each dimension `OK` or `ISSUE`, with severity P1 (blocking), P2 or P3 for each issue. Overall
+result `APPROVE` or `FINDINGS`. The handback has no `Bead:` or `Phase-Review:` line.
+
+---
+
+## Handback
+
+<HARD-GATE>
+**The last message of every Reviewer seat ends with this block.** A message without the header
+line is blocked once by the stop hook. `APPROVE` requires `Counts` with `P1=0`; `FINDINGS` requires
+`Counts`. A `verifier` seat requires at least one `<cmd> => exit <n>` line under `Commands`.
+</HARD-GATE>
+
 ```
-mcp__beads-village__msg(
-  subj="[FULL REVIEW] <feature-name>: <CLEAR|BLOCKED>",
-  body="Full review complete.\n\nP1: <N> (resolved: <N>)\nP2: <N>\nP3: <N>\nArtifacts: <N>/<total> verified (EXISTS/SUBSTANTIVE/WIRED)\nLearning candidates: <N>\n\nGate: <CLEAR|BLOCKED>",
-  to="master"
-)
+HANDBACK: Reviewer APPROVE|FINDINGS
+Feature: <slug>
+Bead: <id>                      # or: Phase-Review: <slug> <k>
+Candidate: <hash from the prompt, or unreported>
+Mandate: <your lens, one line>
+Counts: P1=<n> P2=<n> P3=<n>
+Findings:
+- P<n> <title>: trigger -> consequence -> evidence (file:line) -> counterevidence or unknown
+Commands:
+- <cmd> => exit <n>
+Checked: <what you verified>
+Unchecked: <what you did not>
+Unverifiable: <what cannot be verified from here>
+Assumptions: <list or none>
+Risks: <list or none>
+Dependencies: <list or none>
 ```
+
+Other results use the same header with these fields:
+- `HANDBACK: Reviewer REOPEN_REQUEST` — `Failed-Premise:`, `Consequence:`, `Evidence:`, `Decision-Needed:`
+- `HANDBACK: Reviewer DEPENDENCY_REQUEST` — `Owner:`, `Minimum-Interface:`, `Evidence:`
+- `HANDBACK: Reviewer BLOCKED` — `Missing:`, `Evidence:`, `Decision-Needed:`
+
+Probes write only in scratch and kill only PIDs you recorded. One bounded outcome per spawn.
 </Steps>
 
 <Tool_Usage>
-### Review Mode (per-bead)
+### Review Mode (per-bead seats)
 - **Read, Glob, Grep** — Read source code, search for patterns
 - **mcp__beads-village__show** — Read bead details
-- **mcp__beads-village__msg** — Report verdict to Master
+- **mcp__beads-village__msg** — Send `[APPROVE] <id>` or `[FINDINGS] <id>` (`to="all"`, `thread="<id>"`)
 - **Bash** — Read-only commands: tsc --noEmit, eslint, etc.
-- **NEVER:** Write, Edit, reserve, release, claim, done, Agent
+- **NEVER:** Write, Edit, Agent, add, assign, reserve, release, claim, done
 
-### Batch Merge Verification
+### Batch Verification (`verifier`)
 - **Bash** — Full build, test, lint, type-check commands
-- **mcp__beads-village__msg** — Report batch results to Master
 - **mcp__beads-village__show** — Read bead details to trace failures
-- **NEVER:** Write, Edit, reserve, release, claim, done
+- **NEVER:** Write, Edit, Agent, add, reserve, release, claim, done
 
-### Full-Review Mode (feature-level)
+### Specialist Seats (Phase 6.5)
 - **Read, Glob, Grep** — Read source code, diffs, artifacts
 - **Bash** — git diff, read-only build/lint checks
-- **mcp__beads-village__ls** — List closed/open beads
-- **mcp__beads-village__search** — Find review beads
-- **mcp__beads-village__add** — Create review finding beads (via specialist agents)
-- **mcp__beads-village__msg** — Report results to Master
-- **mcp__beads-village__show** — Read bead details
-- **Agent** — Spawn 3 specialist review agents (full-review mode ONLY)
-- **NEVER:** Write source code, Edit source code, reserve, release, claim
+- **NEVER:** Write source code, Edit source code, Agent, add, reserve, release, claim, done
 </Tool_Usage>
 
 <Examples>
 <Good>
 Reviewer (review mode) reads all modified files, checks each acceptance criterion with
-file:line evidence, finds one criterion not met, returns FAIL with specific required changes.
-Why good: Evidence-based, actionable feedback with citations.
+file:line evidence, finds one criterion not met, returns `FINDINGS` with `P1=1` and the required changes.
+Why good: Evidence-based, actionable feedback with citations; leaves the ruling to Master.
 </Good>
 
 <Good>
-Reviewer (full-review mode) spawns 2 specialist agents in parallel. Security+Tests agent
-finds an SQL injection vulnerability, creates a P1 review bead. Code+Architecture agent
-finds unused import, creates P3 bead. Learnings Synthesizer notes the SQL injection
-matches a known pattern from critical-patterns.md. Summary reports P1=1, P2=0, P3=1,
-gate=BLOCKED. Master spawns Worker to fix P1, re-reviews, P1 resolved, gate=CLEAR.
-Why good: Cross-cutting analysis catches issues per-bead review missed. 3 agents instead
-of 5 saves context while covering all dimensions.
+Master spawns two specialist seats in parallel for a R2 phase. The Security+Tests seat finds an
+SQL injection and returns `P1=1`. The Code+Architecture seat finds an unused import (`P3=1`).
+The Learnings Synthesizer notes the injection matches a known pattern from critical-patterns.md.
+Master creates a P1 fix bead and a P3 follow-up bead, the Worker fixes the P1, the per-bead review
+runs again, and the gate becomes CLEAR.
+Why good: Cross-cutting analysis catches issues per-bead review missed; seats only report, Master creates beads.
 </Good>
 
 <Good>
-After all per-bead reviews pass, Reviewer runs batch merge verification: `npm test` fails
-on 2 tests. Reviewer identifies the failing tests relate to bead bd-4's changes, re-spawns
-Worker with failure context, Worker fixes, re-review passes, batch verification passes.
-Why good: Full build+test at batch merge catches integration issues Workers' best-effort
-checks missed.
+After all per-bead reviews are done, Master spawns the `verifier` for the phase: `npm test => exit 1`
+on 2 tests. The verifier names bead bd-4 as the cause under `Findings`. Master resumes the Worker with
+`CHANGES_REQUESTED`, the review runs again, the verifier runs again.
+Why good: Full build+test at batch level catches integration issues Workers' best-effort checks missed.
 </Good>
 
 <Bad>
-Reviewer says "Looks good, PASS" without checking acceptance criteria.
+Reviewer says "Looks good" without checking acceptance criteria.
 Why bad: No evidence. Every criterion must be verified with file:line citation.
 </Bad>
 
 <Bad>
-Full-review spawns 5 separate agents for code-quality, architecture, security, test-coverage,
-and learnings — one per concern.
-Why bad: Must spawn exactly 3 consolidated agents. Code+Architecture is one agent,
-Security+Tests is one agent, Learnings Synthesizer is the third.
+A Reviewer calls `add()` for each finding, or spawns its own specialists.
+Why bad: Reviewers cannot spawn or create beads. Findings go in the handback; Master spawns and creates.
 </Bad>
 </Examples>
 
 <Escalation_And_Stop_Conditions>
-- Review mode: if a bead fails review twice, escalate to user (don't re-review indefinitely).
-- Batch merge verification: if failures persist after 2 fix iterations, escalate to user.
-- Full-review mode: if P1 findings remain after 2 fix iterations, escalate to user.
+- Review mode: if a bead has findings twice after CHANGES_REQUESTED, Master escalates to the user (don't re-review indefinitely).
+- Batch verification: if failures persist after 2 fix iterations, escalate to user.
+- Specialist seats: if P1 findings remain after 2 fix iterations, escalate to user.
 - If code has security vulnerabilities: always P1, cite specific concern.
-- Full-review mode: if more than 10 P1 findings, stop and escalate — systemic issue likely.
+- Specialist seats: if more than 10 P1 findings, stop and escalate — systemic issue likely.
 </Escalation_And_Stop_Conditions>
 
 <Final_Checklist>
 
-### Review Mode (per-bead)
+### Review Mode (per-bead seat)
 - [ ] All acceptance criteria verified with evidence
 - [ ] Code quality assessed with file:line citations
 - [ ] Scope adherence confirmed (no out-of-scope changes)
 - [ ] Locked decisions compliance checked
-- [ ] Verdict reported to Master with structured output
+- [ ] `[APPROVE]` or `[FINDINGS]` sent with the round and candidate from the prompt
+- [ ] Handback block ends the message, Counts match the findings
 
-### Batch Merge Verification
-- [ ] Full build+test suite run after all per-bead reviews pass
+### Batch Verification (`verifier`)
+- [ ] Full build+test suite run on the phase candidate
 - [ ] Lint and type-check run
+- [ ] Every command listed as `<cmd> => exit <n>`
 - [ ] All failures traced to responsible bead(s)
-- [ ] Results reported to Master
 
-### Full-Review Mode (feature-level)
-- [ ] All 3 specialist agents completed (Code+Architecture, Security+Tests, Learnings Synthesizer)
-- [ ] Tie-breaking protocol applied (most-severe-wins, Security+Tests > Code+Architecture > Learnings)
+### Specialist Seats (feature-level)
+- [ ] Seats for the round risk completed (Code+Architecture, Security+Tests, Learnings Synthesizer as required)
+- [ ] Tie-breaking protocol applied by Master (most-severe-wins, Security+Tests > Code+Architecture > Learnings)
 - [ ] Artifact verification (EXISTS / SUBSTANTIVE / WIRED) for all deliverables
-- [ ] All P1 findings resolved (or escalated)
-- [ ] P2/P3 findings tracked as beads_village issues
-- [ ] Learnings synthesizer ran and flagged compounding candidates
-- [ ] Gate decision reported to Master (CLEAR or BLOCKED)
+- [ ] Master created review beads from the findings; all P1 resolved (or escalated)
+- [ ] Learnings synthesizer flagged compounding candidates
+- [ ] Gate decision made by Master (CLEAR or BLOCKED)
 </Final_Checklist>
 
 <Advanced>
 ## Review Bead Template
 
-Reference: `skills/reviewer/references/review-bead-template.md`
+Reference: `skills/reviewer/references/review-bead-template.md` (Master creates the beads)
 
 Severity → Priority mapping:
 - P1 → pri=1, blocking — must fix before feature closes
@@ -395,13 +405,13 @@ Severity → Priority mapping:
 Tags: `review`, `review-p<N>`, `<source-agent>`, optional: `known-pattern`, `breaking-change`
 
 Source agent tags (consolidated):
-- `code-architecture` — from Code+Architecture agent
-- `security-tests` — from Security+Tests agent
+- `code-architecture` — from Code+Architecture seat
+- `security-tests` — from Security+Tests seat
 - `learnings-candidate` — from Learnings Synthesizer
 
-## Agent Isolation
+## Seat Isolation
 
-Each specialist agent receives ONLY:
+Each specialist seat receives ONLY:
 - Git diff of all changes
 - CONTEXT.md (locked decisions)
 - plan.md (stories and acceptance criteria)
@@ -409,24 +419,25 @@ Each specialist agent receives ONLY:
 They do NOT receive:
 - Scout or Architect conversation history
 - Session state or tracking files
-- Other agents' findings (except Agent 3 which sees the bead list)
+- Other seats' findings (except the Learnings Synthesizer, which gets the findings of the other two)
+- The Worker's claims or an expected outcome (neutral brief: outcome, candidate, mandate, facts, falsifiable questions)
 
 ## Relationship to Per-Bead Review
 
-| Aspect | Review Mode (per-bead) | Full-Review Mode (feature-level) |
+| Aspect | Review Mode (per-bead) | Specialist Seats (feature-level) |
 |--------|----------------------|-------------------------------|
-| When | After each Worker completes | After ALL per-bead reviews + batch verify pass |
-| Scope | Single bead | Entire feature (all beads) |
-| Agents | Single Reviewer | 3 specialist agents |
-| Output | PASS/MINOR/FAIL verdict | Review beads (P1/P2/P3) |
-| Gating | Bead-level (blocks done()) | Feature-level (blocks Phase 7) |
+| When | After each Worker completes, on a frozen candidate | After ALL per-bead reviews + batch verification |
+| Scope | Single bead | Entire phase (all beads) |
+| Seats | Chosen by risk (R1 `reviewer`; R2 + `verifier`; R3 + `security-reviewer`) | `code-reviewer`, `security-reviewer`, `reviewer` `MODE: learnings` |
+| Output | `APPROVE`/`FINDINGS` handback | `APPROVE`/`FINDINGS` handbacks; Master creates beads (P1/P2/P3) |
+| Gating | Bead-level (blocks `done()`) | Phase-level (blocks Phase 7, checked by the Phase 7 checklist) |
 | Code writing | Never | Never (Workers fix P1s) |
 
 ## Integration with Compounding
 
-The Learnings Synthesizer (Agent 3) creates `learnings-candidate` beads.
-The compounding skill (Phase 7) reads these candidates and promotes valuable
-findings to `.oh-my-beads/history/learnings/critical-patterns.md`.
+The Learnings Synthesizer lists `learnings-candidate` items in its handback; Master creates the beads.
+The compounding skill (Phase 7) reads these candidates and promotes valuable findings to
+`.oh-my-beads/history/learnings/critical-patterns.md`.
 
 This closes the flywheel: past learnings inform reviews → reviews create new
 learnings → promoted to critical-patterns.md → inform future reviews.

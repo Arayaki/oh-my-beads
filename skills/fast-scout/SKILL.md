@@ -3,7 +3,6 @@ name: fast-scout
 description: >-
   Rapid analysis scout for Mr.Fast mode — investigates codebase to identify
   root cause, affected files, and fix plan. Writes BRIEF.md for Executor.
-level: 2
 ---
 
 <Purpose>

@@ -14,10 +14,15 @@
  * Claude Code SessionStart input fields:
  *   - source: 'startup' | 'resume' | 'clear' | 'compact'
  *   - model, agent_type (optional)
+ *
+ * source === 'compact' is the post-compaction re-injection path (PreCompact output is
+ * discarded by Claude Code): checkpoint + last handoff + project memory + priority
+ * context + working memory are all injected here.
  */
 
-import { readFileSync, existsSync, readdirSync } from "fs";
-import { join } from "path";
+import { readFileSync, existsSync, readdirSync, mkdirSync, copyFileSync } from "fs";
+import { join, dirname } from "path";
+import { fileURLToPath } from "url";
 import { execFileSync } from "child_process";
 import { getSystemRoot, getProjectStateRoot, resolveHandoffsDir, ensureRuntimeDirs, readJsonSafe } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, hookOutput as _hookOutput } from "./helpers.mjs";
@@ -29,6 +34,24 @@ const PLUGIN_VERSION = "v1.3.0";
 const hookOutput = (additionalContext) => {
   _hookOutput("SessionStart", additionalContext);
 };
+
+/**
+ * Keep a stable copy of statusline.mjs in ${CLAUDE_PLUGIN_DATA} (survives plugin
+ * version bumps) so settings.json can point at `${CLAUDE_PLUGIN_DATA}/statusline.mjs`.
+ * statusline.mjs is self-contained (no sibling imports). Silent, best effort.
+ */
+function syncStatusline() {
+  const dataDir = process.env.CLAUDE_PLUGIN_DATA;
+  if (!dataDir) return;
+  try {
+    const src = join(dirname(fileURLToPath(import.meta.url)), "statusline.mjs");
+    const dest = join(dataDir, "statusline.mjs");
+    if (!existsSync(src)) return;
+    if (existsSync(dest) && readFileSync(dest).equals(readFileSync(src))) return;
+    mkdirSync(dataDir, { recursive: true });
+    copyFileSync(src, dest);
+  } catch { /* best effort */ }
+}
 
 function getLatestHandoff(handoffsDir) {
   try {
@@ -130,9 +153,11 @@ process.stdin.on("end", () => {
     // No input or invalid JSON — use defaults
   }
 
-  const cwd = data.cwd || data.directory || process.cwd();
+  const cwd = data.cwd || process.cwd();
   const source = data.source || "startup";
-  const sessionId = data.session_id || data.sessionId || process.env.CLAUDE_SESSION_ID || null;
+  const sessionId = data.session_id || null;
+
+  syncStatusline();
 
   // Auto-initialize runtime directories (system-level)
   try { ensureRuntimeDirs(cwd, sessionId); } catch { /* best effort */ }
@@ -228,6 +253,12 @@ process.stdin.on("end", () => {
   }
 
   parts.push(bannerLine);
+  // R-09: Master reads its session id and state dir from this line (used with state-bridge.cjs).
+  // SessionStart fires before the session is activated, so it is emitted for every session
+  // except an active Mr.Fast one.
+  if (sessionId && activeState?.mode !== "mr.fast") {
+    parts.push(`OMB-STATE: session_id=${sessionId} dir=${stateDir}`);
+  }
   parts.push(`Modes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'`);
 
   // Inject model config overrides if custom config exists

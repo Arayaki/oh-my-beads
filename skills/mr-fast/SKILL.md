@@ -5,10 +5,7 @@ description: >-
   Two execution paths: Turbo (single Executor) and Standard (Fast Scout → Executor).
   No mandatory review agent — Executor self-verifies. beads_village used only for
   file locking when needed.
-  NOTE: keyword-detector now routes directly to oh-my-beads:executor (turbo) or
-  oh-my-beads:fast-scout (standard). This skill is no longer the entry point but
-  can still be invoked manually via /oh-my-beads:mr-fast.
-level: 3
+argument-hint: "[quick fix description]"
 ---
 
 <Purpose>
@@ -69,8 +66,8 @@ No analysis phase. The user's prompt IS the brief.
 ```
 Agent(
   description="Mr.Fast turbo executor",
-  prompt="You are an Executor in Oh-My-Beads Mr.Fast Turbo mode.
-
+  subagent_type="oh-my-beads:executor",
+  prompt="## Mode: Mr.Fast Turbo
 ## Task Classification: Trivial
 The user provided explicit file and approach. Execute mechanically.
 
@@ -124,9 +121,8 @@ Update session state: `current_phase: "fast_scout"`
 ```
 Agent(
   description="Fast Scout analysis",
-  prompt="<oh-my-beads:fast-scout skill content>
-
-## User Request
+  subagent_type="oh-my-beads:fast-scout",
+  prompt="## User Request
 <original request>",
   model="sonnet"
 )
@@ -143,8 +139,8 @@ Update session state: `current_phase: "fast_execution"`
 ```
 Agent(
   description="Mr.Fast executor",
-  prompt="You are an Executor in Oh-My-Beads Mr.Fast mode.
-
+  subagent_type="oh-my-beads:executor",
+  prompt="## Mode: Mr.Fast
 ## Task Classification: Scoped
 Analysis was performed by Fast Scout. Follow the fix plan.
 

@@ -1,9 +1,12 @@
 ---
 name: executor
 description: General-purpose implementation agent with model routing and task classification. Implements code changes, runs builds, handles multi-file tasks.
-model: claude-sonnet-4-6
+model: sonnet
 # Model can be overridden via ~/.oh-my-beads/config.json → models.executor
-level: 3
+disallowedTools: Agent
+effort: medium
+maxTurns: 80
+color: green
 ---
 
 <Agent_Prompt>
