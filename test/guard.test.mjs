@@ -1605,7 +1605,7 @@ test("FU-G #18: a Peer cannot hide `br close` in a quoted command for tmux, at, 
 test("PR3-01: a Peer cannot run `br close` through `env -S`; plain env use stays allowed", () => {
   slpReset();
   for (const cmd of ["env -S 'br close b1'", "env -S\"br close b1\"", "env --split-string='br close b1'", "env -i -S 'br close b1'", "env -S \"br close b1\"", "env -S'br close b1'", "env --split-string 'br close b1'",
-    "env -iS 'br close b1'", "env -S 'FOO=1 br close b1'", "env -S 'br --json update b1 --status closed'", "env FOO=1 -S 'br close b1'", "/usr/bin/env -S 'br close b1'", "sudo env -S 'br close b1'", "env -S 'sh -c \"br close b1\"'", "env -S 'br create x'"]) {
+    "env -iS 'br close b1'", "env -S 'FOO=1 br close b1'", "env -S 'br --json update b1 --status closed'", "/usr/bin/env -S 'br close b1'", "sudo env -S 'br close b1'", "env -S 'sh -c \"br close b1\"'", "env -S 'br create x'"]) {
     assert(beadDenied(cmd), cmd);
   }
   for (const cmd of ["env -S 'br close b1'", "env --split-string='br close b1'"]) {
@@ -1630,6 +1630,57 @@ test("PR3-02: a Peer cannot schedule a script that runs `br close` with at/batch
     assert(!beadDenied(cmd), `allowed: ${cmd}`);
   }
   assert(denyText(pre("Bash", { command: "at -f safe.sh now" }, WORKER)) === "", "hook allowed: at -f safe.sh now");
+});
+
+// Pass 2 (PR3V-01..05): decided by how GNU env parses -S, not by a list of spellings. Each deny row was run with a fake `br` on PATH
+// against env 9.7 and printed the call (except `-i`, which empties PATH, and `at`, which is not run here).
+test("PR3V-01/02: env -S value attached or separate, any --split-string prefix, env escapes; ordinary env stays allowed", () => {
+  slpReset();
+  for (const cmd of ["env -Sbr close b1", "env -S\"br\" close b1", "env -S'br' close b1", "env -iSbr close b1", "env --split-string=br close b1", "env -Sbd close b1", "env -Sbr update b1 --status closed", "env -Sbr create x",
+    "env -Ssh evil.sh", "env -S'sh' evil.sh", "env -Sat -f evil.sh now", "env -S 'br\\_close\\_b1'", "env -S'br\\_close' b1", "env -S 'FOO=1\\_br\\_close\\_b1'", "env -S '\\_br close b1'", "env -S \"br\\_close\\_b1\"",
+    "env --split-str 'br close b1'", "env --split 'br close b1'", "env --s 'br close b1'", "env --s='br close b1'", "env --split='br close b1'", "env --spl=br close b1", "env --s br close b1",
+    "env -uX -S 'br close b1'", "env -C /tmp -S 'br close b1'", "env --chdir=/tmp --split 'br close b1'", "env --unset X --split-string='br close b1'", "env -a foo -S 'br close b1'", "env --block-signal -S 'br close b1'", "env -vS 'br close b1'",
+    "env -S br close b1", "env -S 'br' close b1", "env -S 'br close' b1", "nohup env -Sbr close b1", "timeout 5 env --split 'br close b1'", "command env -Sbr close b1", "xargs env -S 'br close b1'", "time env -Sbr close b1",
+    "env env -Sbr close b1", "env -i env -S 'br close b1'", "echo x | env -Sbr close b1", "true && env --s=br close b1", "env -S 'env -S \"br close b1\"'"]) {
+    assert(beadDenied(cmd), cmd);
+  }
+  for (const cmd of ["env -Sbr close b1", "env --split 'br close b1'", "env -S 'br\\_close\\_b1'"]) {
+    for (const who of [WORKER, VERIFIER]) assertContains(denyText(pre("Bash", { command: cmd }, who)), FUG_DENY, `${who.agent_type}: ${cmd}`);
+  }
+  // real env stops reading options at `FOO=1`, so this -S is an argument and env fails; and `b` + `r close b1` runs program `b`
+  for (const cmd of ["env FOO=1 npm test", "env", "env -S 'npm test'", "env -Snpm test", "env --split-string='npm test'", "env --s 'npm test'", "env FOO='br close b1' npm test", "env FOO='a b' npm test", "env -S 'br list'", "env -Sbr list",
+    "env -S 'echo br close'", "env -S'npm test' --grep 'br close'", "env -S 'npm test' 'a b'", "env -i PATH=/usr/bin npm test", "env -u X npm test", "env -C /tmp pwd", "env -0", "env | grep br", "env FOO=1 -S 'br close b1'", "env -S 'b' 'r close b1'"]) {
+    assert(!beadDenied(cmd), `allowed: ${cmd}`);
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `hook allowed: ${cmd}`);
+  }
+});
+
+test("PR3V-03/04: at/batch/crontab file is read behind a wrapper and in flag clusters ending in f", () => {
+  slpReset();
+  writeFileSync(join(TEMP_DIR, "evil.sh"), "br close b1\n");
+  writeFileSync(join(TEMP_DIR, "safe.sh"), "echo hi\n");
+  writeFileSync(join(TEMP_DIR, "evil.cron"), "* * * * * br close b1\n");
+  for (const cmd of ["sudo at -f evil.sh now", "nohup at -f evil.sh now", "timeout 5 at -f evil.sh now", "env at -f evil.sh now", "time batch -f evil.sh", "command at -f evil.sh now", "xargs at -f evil.sh now", "sudo -u me at -f evil.sh now",
+    "sudo at -mf evil.sh now", "env FOO=1 at -f evil.sh now", "nohup sudo at -vf evil.sh now", "sudo crontab evil.cron", "nohup crontab evil.cron", "sudo -u root crontab -u me evil.cron",
+    "at -mf evil.sh now", "at -vf evil.sh now", "at -mvf evil.sh now", "at -q a -mf evil.sh now", "at -mfevil.sh now", "batch -mf evil.sh", "at -t 203012312359 -f evil.sh", "echo 'br close b1' | sudo at now"]) {
+    assert(beadDenied(cmd), cmd);
+  }
+  for (const cmd of ["sudo at -f evil.sh now", "at -mf evil.sh now"]) assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), FUG_DENY, `hook: ${cmd}`);
+  for (const cmd of ["at -f safe.sh now", "at -mf safe.sh now", "sudo at -f safe.sh now", "nohup at -vf safe.sh now", "sudo crontab -l", "crontab -l", "crontab -e", "at -l", "atq", "at now <<< 'echo hi'", "apt install at"]) {
+    assert(!beadDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("PR3V-05: the Bash parse is linear in the number of tokens (nohup/env followed by 20000 quoted words)", () => {
+  slpReset();
+  for (const prog of ["nohup", "env", "sudo"]) {
+    const cmd = `${prog} ${"'a b' ".repeat(20000)}; br close b1`;
+    const t0 = Date.now();
+    const denied = beadDenied(cmd);
+    const ms = Date.now() - t0;
+    assert(denied, `${prog}: denied`);
+    assert(ms < 1500, `${prog}: ${ms} ms for a 120 KB command`);
+  }
 });
 
 // -- #19 .beads write targets --

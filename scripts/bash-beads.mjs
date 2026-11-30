@@ -139,7 +139,12 @@ export function tokenize(src, inners = []) {
     if (c === '"') {
       i++; has = true;
       while (i < src.length && src[i] !== '"') {
-        if (src[i] === "\\" && i + 1 < src.length) { tok += src[i + 1]; i += 2; continue; }
+        // In double quotes a backslash only escapes $ ` " \ and newline; `"br\_close"` keeps the backslash (env -S reads `\_`).
+        if (src[i] === "\\" && i + 1 < src.length) {
+          const n = src[i + 1];
+          if (n === "$" || n === "`" || n === '"' || n === "\\" || n === "\n") tok += n; else tok += "\\" + n;
+          i += 2; continue;
+        }
         tok += src[i++];
       }
       i++; continue;
@@ -220,25 +225,71 @@ function scanFile(path, out, depth, ctx, shellSyntax = true) {
 const STDIN_RUNNERS = new Set(["at", "batch", "crontab", "parallel"]);
 const STRING_RUNNERS = new Set(["tmux", "screen", "ssh", "mosh", "at", "batch", "su", "sg", "runuser", "parallel", "watch", "script", "flock", "systemd-run", "dtach", "abduco", "crontab"]);
 
+/**
+ * PR3V-01/02: the command line `env -S` builds, read the way GNU env parses its options. Options stop at the first
+ * word that is not an option (a `NAME=VAL` word too), so `env FOO=1 -S 'x'` is not an -S for env. -S takes its value
+ * attached (`-Sbr`) or as the next word, and `--split-string` is also matched by any prefix (`--s`, `--split`, `--s=...`).
+ * The value is split by env and the words after it are appended, so `br` and `close` can sit in different tokens.
+ * Returns `{ line, end }` (the command line text and the last token index it used) or `{ line: null, end }`.
+ */
+function envSplitLine(toks, i) {
+  let j = i + 1;
+  while (j < toks.length) {
+    const x = toks[j];
+    if (x === "--" || x === "-" || x[0] !== "-") break;
+    let value = null;
+    let end = j;
+    if (x.startsWith("--")) {
+      const eq = x.indexOf("=");
+      const name = x.slice(2, eq < 0 ? undefined : eq);
+      if (name && "split-string".startsWith(name)) {
+        if (eq < 0) { value = toks[j + 1] ?? ""; end = j + 1; } else value = x.slice(eq + 1);
+      } else if (eq < 0 && name && ["argv0", "unset", "chdir"].some((o) => o.startsWith(name))) j++;
+    } else {
+      for (let k = 1; k < x.length; k++) {
+        const c = x[k];
+        if (c === "S") {
+          if (k + 1 < x.length) value = x.slice(k + 1); else { value = toks[j + 1] ?? ""; end = j + 1; }
+          break;
+        }
+        if (c === "u" || c === "C" || c === "a") { if (k === x.length - 1) j++; break; }
+      }
+    }
+    if (value !== null) {
+      // env's own escapes: `\_` is a blank, `\c` ends the string.
+      let v = "";
+      for (let k = 0; k < value.length; k++) {
+        if (value[k] !== "\\" || k + 1 >= value.length) { v += value[k]; continue; }
+        const n = value[++k];
+        if (n === "c") break;
+        v += n === "_" ? " " : "\\" + n;
+      }
+      const rest = toks.slice(end + 1).map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`));
+      return { line: [v, ...rest].join(" "), end };
+    }
+    j++;
+  }
+  return { line: null, end: j - 1 };
+}
+
 function scanSegment(toks, out, depth, ctx) {
   // verbAfter[k]: some token at index >= k is a bead write verb (suffix scan, so the loop stays linear).
   const verbAfter = new Array(toks.length + 1).fill(false);
   for (let k = toks.length - 1; k >= 0; k--) verbAfter[k] = verbAfter[k + 1] || WRITE_VERB_RE.test(toks[k]);
   let wrapped = false;
+  let runnerSeen = false;
+  let envEnd = 0; // tokens before this index are env options and values, not commands
+  let schedDone = false;
   let head = null; // the ordinary program that heads this segment; after it only argument scanning remains
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     // #18: a quoted argument of a program that runs it (`tmux new -d 'br close b1'`, `at now <<< 'br close b1'`,
     // `ssh host 'cd x && br close b1'`) is a command line of its own.
     // Only after a program that runs its argument (STRING_RUNNERS); `echo 'br close'` and `npm test -- --grep 'br close'` stay allowed.
-    if (/\s/.test(t) && toks.slice(0, i).some((x) => STRING_RUNNERS.has(base(x)))) { scan(t, out, depth + 1, ctx); continue; }
-    // PR3-01: `env -S 'br close b1'`, `env -S"br close b1"`, `env --split-string='...'`: env splits the string and runs it.
-    // Only the -S value is a command line; `env FOO='a b' npm test` stays data.
-    if (/\s/.test(t) && toks.slice(0, i).some((x) => base(x) === "env")) {
-      const sv = /^(?:--split-string=|-[A-Za-z]*S)/.exec(t);
-      if (sv) { scan(t.slice(sv[0].length), out, depth + 1, ctx); continue; }
-      if (/^(?:--split-string|-[A-Za-z]*S)$/.test(toks[i - 1] ?? "")) { scan(t, out, depth + 1, ctx); continue; }
-    }
+    // PR3V-05: `runnerSeen` is kept while walking, so this stays linear (a `toks.slice(0, i).some(...)` per token was O(n^2)).
+    const runnerBefore = runnerSeen;
+    if (STRING_RUNNERS.has(base(t))) runnerSeen = true;
+    if (runnerBefore && /\s/.test(t)) { scan(t, out, depth + 1, ctx); continue; }
     if (/^[A-Za-z_]\w*=/.test(t)) continue; // env assignment prefix
     if (head === null && KEYWORDS.has(t)) continue;
     // A `-c 'cmd'` style option of any other program carries a nested command line (`su -c '...'`, `script -qc '...'`).
@@ -282,6 +333,12 @@ function scanSegment(toks, out, depth, ctx) {
       }
       return;
     }
+    if (head === null && b === "env" && i >= envEnd) {
+      // PR3-01, PR3V-01/02: the -S value (attached or separate, any `--split-string` prefix) plus the words after it is a command line.
+      const { line, end } = envSplitLine(toks, i);
+      envEnd = end + 1;
+      if (line !== null) { scan(line, out, depth + 1, ctx); return; }
+    }
     if (head === null && WRAPPERS.has(b)) { wrapped = true; continue; }
     const pk = PKG_RUNNERS.get(b);
     if (head === null && pk && toks[i + 1] && pk.includes(toks[i + 1])) { wrapped = true; i++; continue; }
@@ -291,19 +348,29 @@ function scanSegment(toks, out, depth, ctx) {
       return;
     }
     if (head === null) {
+      // PR3-02, PR3V-03/04: `at -f job.sh now`, `at -mf job.sh now`, `batch -f job.sh`, `crontab job.cron`, also behind a wrapper
+      // (`sudo at -f ...`): the job runs the file later, so read it like `bash job.sh`. Once per segment.
+      if (!schedDone && !t.startsWith("-") && (b === "at" || b === "batch" || b === "crontab")) {
+        schedDone = true;
+        ctx.full = true; // the job text may also come from stdin
+        let f = null;
+        for (let k = i + 1; k < toks.length && f === null; k++) {
+          const x = toks[k];
+          if (x === "--") break;
+          if (b === "crontab") { if (x === "-u") k++; else if (!x.startsWith("-")) f = x; continue; }
+          if (!x.startsWith("-") || x.startsWith("--")) continue;
+          // at's option letters; -f takes the file, -q and -t take a value (attached or next word)
+          for (let c = 1; c < x.length; c++) {
+            if (x[c] === "f") { f = c + 1 < x.length ? x.slice(c + 1) : toks[k + 1] ?? null; break; }
+            if (x[c] === "q" || x[c] === "t" || x[c] === "u") { if (c + 1 === x.length) k++; break; }
+          }
+        }
+        if (f && f !== "-") scanFile(f, out, depth, ctx);
+      }
       if (wrapped || t.startsWith("-")) continue; // wrapper options and their values: keep looking
       // An ordinary program. A path (`./x.sh`, `/tmp/x`) is a script to read (RR2-05).
       if (TEXT_CMDS.has(b)) return;
       if (STDIN_RUNNERS.has(b)) ctx.full = true; // #18: `echo 'br close b1' | at now` runs text from stdin: look at the whole command
-      // PR3-02: `at -f job.sh now`, `at now + 1 minute -f job.sh`, `batch -f job.sh`, `crontab job.cron` run a file later: read it like `bash job.sh`.
-      if (b === "at" || b === "batch" || b === "crontab") {
-        const a = toks.slice(i + 1);
-        const k = b === "crontab" ? a.findIndex((x, j) => !x.startsWith("-") && a[j - 1] !== "-u") : a.findIndex((x) => /^-f/.test(x));
-        if (k >= 0) {
-          const f = b === "crontab" ? a[k] : a[k].length > 2 ? a[k].slice(2) : a[k + 1];
-          if (f && f !== "-") scanFile(f, out, depth, ctx);
-        }
-      }
       if (/\//.test(t)) scanFile(t, out, depth, ctx);
       head = b; // RR2-04: any other program may wrap a bead CLI in its arguments (`flock f br close`, `yarn br close`).
       continue;
