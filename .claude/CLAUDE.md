@@ -130,7 +130,7 @@ Additional state files (system-level):
 
 Mr.Beads session directory `sessions/{sessionId}/` (hook-owned: the enforcer denies `Write`/`Edit`/`MultiEdit` there for every role, and a subagent's `Bash` that writes there or runs `state-bridge.cjs write|clear`; `state-bridge.cjs write` ignores `mode`/`active` in `--data` unless `--allow-mode`. The Bash check is a guard for an honest model, not a sandbox; Master updates `session.json` with `state-bridge.cjs`):
 - `reviews/{bead-id}.json` — per-bead review state: plan, seats returned, frozen candidate hash, decision, void flag, AP flags (`scripts/review-state.mjs`; the hash of a reserved directory lists files with `git ls-files -co --exclude-standard`, and falls back to a static skip list outside a git work tree)
-- `hook-health.json` — `msg_seen` counter (done gate warns instead of denying when no `msg` was ever seen), polling counter
+- `hook-health.json` — `msg_seen` counter (done gate warns instead of denying when no `msg` was ever seen), polling counter, `seq` and `rounds[k].review|close` (BUG-4)
 - `supervisor.json` (runs, plus a 60 s cache of an ok pre-flight), `supervisor/{n}.facts.json|pid|log`, `supervisor/{n}/transcripts/` (copies of the run's `.jsonl` transcripts, the only `--add-dir` the headless Supervisor gets) — Supervisor runs started by `scripts/supervisor-launch.mjs`; `node scripts/supervisor-launch.mjs --reserve --state-dir <S>` takes the next report number under the lock
 - Reports go to `{cwd}/.oh-my-beads/history/{feature}/supervisor-{n}.md`
 - `session-start.mjs` adds the line `OMB-STATE: session_id=<id> dir=<S>` so Master can pass `--session-id` to `state-bridge.cjs`
@@ -257,7 +257,7 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 Run tests: `npm test` (runs every `test/*.test.mjs` and `test/run-tests.mjs` in parallel through `test/run-all.mjs`, about 100 s). One file: `node test/<file>`.
 
-585 tests in 5 files (`run-tests.mjs` 388, `guard.test.mjs` 133, `supervisor.test.mjs` 28, `e2e-fix.test.mjs` 28, `docs.test.mjs` 8). The SLP entries below now live in `guard.test.mjs` and `supervisor.test.mjs`. Suites:
+616 tests in 7 files (`run-tests.mjs` 388, `guard.test.mjs` 133, `supervisor.test.mjs` 28, `e2e-fix.test.mjs` 28, `docs.test.mjs` 8, `g3-residuals.test.mjs` 12, `h-residuals.test.mjs` 19). The SLP entries below now live in `guard.test.mjs` and `supervisor.test.mjs`. Suites:
 - keyword-detector (10 tests): keyword detection, informational filtering (±80 char window), cancel with signal file, CC prompt field
 - persistent-mode (15 tests): block/allow, circuit breaker, staleness, CC-format stop hook, cancel signal TTL, awaiting_confirmation
 - post-tool-verifier (8 tests): failure detection (word-boundary patterns), file tracking, counters
@@ -329,6 +329,8 @@ Run tests: `npm test` (runs every `test/*.test.mjs` and `test/run-tests.mjs` in 
 - SLP Supervisor: gate handshake, pre-flight, timeout kill, report-number reuse, round-close launch, recursion guard, session-end kill
 - Follow-up guard tests (`FU-G`): `masterScope`, git-based candidate hash, `Monitor`, Peer `sync`/`doctor`, quoted runner commands, `.beads` write targets, read-only `br` groups
 - E2E-1 fixes (`e2e-fix.test.mjs`): B1 resume after SessionEnd, B2 failure detector, B4 banner version, B5-B8, resume x `masterScope` seam
+- Guard residuals (`g3-residuals.test.mjs`): F1 env -S line breaks, F2 `crontab --`, PR3V-06 `< file`, PR3-04 git alias, PR3-05 read-only br, PR3-06 symlink path, B1 warning, Monitor pin
+- Flow residuals (`h-residuals.test.mjs`): BUG-2 negated keyword, BUG-3 seat verdict via SendMessage, BUG-4 `[ROUND-REVIEW]` order and no-hook-record warning, BUG-5 session tracking, PR3-03 `${CLAUDE_SKILL_DIR}`, doctor Step B1
 - Skill docs (`docs.test.mjs`): master size and references, R0 spike path, doctor checks, no legacy state path
 
 ### Adding a New Agent
