@@ -129,7 +129,10 @@ const EXPECTATIONS = {
           // PR-19: a Worker that hands back BLOCKED or REOPEN_REQUEST may have written nothing.
           const hb = parseHandback(ctx?.lastMessage);
           if (hb && hb.result !== "DONE") return true;
-          const trackingFile = resolveStateFile(dir, "tool-tracking.json");
+          // BUG-5: the tracker writes tool-tracking.json into the session state dir, so read it there.
+          // shortcut: the tracker is session-wide, not per agent. A second Worker passes when the first
+          // one wrote files. Upgrade by recording the agent id per modified file.
+          const trackingFile = ctx?.stateDir ? join(ctx.stateDir, "tool-tracking.json") : resolveStateFile(dir, "tool-tracking.json");
           const tracking = safeReadJson(trackingFile);
           return tracking?.files_modified?.length > 0;
         },
@@ -409,6 +412,7 @@ process.stdin.on("end", () => {
     const verification = verifyDeliverables(directory, role, agentId, featureSlug, {
       lastMessage: data.last_assistant_message,
       transcriptPath: data.agent_transcript_path,
+      stateDir,
     });
     for (const check of verification.checks.filter(c => !c.passed)) {
       warnings.push(`Deliverable check failed: ${check.name} (${check.detail})`);

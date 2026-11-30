@@ -103,18 +103,26 @@ function readSession(directory) {
   return readJSON(join(directory, ".oh-my-beads", "state", "session.json"));
 }
 
-function readSubagentTracking(directory) {
-  const systemPath = join(getProjectStateRoot(directory), "subagent-tracking.json");
-  const result = readJSON(systemPath);
-  if (result) return result;
-  return readJSON(join(directory, ".oh-my-beads", "state", "subagent-tracking.json"));
+// BUG-5: the trackers write into projects/{hash}/sessions/{session_id}/ when the hook input has a
+// session_id, so read there first, then the project-level file, then the legacy dir.
+function readTracking(directory, sessionId, filename) {
+  const root = getProjectStateRoot(directory);
+  const paths = [];
+  if (sessionId) paths.push(join(root, "sessions", String(sessionId), filename));
+  paths.push(join(root, filename), join(directory, ".oh-my-beads", "state", filename));
+  for (const p of paths) {
+    const r = readJSON(p);
+    if (r) return r;
+  }
+  return null;
 }
 
-function readToolTracking(directory) {
-  const systemPath = join(getProjectStateRoot(directory), "tool-tracking.json");
-  const result = readJSON(systemPath);
-  if (result) return result;
-  return readJSON(join(directory, ".oh-my-beads", "state", "tool-tracking.json"));
+function readSubagentTracking(directory, sessionId) {
+  return readTracking(directory, sessionId, "subagent-tracking.json");
+}
+
+function readToolTracking(directory, sessionId) {
+  return readTracking(directory, sessionId, "tool-tracking.json");
 }
 
 function formatMode(mode) {
@@ -314,7 +322,7 @@ function buildStatus(session, stdin, directory) {
   if (sessionEl) elements.push(sessionEl);
 
   // Active agents
-  const tracking = readSubagentTracking(directory);
+  const tracking = readSubagentTracking(directory, stdin?.session_id);
   const agentsEl = renderAgents(tracking);
   if (agentsEl) elements.push(agentsEl);
 
@@ -325,7 +333,7 @@ function buildStatus(session, stdin, directory) {
   }
 
   // Files modified
-  const toolTracking = readToolTracking(directory);
+  const toolTracking = readToolTracking(directory, stdin?.session_id);
   const filesEl = renderFilesModified(toolTracking);
   if (filesEl) elements.push(filesEl);
 

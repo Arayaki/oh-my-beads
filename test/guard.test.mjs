@@ -1149,6 +1149,8 @@ function stop(role, text, extra = {}) {
 const stopBlocked = (r) => { const p = parseOutput(r.output); return p?.decision === "block" ? p.reason : ""; };
 function slpStopSetup() {
   slpReset();
+  // BUG-5: stop() sends no session_id, so the state dir is the project root and this is the file the check reads.
+  // The session-scoped case (sessions/<id>/tool-tracking.json) is covered in test/h-residuals.test.mjs.
   writeFileSync(join(STATE_DIR, "tool-tracking.json"), JSON.stringify({ files_modified: ["src/a.txt"], failures: [], tool_count: 1 }));
 }
 
@@ -1177,7 +1179,7 @@ test("W1: result sets per disposition (Reviewer APPROVE/FINDINGS only; others DO
 });
 
 test("PR-19: a Worker handing back REOPEN_REQUEST or BLOCKED without writing is not blocked; DONE without writes still is", () => {
-  slpReset(); // no tool-tracking.json: the Worker wrote nothing
+  slpReset(); // no tool-tracking.json in the state dir (no session_id: the project root): the Worker wrote nothing
   assertContains(stopBlocked(stop("worker", HB_ENG())), "Tool tracking shows file modifications", "control: DONE without writes");
   assert(stopBlocked(stop("worker", HB_ENG().replace("Engineer DONE", "Engineer REOPEN_REQUEST"))) === "", "REOPEN_REQUEST");
   assert(stopBlocked(stop("worker", HB_ENG().replace("Engineer DONE", "Engineer BLOCKED"))) === "", "BLOCKED");
