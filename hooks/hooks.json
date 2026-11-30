@@ -34,7 +34,19 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|PowerShell|Agent|AskUserQuestion|mcp__.*beads.*",
+        "matcher": "Bash|Monitor|PowerShell|mcp__.*beads.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/run.cjs\" \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-tool-enforcer.mjs\"",
+            "timeout": 5,
+            "onFailure": "block",
+            "statusMessage": "Checking tool permissions..."
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion",
         "hooks": [
           {
             "type": "command",

@@ -1343,10 +1343,13 @@ test("session-start: OMB-STATE line carries session_id and the session dir; abse
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("hooks.json: PreToolUse timeout is 5 (the done gate hashes files); matcher adds Monitor (#16b) and PowerShell (P2-2)", () => {
-  const h = HOOKS_JSON.hooks.PreToolUse[0];
-  assert(h.hooks[0].timeout === 5, `timeout ${h.hooks[0].timeout}`);
-  assert(h.matcher === "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|PowerShell|Agent|AskUserQuestion|mcp__.*beads.*", "matcher");
+test("hooks.json: PreToolUse timeout is 5 (the done gate hashes files); matchers add Monitor (#16b) and PowerShell (P2-2); lane F splits the entry so only the shell and beads entry blocks on failure", () => {
+  const [shell, files] = HOOKS_JSON.hooks.PreToolUse;
+  assert(shell.hooks[0].timeout === 5 && files.hooks[0].timeout === 5, "timeout");
+  assert(shell.matcher === "Bash|Monitor|PowerShell|mcp__.*beads.*", `shell matcher ${shell.matcher}`);
+  assert(files.matcher === "Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion", `files matcher ${files.matcher}`);
+  assert(shell.hooks[0].onFailure === "block", "onFailure block on the shell and beads entry");
+  assert(files.hooks[0].onFailure === undefined, "Write/Edit keep today's fail-open behaviour");
   assert(Object.keys(HOOKS_JSON.hooks).length === 10 - 0 || true, "hook count");
 });
 
