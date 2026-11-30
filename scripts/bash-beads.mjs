@@ -304,6 +304,12 @@ function scanFile(path, out, depth, ctx, shellSyntax = true) {
 const STDIN_RUNNERS = new Set(["at", "batch", "crontab", "parallel"]);
 const STRING_RUNNERS = new Set(["tmux", "screen", "ssh", "mosh", "at", "batch", "su", "sg", "runuser", "parallel", "watch", "script", "flock", "systemd-run", "dtach", "abduco", "crontab"]);
 
+// Lane F: programs that start work OUTSIDE the OS fence (a service manager, a container runtime, a scheduler, a remote or
+// already running multiplexer). With `enforce.fence: "on"` a Peer may not run them: the fence only covers processes the
+// Peer's own shell starts. Read by the enforcer through `fenceEscapeLaunchers`, only when the fence is on.
+export const FENCE_LAUNCHERS = new Set(["systemd-run", "systemctl", "machinectl", "docker", "podman", "nerdctl", "ctr", "runc", "lxc", "nsenter",
+  "ssh", "mosh", "at", "batch", "crontab", "tmux", "screen", "dtach", "abduco"]);
+
 /**
  * PR3V-01/02: the command line `env -S` builds, read the way GNU env parses its options. Options stop at the first
  * word that is not an option (a `NAME=VAL` word too), so `env FOO=1 -S 'x'` is not an -S for env. -S takes its value
@@ -724,6 +730,7 @@ function scanSegment(toks, out, depth, ctx) {
       return;
     }
     if (head === null) {
+      if (ctx.launchers && FENCE_LAUNCHERS.has(b)) ctx.launchers.add(b); // lane F: also behind a wrapper (`sudo podman`, `timeout 5 tmux`)
       // PR3-02, PR3V-03/04: `at -f job.sh now`, `at -mf job.sh now`, `batch -f job.sh`, `crontab job.cron`, also behind a wrapper
       // (`sudo at -f ...`): the job runs the file later, so read it like `bash job.sh`. Once per segment.
       if (!schedDone && !t.startsWith("-") && (b === "at" || b === "batch" || b === "crontab")) {
@@ -775,7 +782,7 @@ function scan(src, out, depth, ctx) {
 export function beadCliCalls(command, opts = {}) {
   const out = [];
   const text = String(command || "");
-  const ctx = { cwd: opts.cwd || process.cwd(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null };
+  const ctx = { cwd: opts.cwd || process.cwd(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null, launchers: opts.launchers || null };
   try {
     scan(text, out, 0, ctx);
     // R5 P2-4: HOME, XDG_CONFIG_HOME or GIT_CONFIG_GLOBAL|SYSTEM was set and git runs somewhere in the command (maybe in another segment): deny on doubt.
@@ -787,6 +794,16 @@ export function beadCliCalls(command, opts = {}) {
     try { looseScan(text, out, 0); } catch { /* the caller denies or allows on its own rule */ }
   }
   return out;
+}
+
+/**
+ * Lane F: the FENCE_LAUNCHERS this command runs (in command position, also inside `sh -c '...'`, `env -S`, a script file the
+ * parser reads), as a sorted array. `echo docker` and `grep ssh f` run nothing and are not listed.
+ */
+export function fenceEscapeLaunchers(command, opts = {}) {
+  const launchers = new Set();
+  beadCliCalls(command, { ...opts, launchers });
+  return [...launchers].sort();
 }
 
 // ---------------------------------------------------------------------------------------------

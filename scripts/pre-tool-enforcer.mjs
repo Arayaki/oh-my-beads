@@ -43,8 +43,7 @@ import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "
 import { getEnforceConfig, getSupervisorConfig } from "./config.mjs";
 import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "./review-state.mjs";
 import { gateCheck } from "./supervisor-launch.mjs";
-import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget } from "./bash-beads.mjs";
-import * as BASH_BEADS from "./bash-beads.mjs"; // fenceEscapeLaunchers comes with f-bash-beads.patch (lane G4 owns the file); absent = no launcher deny
+import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget, fenceEscapeLaunchers } from "./bash-beads.mjs";
 import { fenceTargets, probeFence, wrapFence } from "./fence.mjs";
 
 // --- Role Restrictions ---
@@ -528,7 +527,7 @@ function fenceStep(data, toolName) {
   if (!sessionContext(data).beads) return null;
   const cwd = data.cwd || process.cwd();
   // The fence covers what the Peer's own shell starts, not a service manager, container runtime, scheduler or remote shell.
-  const escapes = typeof BASH_BEADS.fenceEscapeLaunchers === "function" ? BASH_BEADS.fenceEscapeLaunchers(command, { cwd }) : [];
+  const escapes = fenceEscapeLaunchers(command, { cwd });
   if (escapes.length) {
     return { type: "deny", reason: `FENCE: a Peer may not run ${escapes.join(", ")} while enforce.fence is on: it starts work outside the fence (.beads and the OMB state root would be writable there)` };
   }

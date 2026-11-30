@@ -3,13 +3,13 @@
 /**
  * oh-my-beads tests for lane F of the fix-all round: the opt-in OS fence for a Peer's Bash (`enforce.fence`),
  * `onFailure: "block"` on the shell/beads PreToolUse entry, the plugin manifest hosts, the Stop hook audit (Claude Code 2.1.326),
- * the worker/doctor/setup notes, and the launcher patch for scripts/bash-beads.mjs (f-bash-beads.patch, applied by the integrator).
+ * the worker/doctor/setup notes, and the launcher deny (fenceEscapeLaunchers in scripts/bash-beads.mjs).
  * Every test here fails on origin/feat/fa-e. Tests that run the real fence skip with a named reason when no fence can start here.
  *
  * Usage: node test/f-fence.test.mjs
  */
 
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, copyFileSync, chmodSync, readdirSync } from "fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { tmpdir } from "os";
 import { spawnSync, execFileSync } from "child_process";
@@ -244,9 +244,9 @@ test("hooks.json: the PreToolUse entry for Bash|Monitor and the beads tools has 
   assert(files.hooks[0].onFailure === undefined, "no onFailure on Write/Edit");
 });
 
-test("plugin.json declares the network host of the beads-village server (npx)", () => {
+test("plugin.json declares the network hosts of the beads-village server (npm, and GitHub for the pinned fork)", () => {
   const p = JSON.parse(readFileSync(join(ROOT, ".claude-plugin", "plugin.json"), "utf8"));
-  assert(Array.isArray(p.network?.hosts) && p.network.hosts.includes("registry.npmjs.org"), JSON.stringify(p.network));
+  assert(Array.isArray(p.network?.hosts) && p.network.hosts.includes("registry.npmjs.org") && p.network.hosts.includes("github.com") && p.network.hosts.includes("codeload.github.com"), JSON.stringify(p.network));
 });
 
 test("session-start: with enforce.fence on it says whether the fence can start", () => {
@@ -312,52 +312,33 @@ test("doctor reports fence: on/off/unavailable by running the fence; setup offer
   assert(/always asked first|asking first|ask/i.test(s.slice(s.indexOf("### B7."))), "asks first");
 });
 
-// ---------------------------------------------------------------- launcher patch (bash-beads.mjs belongs to lane G4)
+// ---------------------------------------------------------------- launcher deny (fenceEscapeLaunchers in scripts/bash-beads.mjs)
+// No skip path: the function is a named import of the enforcer, so deleting it fails the build.
 
-const PATCH = join(ROOT, ".oh-my-beads", "history", "fix-all", "f-bash-beads.patch");
-const mainBB = await import("../scripts/bash-beads.mjs");
+const BB = await import("../scripts/bash-beads.mjs");
 
-/** A bash-beads.mjs with fenceEscapeLaunchers: the real one when the patch is already in, else a temp copy with the patch applied. */
-async function patchedBashBeads() {
-  if (typeof mainBB.fenceEscapeLaunchers === "function") return { mod: mainBB, how: "already applied" };
-  if (!existsSync(PATCH)) return { skip: `patch file not found at ${PATCH} (it lives in the main checkout, not on the branch)` };
-  const dir = mkdtempSync(join(SCRATCH, "patched-"));
-  mkdirSync(join(dir, "scripts"), { recursive: true });
-  for (const f of readdirSync(SCRIPTS_DIR)) if (f.endsWith(".mjs") || f.endsWith(".cjs")) copyFileSync(join(SCRIPTS_DIR, f), join(dir, "scripts", f));
-  const r = spawnSync("git", ["apply", "--directory", ".", PATCH], { cwd: dir, encoding: "utf8" });
-  if (r.status !== 0) return { skip: `the patch does not apply to this bash-beads.mjs (regenerate it): ${r.stderr.trim().slice(0, 200)}` };
-  return { mod: await import(join(dir, "scripts", "bash-beads.mjs")), how: "applied to a temp copy" };
-}
-const P = await patchedBashBeads();
-
-if (P.skip) console.log(`  SKIP launcher patch tests: ${P.skip}`);
-else {
-  test(`launcher patch (${P.how}): systemd-run, docker, podman, nsenter, ssh and the schedulers are found in command position, also nested`, () => {
-    const f = (c) => P.mod.fenceEscapeLaunchers(c, { cwd: TEMP_DIR });
-    const cases = {
-      "systemd-run --user touch .beads/x": "systemd-run", "docker run -v $PWD:/w alpine sh": "docker", "sudo podman run x": "podman",
-      "nsenter -t 1 -m sh": "nsenter", "ssh localhost 'touch .beads/x'": "ssh", "sh -c 'systemd-run --user id'": "systemd-run",
-      "env -S 'docker ps'": "docker", "FOO=1 timeout 5 tmux new -d x": "tmux", "echo hi | at now": "at", "/usr/bin/docker ps": "docker",
-    };
-    for (const [c, want] of Object.entries(cases)) assert(f(c).includes(want), `${c} => ${JSON.stringify(f(c))}`);
-    for (const c of ["echo docker", "grep -r ssh src", "git log --grep ssh", "npm test", "ls .beads", "cat notes-about-podman.md"]) assert(f(c).length === 0, `${c} => ${JSON.stringify(f(c))}`);
-  });
-  test(`launcher patch (${P.how}): beadCliCalls is unchanged (the new option is off unless asked)`, () => {
-    assert(P.mod.beadCliCalls("br close b1", { cwd: TEMP_DIR }).length === 1, "close found");
-    assert(P.mod.beadCliCalls("docker run x", { cwd: TEMP_DIR }).length === 0, "no bead call");
-  });
-}
-
-if (typeof mainBB.fenceEscapeLaunchers === "function") {
-  test("fence on + launcher patch: a Peer's docker/systemd-run/ssh/nsenter/podman call is denied (they run outside the fence)", () => {
-    slpReset(FENCE_ON);
-    for (const c of ["docker run alpine sh", "systemd-run --user touch .beads/x", "ssh localhost id", "nsenter -t 1 -m sh", "sudo podman run x"]) {
-      assertContains(denyText(pre("Bash", { command: c }, WORKER, BR_ENV)), "FENCE", c);
-    }
-    slpReset();
-    assert(denyText(pre("Bash", { command: "docker ps" }, WORKER, BR_ENV)) === "", "off: not denied");
-  });
-} else console.log("  SKIP enforcer launcher deny: scripts/bash-beads.mjs has no fenceEscapeLaunchers yet (apply f-bash-beads.patch)");
+test("launchers: systemd-run, docker, podman, nsenter, ssh and the schedulers are found in command position, also nested", () => {
+  const f = (c) => BB.fenceEscapeLaunchers(c, { cwd: TEMP_DIR });
+  const cases = {
+    "systemd-run --user touch .beads/x": "systemd-run", "docker run -v $PWD:/w alpine sh": "docker", "sudo podman run x": "podman",
+    "nsenter -t 1 -m sh": "nsenter", "ssh localhost 'touch .beads/x'": "ssh", "sh -c 'systemd-run --user id'": "systemd-run",
+    "env -S 'docker ps'": "docker", "FOO=1 timeout 5 tmux new -d x": "tmux", "echo hi | at now": "at", "/usr/bin/docker ps": "docker",
+  };
+  for (const [c, want] of Object.entries(cases)) assert(f(c).includes(want), `${c} => ${JSON.stringify(f(c))}`);
+  for (const c of ["echo docker", "grep -r ssh src", "git log --grep ssh", "npm test", "ls .beads", "cat notes-about-podman.md"]) assert(f(c).length === 0, `${c} => ${JSON.stringify(f(c))}`);
+});
+test("launchers: beadCliCalls is unchanged (the collector is off unless asked)", () => {
+  assert(BB.beadCliCalls("br close b1", { cwd: TEMP_DIR }).length === 1, "close found");
+  assert(BB.beadCliCalls("docker run x", { cwd: TEMP_DIR }).length === 0, "no bead call");
+});
+test("fence on: a Peer's docker/systemd-run/ssh/nsenter/podman call is denied (they run outside the fence)", () => {
+  slpReset(FENCE_ON);
+  for (const c of ["docker run alpine sh", "systemd-run --user touch .beads/x", "ssh localhost id", "nsenter -t 1 -m sh", "sudo podman run x"]) {
+    assertContains(denyText(pre("Bash", { command: c }, WORKER, BR_ENV)), "FENCE", c);
+  }
+  slpReset();
+  assert(denyText(pre("Bash", { command: "docker ps" }, WORKER, BR_ENV)) === "", "off: not denied");
+});
 
 rmSync(SCRATCH, { recursive: true, force: true });
 finish();
