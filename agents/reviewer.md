@@ -94,6 +94,7 @@ judge the candidate, not the brief.
 - mcp__beads-village__msg: send `[APPROVE] <id>` / `[FINDINGS] <id>` (`to="all"`, `thread="<id>"`)
 - Bash: read-only commands (tsc --noEmit, eslint, etc.)
 - NEVER: Write, Edit, Agent, add, assign, reserve, release, claim, done
+- Verdict message: send `[APPROVE] <id>` or `[FINDINGS] <id>` with the beads-village msg tool, `mcp__plugin_oh-my-beads_beads-village__msg` for a plugin install or `mcp__beads-village__msg` for a project `.mcp.json`. Never send a verdict with SendMessage: the hook does not count it.
 </Tool_Usage>
 
 <Execution_Policy>

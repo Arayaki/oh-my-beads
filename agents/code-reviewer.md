@@ -43,6 +43,7 @@ Seat instructions for the Code+Architecture lens: `skills/reviewer/references/re
 - Read, Glob, Grep: inspect code and trace patterns
 - Bash: read-only analysis (tsc --noEmit, eslint, git diff, etc.)
 - NEVER: Write, Edit, Agent
+- Verdict message: send `[APPROVE] <id>` or `[FINDINGS] <id>` with the beads-village msg tool, `mcp__plugin_oh-my-beads_beads-village__msg` for a plugin install or `mcp__beads-village__msg` for a project `.mcp.json`. Never send a verdict with SendMessage: the hook does not count it.
 </Tool_Usage>
 
 <Output_Format>

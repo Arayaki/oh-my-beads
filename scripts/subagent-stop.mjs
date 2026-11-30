@@ -295,6 +295,26 @@ function recordHandbackFacts(stateDir, hb) {
   });
 }
 
+/**
+ * BUG-3: a seat that hands back for a bead whose plan names it, but whose verdict never reached
+ * reviews/<bead>.json this round, most likely sent it with SendMessage. Block once (stop_hook_active
+ * ends the loop) and say which tool to use. Without `Bead:` (validate, batch, phase reviews) or
+ * without a plan naming the seat there is nothing to check.
+ */
+function missingSeatVerdict(stateDir, role, hb) {
+  if (hb.disposition !== "Reviewer" || !REVIEWER_ROLES.has(role)) return [];
+  if (hb.result !== "APPROVE" && hb.result !== "FINDINGS") return [];
+  const bead = hb.field("Bead");
+  if (!bead) return [];
+  const rec = readReview(stateDir, bead);
+  if (!rec || !(rec.seats || []).includes(role) || rec.seats_returned?.[role]) return [];
+  return [
+    `No [${hb.result}] ${bead} verdict from ${role} was recorded for round ${rec.round}. A verdict is never sent with SendMessage. ` +
+    'Send it with the beads-village msg tool (mcp__plugin_oh-my-beads_beads-village__msg for a plugin install, mcp__beads-village__msg for a project .mcp.json): ' +
+    `subj "[${hb.result}] ${bead}", body with Seat, Round, Candidate, Counts. Then finish.`,
+  ];
+}
+
 // --- Main ---
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -402,6 +422,7 @@ process.stdin.on("end", () => {
     warnings.push(...handbackProblems(role, hb, mode));
     if (hb) {
       try { recordHandbackFacts(stateDir, hb); } catch { /* facts are best effort */ }
+      try { warnings.push(...missingSeatVerdict(stateDir, role, hb)); } catch { /* best effort */ }
     }
   }
 
