@@ -127,6 +127,16 @@ test("BUG-4: a [ROUND-REVIEW] for the round, sent before [ROUND-CLOSE], clears t
   assert(out?.success === true && out.warning === undefined, `no warning, got ${out?.warning}`);
 });
 
+test("BUG-4: a session id with no hook-health.json warns by name and still succeeds", () => {
+  slpReset({ supervisor: { at: [] } });
+  const dir = join(STATE_DIR, "sessions", "sess-nohook");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "session.json"), JSON.stringify(SLP_SESSION()));
+  const out = runStateBridge(["write", "--phase", "complete", "--session-id", "sess-nohook"]);
+  assert(out?.success === true, "write succeeds");
+  assertContains(out.warning || "", "no hook record for session sess-nohook", "names the session id");
+});
+
 test("BUG-4: [ROUND-CLOSE] before [ROUND-REVIEW] warns", () => {
   slpReset({ supervisor: { at: [] } });
   R1_BEAD();

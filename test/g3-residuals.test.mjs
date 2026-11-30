@@ -217,6 +217,8 @@ test("B1: a switched-off live Mr.Beads session warns on a bead write (Bash and M
       const p = pre("Bash", { command: cmd }, who);
       assert(denyText(p) === "", `no deny: ${cmd}`);
       assertContains(warnText(p), "OMB-STATE", `warn ${who.agent_type || "master"}: ${cmd}`);
+      assertContains(warnText(p), "claude --continue", `warn names the real resume: ${cmd}`);
+      assertNotContains(warnText(p), 'Say "omb"', `warn does not promise that "omb" restores the gates: ${cmd}`);
     }
   }
   for (const tool of ["mcp__beads-village__done", "mcp__plugin_oh-my-beads_beads-village__add", "mcp__beads-village__assign"]) {

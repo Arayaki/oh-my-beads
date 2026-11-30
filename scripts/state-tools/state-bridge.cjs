@@ -156,7 +156,11 @@ function cmdWrite(args) {
   };
   // BUG-4: warn (never refuse) when a Mr.Beads session is set to complete without Phase 6.5.
   if (args.phase === "complete" && existing.mode === "mr.beads") {
-    const warning = roundReviewWarning(sessionDir);
+    // No hook-health.json: the hooks never saw this session id (BUG-4: a --session-id that differs from the hook's), so nothing can be checked.
+    const warning = existsSync(join(sessionDir, "hook-health.json"))
+      ? roundReviewWarning(sessionDir)
+      : `no hook record for session ${sessionId || "root"}: Phase 6.5 and the batch verifier could not be checked. ` +
+        "Pass the --session-id the hooks use (OMB-STATE: session_id=...).";
     if (warning) out.warning = warning;
   }
   process.stdout.write(JSON.stringify(out));
