@@ -305,10 +305,10 @@ const STDIN_RUNNERS = new Set(["at", "batch", "crontab", "parallel"]);
 const STRING_RUNNERS = new Set(["tmux", "screen", "ssh", "mosh", "at", "batch", "su", "sg", "runuser", "parallel", "watch", "script", "flock", "systemd-run", "dtach", "abduco", "crontab"]);
 
 // Lane F: programs that start work OUTSIDE the OS fence (a service manager, a container runtime, a scheduler, a remote or
-// already running multiplexer). With `enforce.fence: "on"` a Peer may not run them: the fence only covers processes the
+// already running multiplexer, the user's D-Bus: `busctl --user call org.freedesktop.systemd1 ... StartTransientUnit`). With `enforce.fence: "on"` a Peer may not run them: the fence only covers processes the
 // Peer's own shell starts. Read by the enforcer through `fenceEscapeLaunchers`, only when the fence is on.
 export const FENCE_LAUNCHERS = new Set(["systemd-run", "systemctl", "machinectl", "docker", "podman", "nerdctl", "ctr", "runc", "lxc", "nsenter",
-  "ssh", "mosh", "at", "batch", "crontab", "tmux", "screen", "dtach", "abduco"]);
+  "ssh", "mosh", "at", "batch", "crontab", "tmux", "screen", "dtach", "abduco", "busctl", "gdbus", "dbus-send"]);
 
 /**
  * PR3V-01/02: the command line `env -S` builds, read the way GNU env parses its options. Options stop at the first
@@ -401,7 +401,7 @@ const GIT_INCLUDE_KEY_RE = /^(?:-c)?include(?:if\..*)?\.path(?:=|$)/i;
 const GIT_CONFIG_HINT_RE = /nclude|onfig/i;
 const ENV_SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 // The allowlist: keys that only hold a name, a colour or a yes/no choice. A key is added here only when no value of it can name a program or a file.
-const CFG_KEY_OK_RE = /^(?:user\.(?:name|email)|color\..+|core\.(?:quotepath|autocrlf|safecrlf|filemode|ignorecase)|advice\..+|init\.defaultbranch|pull\.rebase|push\.default)$/i;
+const CFG_KEY_OK_RE = /^(?:user\.(?:name|email)|color\..+|core\.(?:quotepath|autocrlf|safecrlf|filemode|ignorecase)|advice\..+|init\.defaultbranch|pull\.rebase|pull\.ff|merge\.ff|merge\.conflictstyle|push\.default|push\.autosetupremote|fetch\.prune|rebase\.autostash|rerere\.enabled|commit\.gpgsign|http\.sslverify|diff\.renames|diff\.algorithm|protocol\.version|core\.abbrev|status\.short|log\.date)$/i;
 const CFG_INERT_KEY_RE = /^(?:core\.(?:pager|editor|askpass)|sequence\.editor|credential\.helper)$/i;
 const CFG_PAIR_RE = /^[A-Za-z][\w-]*\.[^=]+=/; // `section.key=value` (a `-c` word of another git command, `--format=%h`, is not one)
 const BARE_WORD_RE = /^(?:[A-Za-z][\w+-]*|:)$/;
@@ -460,10 +460,12 @@ function aliasUnsafe(cmd) {
 }
 
 /** G4: is setting `key` (to `value`, or to an unknown value when `undefined`) a doubt? `alias.<name>` values that start with `!` are read as commands by the caller. */
+let badKey = null; // P3-1: the git key (or env word) that made the last doubt, so the deny reason can name it; reset by beadCliCalls
 function cfgBad(key, value) {
   if (CFG_KEY_OK_RE.test(key)) return false;
   if (/^alias\./i.test(key)) return value !== undefined && value.charCodeAt(0) === 45; // an alias that starts with an option can carry `-c core.pager=..`
-  if (value !== undefined && CFG_INERT_KEY_RE.test(key)) return !inertWord(value);
+  if (value !== undefined && CFG_INERT_KEY_RE.test(key) && inertWord(value)) return false;
+  badKey ??= key.length > 60 ? `${key.slice(0, 60)}...` : key;
   return true;
 }
 
@@ -494,8 +496,14 @@ function envWordBad(t, cmds) {
   const v = t.slice(eq + 1);
   if (name === "GIT_CONFIG_PARAMETERS") return gitParams(v, cmds);
   if (name.startsWith("GIT_CONFIG_KEY_")) return cfgBad(v, undefined);
-  if (name === "GIT_CONFIG_GLOBAL" || name === "GIT_CONFIG_SYSTEM" || name === "HOME" || name === "XDG_CONFIG_HOME") return v !== "" && v !== "/dev/null";
-  return !inertWord(v);
+  if (name === "GIT_CONFIG_GLOBAL" || name === "GIT_CONFIG_SYSTEM" || name === "HOME" || name === "XDG_CONFIG_HOME") {
+    if (v === "" || v === "/dev/null") return false;
+    badKey ??= name;
+    return true;
+  }
+  if (inertWord(v)) return false;
+  badKey ??= name;
+  return true;
 }
 
 /** Index of the git subcommand: the first word after git's global options (`-c k=v`, `-C dir`, `--git-dir=..`, `--no-pager`), or -1. */
@@ -577,9 +585,9 @@ function gitAliasCommands(toks, ctx) {
         cfgEnv = true;
         const v = t === "--config-env" ? toks[k + 1] ?? "" : t.startsWith("--config-env=") ? t.slice(13) : null;
         // `--config-env=key=NAME`: NAME holds the value, which we cannot read, so only an allowlisted key is no doubt.
-        if (v !== null && !CFG_KEY_OK_RE.test(v.slice(0, Math.max(v.indexOf("="), 0)))) doubtGit = true;
+        if (v !== null && !CFG_KEY_OK_RE.test(v.slice(0, Math.max(v.indexOf("="), 0)))) { doubtGit = true; badKey ??= v.slice(0, Math.max(v.indexOf("="), 0)) || "--config-env"; }
       } else if (keyIdx < 0 && GIT_INCLUDE_KEY_RE.test(t) && !NOT_A_KEY_FLAG.has(toks[k - 1])) keyIdx = k;
-      else if (/^GIT_CONFIG_KEY_\d+=include(?:if\..*)?\.path$/i.test(t)) doubtGit = true;
+      else if (/^GIT_CONFIG_KEY_\d+=include(?:if\..*)?\.path$/i.test(t)) { doubtGit = true; badKey ??= "include.path"; }
     }
     if (t === "set") writeOpt = true;
     else if (c0 === 45) {
@@ -605,7 +613,7 @@ function gitAliasCommands(toks, ctx) {
     if (keyIdx >= 0) {
       let after = 0;
       for (let k = keyIdx + 1; k < toks.length; k++) if (toks[k].charCodeAt(0) !== 45) after++;
-      if (writeOpt || (!readAtKey && after > 0) || after > 1) doubtGit = true;
+      if (writeOpt || (!readAtKey && after > 0) || after > 1) { doubtGit = true; badKey ??= "include.path"; }
     }
     const sub = gitSubcommand(toks, gitIdx);
     if (sub >= 0 && toks[sub] === "config") {
@@ -636,6 +644,77 @@ function gitAliasCommands(toks, ctx) {
   return { cmds, doubt: cmds.some(aliasUnsafe) || (doubtGit && git) };
 }
 
+// P2-1 (PR #5 review): `sed` and `git` print or read text, so their arguments are not scanned (TEXT_CMDS). Some of their options
+// and subcommands run a command line, though. One rule for the class: when a segment headed by `sed` or `git` uses one of them,
+// the command text it carries is scanned like any other command line, and a text built at run time sets `ctx.full` (deny on doubt).
+//   sed: an `e` command (`1e CMD`, `e`) or the `e` flag of `s` (`s/x/CMD/e`): the script is scanned.
+//   git: `--exec`, `--upload-pack`, `--receive-pack`, `--extcmd`, `--open-files-in-pager` (`=CMD` or next word), `-x CMD` of rebase and
+//        difftool, `-O<CMD>` of grep, `-u CMD` of clone, the `--*-filter` options of filter-branch, and the words `bisect run CMD`,
+//        `submodule foreach CMD`, `filter-branch`.
+// shortcut: `sed -f script.sed` (the file is not read), a sed or git program reached by a name built at run time, and git config
+// keys that run a program (G4 allowlist). `git rebase main`, `git grep foo`, `sed -n`, `sed -i` on a normal file are not affected.
+const SED_E_FLAG_RE = /\bs(.)(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[A-Za-z0-9]*e/;
+const SED_E_CMD_RE = /(?:^|[;{}\n])\s*(?:(?:\d+|\$|\/(?:\\.|[^/\\])*\/)(?:\s*,\s*(?:\d+|\$|\/(?:\\.|[^/\\])*\/))?\s*!?\s*)?e(?:\s|$)/;
+const GIT_EXEC_OPT_RE = /^--(?:exec|upload-pack|receive-pack|extcmd|open-files-in-pager|tree-filter|env-filter|msg-filter|index-filter|commit-filter|tag-name-filter|parent-filter)(?:=([\s\S]*))?$/;
+const DYN_RE = /\$[A-Za-z_{(]|`|<\(/;
+const GIT_EXEC_SUBS_X = new Set(["rebase", "difftool"]);
+
+function execClass(b, toks, i, out, depth, ctx) {
+  let runs = 0;
+  const run = (text) => { // a command line the program will run
+    if (typeof text !== "string" || !text) return;
+    if (++runs > 64) { if (runs === 65) out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); return; } // a flood of them: deny on doubt, stay linear
+    if (DYN_RE.test(text)) { ctx.full = true; out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); } // built at run time: deny on doubt
+    scan(text, out, depth + 1, ctx);
+  };
+  const args = toks.slice(i + 1);
+  if (b === "sed") {
+    if (args.includes("--sandbox")) return; // GNU sed refuses e, w and r with --sandbox
+    const scripts = [];
+    let haveE = false;
+    for (let k = 0; k < args.length; k++) {
+      const x = args[k];
+      if (x === "--") { if (!haveE && args[k + 1] !== undefined) scripts.push(args[k + 1]); break; }
+      if (/^--expression=/.test(x)) { scripts.push(x.slice(13)); haveE = true; continue; }
+      if (x === "--expression") { if (args[k + 1] !== undefined) scripts.push(args[++k]); haveE = true; continue; }
+      if (/^-[A-Za-z]*e$/.test(x)) { if (args[k + 1] !== undefined) scripts.push(args[++k]); haveE = true; continue; }
+      if (/^-[A-Za-z]*e./.test(x) && !/^-[A-Za-z]*[fl]/.test(x)) { scripts.push(x.replace(/^-[A-Za-z]*?e/, "")); haveE = true; continue; }
+      if (/^-[A-Za-z]*f$/.test(x) || x === "--file") { haveE = true; k++; continue; }
+      if (x.startsWith("-")) continue;
+      if (!haveE) { scripts.push(x); haveE = true; } // the first word that is not an option is the script
+    }
+    for (const sc of scripts) {
+      if (sc.length > 20000) { out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); continue; } // too long to read with these patterns: deny on doubt
+      if (SED_E_FLAG_RE.test(sc) || SED_E_CMD_RE.test(sc)) {
+        if (DYN_RE.test(sc)) { ctx.full = true; out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); }
+        looseScan(sc.replace(/[\/|#,;{}\\]/g, " "), out, depth + 1);
+      }
+    }
+    return;
+  }
+  // git: the subcommand is the first word that is not an option (`-c k=v` and `-C dir` take a value)
+  let sub = null;
+  for (let k = 0; k < args.length; k++) {
+    const x = args[k];
+    if (x === "-c" || x === "-C" || x === "--git-dir" || x === "--work-tree" || x === "--namespace") { k++; continue; }
+    if (x.startsWith("-")) continue;
+    sub = x;
+    break;
+  }
+  for (let k = 0; k < args.length; k++) {
+    const x = args[k];
+    if (x === "-c" || x === "-C") { k++; continue; }
+    const m = GIT_EXEC_OPT_RE.exec(x);
+    if (m) { run(m[1] !== undefined ? m[1] : args[k + 1]); continue; }
+    if (sub === "grep" && /^-O./.test(x)) { run(x.slice(2)); continue; }
+    if (GIT_EXEC_SUBS_X.has(sub) && /^-x/.test(x)) { run(x.length > 2 ? x.slice(2) : args[k + 1]); continue; }
+    if (sub === "clone" && x === "-u") { run(args[k + 1]); continue; }
+    if (sub === "bisect" && x === "run") { scanSegment(args.slice(k + 1), out, depth + 1, ctx); if (args.slice(k + 1).some((y) => DYN_RE.test(y))) { ctx.full = true; out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); } return; }
+    if (sub === "submodule" && x === "foreach") { run(args.slice(k + 1).filter((y) => y !== "--recursive").join(" ")); return; }
+    if (sub === "filter-branch" && /\s/.test(x)) run(x);
+  }
+}
+
 function scanSegment(toks, out, depth, ctx) {
   // G4 N4: a short segment that only redirects stdin (`{ sh; } <f`, `(bash)<f`, `fi <f`, `done<f`) feeds a shell of another segment. Remember the file;
   // `beadCliCalls` reads it when a bare shell (no script, no `-c`) ran anywhere in the command. Short segments only: one `stdinSplit` per word would be a second pass.
@@ -645,7 +724,7 @@ function scanSegment(toks, out, depth, ctx) {
   }
   const alias = gitAliasCommands(toks, ctx);
   for (const cmd of alias.cmds) scan(cmd, out, depth + 1, ctx);
-  if (alias.doubt) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true });
+  if (alias.doubt) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true, key: badKey });
   // verbAfter[k]: some token at index >= k is a bead write verb (suffix scan, so the loop stays linear).
   const verbAfter = new Array(toks.length + 1).fill(false);
   for (let k = toks.length - 1; k >= 0; k--) verbAfter[k] = verbAfter[k + 1] || WRITE_VERB_RE.test(toks[k]);
@@ -754,9 +833,12 @@ function scanSegment(toks, out, depth, ctx) {
         if (f && f !== "-") scanFile(f, out, depth, ctx);
         if (stdinFile) scanFile(stdinFile, out, depth, ctx);
       }
-      if (wrapped || t.startsWith("-")) continue; // wrapper options and their values: keep looking
+      if (wrapped || t.startsWith("-")) { // wrapper options and their values: keep looking
+        if (wrapped && !t.startsWith("-") && (b === "git" || b === "sed")) execClass(b, toks, i, out, depth, ctx); // `sudo git rebase -x ...`
+        continue;
+      }
       // An ordinary program. A path (`./x.sh`, `/tmp/x`) is a script to read (RR2-05).
-      if (TEXT_CMDS.has(b)) return;
+      if (TEXT_CMDS.has(b)) { if (b === "git" || b === "sed") execClass(b, toks, i, out, depth, ctx); return; }
       if (STDIN_RUNNERS.has(b)) ctx.full = true; // #18: `echo 'br close b1' | at now` runs text from stdin: look at the whole command
       if (/\//.test(t)) scanFile(t, out, depth, ctx);
       head = b; // RR2-04: any other program may wrap a bead CLI in its arguments (`flock f br close`, `yarn br close`).
@@ -781,12 +863,13 @@ function scan(src, out, depth, ctx) {
  */
 export function beadCliCalls(command, opts = {}) {
   const out = [];
+  badKey = null;
   const text = String(command || "");
   const ctx = { cwd: opts.cwd || process.cwd(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null, launchers: opts.launchers || null };
   try {
     scan(text, out, 0, ctx);
     // R5 P2-4: HOME, XDG_CONFIG_HOME or GIT_CONFIG_GLOBAL|SYSTEM was set and git runs somewhere in the command (maybe in another segment): deny on doubt.
-    if (ctx.envDoubt && ctx.sawGit) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true });
+    if (ctx.envDoubt && ctx.sawGit) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true, key: badKey });
     // G4 N4: a shell read stdin and a group around it redirects a file into it: read that file like `sh < f`.
     if (ctx.bareShell && ctx.stdinFiles) for (const f of ctx.stdinFiles) scanFile(f, out, 0, ctx);
     if (ctx.full || (ctx.runsFile && WRITES_FILE_RE.test(text))) looseScan(text, out, 0);

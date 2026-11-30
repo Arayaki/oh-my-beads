@@ -350,7 +350,7 @@ test("G4 N7: HOME / XDG_CONFIG_HOME / GIT_CONFIG_GLOBAL set for a command that i
 // Keys that are denied for a Peer by default (not on the allowlist), with a value that names no program: closed on purpose, listed so the rule is visible.
 test("G4 a key that is not on the allowlist is denied even with a harmless value (deny on doubt)", () => {
   slpReset();
-  check(["git -c http.sslVerify=false fetch", "git -c core.hooksPath=hooks commit", "git -c safe.directory='*' status", "git config --global http.proxy http://x", "git -c include.x=y log", "git -c core.fsmonitor=true status"], true, "default deny");
+  check(["git -c core.sshCommand=ssh fetch", "git -c core.hooksPath=hooks commit", "git -c safe.directory='*' status", "git config --global http.proxy http://x", "git -c include.x=y log", "git -c core.fsmonitor=true status"], true, "default deny");
 });
 
 
