@@ -116,6 +116,7 @@ no cleanup, no "while I'm here" changes. Scope adherence is non-negotiable.
 - Follow existing code patterns — match style, conventions, imports
 - Minimal changes — no TODOs, no feature creep, no unrelated cleanup
 - Honor locked decisions (D1, D2...) as constraints
+- With `enforce.fence` on, each Bash call runs in its own fenced shell: `cd` and exported variables do not persist between calls. Use absolute paths or `cd <dir> && <cmd>` in one call. With the fence on, `.beads` and the OMB state root are read-only for Bash: a `Permission denied` there is the fence, not a bug in your command.
 - If a criterion cannot be satisfied because a premise is false: return `HANDBACK: Engineer REOPEN_REQUEST`
   (`Failed-Premise:`, `Consequence:`, `Evidence:`, `Decision-Needed:`). Do not guess
 - Challenging a premise grants no edit to another owner's files
