@@ -24,25 +24,56 @@ export const BEAD_READ_SUBS = new Set([
   "list", "show", "ready", "blocked", "search", "stats", "status", "count", "graph", "version",
   "where", "info", "stale", "lint", "changelog", "capabilities", "robot-docs", "schema", "help", "orphans",
   "scheduler", // #21: ranks ready work, writes nothing
+  "vcs-status", // PR3-05: reads the git index and the JSONL; checked with br 0.7.6: db and JSONL bytes unchanged
 ]);
 // RR2-09: read-only second words of command groups (`br dep tree b1`, `br comments b1`).
 const READ_SECOND = new Set(["list", "tree", "cycles", "status", "show", "get"]);
-const GROUPS = new Set(["dep", "label", "epic", "query", "history", "config"]);
+// PR3-05: `br gate list|show` only reads recorded gate results; `br gate report` writes and stays denied.
+const GROUPS = new Set(["dep", "label", "epic", "query", "history", "config", "gate"]);
 // #21: `br doctor` is read-only only without a repair flag and with no subcommand or a read one (`br doctor --help`:
 // `undo`, `migrate-schema` and `unblock` write). `br coordination` reads only with `status` (`reclaim` writes).
 const DOCTOR_READ = new Set(["capabilities", "robot-docs", "health", "ls", "explain", "help"]);
 const DOCTOR_WRITE_FLAG_RE = /^--(?:repair|repair-indexes|fix|unsafe-auto-fix|allow-repeated-repair|only|skip)(?:=|$)/;
 
+/**
+ * True when the call only asks for help: a `-h` / `--help` that no option precedes. After an option the word is its value
+ * (checked with br 0.7.6: `br close b1 --reason -h` closes b1 with the reason "-h"), so `br close b1 --reason --help` is not help.
+ */
+export function isHelpCall(c) {
+  if (c.loose || c.doubt) return false;
+  const k = c.rest.findIndex((x) => x === "-h" || x === "--help");
+  return k >= 0 && c.rest.slice(0, k).every((x) => !x.startsWith("-"));
+}
+
 /** True when a parsed call only reads beads. A loose (inline-code) call never gets the group/help allowances. */
 export function isBeadRead(c) {
   if (c.sub === null || BEAD_READ_SUBS.has(c.sub)) return true;
   if (c.loose || c.doubt) return false;
-  if (c.rest.some((x) => x === "-h" || x === "--help")) return true;
-  const second = c.rest.find((x) => !x.startsWith("-"));
+  if (isHelpCall(c)) return true;
+  const { word: second, plain } = secondWord(c.rest);
   if (c.sub === "doctor") return !c.rest.some((x) => DOCTOR_WRITE_FLAG_RE.test(x)) && (second === undefined || DOCTOR_READ.has(String(second).toLowerCase()));
   if (c.sub === "coordination") return String(second).toLowerCase() === "status";
   if (c.sub === "comments") return second === undefined || !/^(?:add|delete|rm|remove|edit|update)$/i.test(second);
-  return GROUPS.has(c.sub) && READ_SECOND.has(String(second).toLowerCase());
+  // A group read needs the read word to follow the group directly (only global flags and their values may sit between):
+  // `br gate --actor list report ...` has the value `list` and the sub-subcommand `report` (a write).
+  return GROUPS.has(c.sub) && plain && READ_SECOND.has(String(second).toLowerCase());
+}
+
+const BOOL_FLAGS = new Set(["--json", "-q", "--quiet", "--no-color", "-v", "-vv", "--verbose", "--no-daemon", "--no-auto-flush", "--no-auto-import", "--allow-stale", "--no-db"]);
+
+/**
+ * The first word of `rest` that is not a flag, skipping the value of `--db`, `--actor`, `--lock-timeout` (separate word).
+ * `plain` is true when every flag before it is a known no-value flag or one of those three with a value, so no unknown option can hold the word as its value.
+ */
+function secondWord(rest) {
+  let plain = true;
+  for (let k = 0; k < rest.length; k++) {
+    const t = rest[k];
+    if (!t.startsWith("-")) return { word: t, plain };
+    if (GLOBAL_VALUE_FLAGS.has(t)) { k++; continue; }
+    if (!BOOL_FLAGS.has(t) && !/^--(?:db|actor|lock-timeout)=/.test(t)) plain = false;
+  }
+  return { word: undefined, plain };
 }
 
 const BEAD_CLI_RE = /^(?:br|bd|beads|beads[-_]village(?:[-_]mcp)?)$/;
@@ -264,6 +295,8 @@ function envSplitLine(toks, i) {
         if (n === "c") break;
         v += n === "_" ? " " : "\\" + n;
       }
+      // F1: env splits on any whitespace, so a real LF, VT, FF or CR in the value is a blank too (after the `\_` step).
+      v = v.replace(/[\n\v\f\r]/g, " ");
       const rest = toks.slice(end + 1).map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, "'\\''")}'`));
       return { line: [v, ...rest].join(" "), end };
     }
@@ -272,7 +305,51 @@ function envSplitLine(toks, i) {
   return { line: null, end: j - 1 };
 }
 
+/**
+ * PR3V-06: split a segment's tokens after `from` into the words and the file of a stdin redirect (`< f`, `<f`, `0<f`).
+ * `<<` (heredoc), `<<<` (here-string), `<(` and `<&` are not a file. The last file wins, as in the shell.
+ */
+function stdinSplit(toks, from) {
+  const args = [];
+  let file = null;
+  for (let k = from; k < toks.length; k++) {
+    const m = /^\d*<(?![<(&])(.*)$/s.exec(toks[k]);
+    if (!m) { args.push(toks[k]); continue; }
+    const f = m[1] || toks[++k];
+    if (f !== undefined) file = f;
+  }
+  return { args, file };
+}
+
+/**
+ * PR3-04: the shell command lines a segment gives to git as an alias: `git -c alias.x='!br close b1' x`,
+ * `git config [--global] alias.x '!br close b1'`, and `GIT_CONFIG_VALUE_0='!br close b1'` or `FOO='!...' git --config-env=alias.x=FOO x`. Only a value that starts
+ * with `!` runs a command. One pass, so it stays linear. shortcut: an alias set by editing `.git/config` or
+ * `~/.gitconfig` with a file tool is not seen here (Peers have no Write there; the Bash writes are the #14 class).
+ */
+function gitAliasCommands(toks) {
+  // One pass: remember the words that hold a `!` (a command alias value always does) and whether `git` is a word.
+  let git = false;
+  let bang = null;
+  for (let k = 0; k < toks.length; k++) {
+    const t = toks[k];
+    if (t.indexOf("!") >= 0) (bang ??= []).push(k);
+    else if (!git && t.endsWith("git") && base(t) === "git") git = true;
+  }
+  // `FOO='!br close b1' git --config-env=alias.x=FOO x`: with git in the segment, any `NAME=!command` word is read as one.
+  if (!bang || !git) return [];
+  const cmds = [];
+  for (const k of bang) {
+    const t = toks[k];
+    const m = /^(?:-c)?alias\.[^=\s]+=!(.*)$/is.exec(t) || /^[A-Za-z_]\w*=!(.*)$/s.exec(t);
+    if (m) cmds.push(m[1]);
+    else if (t[0] === "!" && k > 0 && /^alias\.[^=\s]+$/i.test(toks[k - 1])) cmds.push(t.slice(1));
+  }
+  return cmds;
+}
+
 function scanSegment(toks, out, depth, ctx) {
+  for (const cmd of gitAliasCommands(toks)) scan(cmd, out, depth + 1, ctx);
   // verbAfter[k]: some token at index >= k is a bead write verb (suffix scan, so the loop stays linear).
   const verbAfter = new Array(toks.length + 1).fill(false);
   for (let k = toks.length - 1; k >= 0; k--) verbAfter[k] = verbAfter[k + 1] || WRITE_VERB_RE.test(toks[k]);
@@ -321,6 +398,8 @@ function scanSegment(toks, out, depth, ctx) {
       if (b === "eval") scan(args.join(" "), out, depth + 1, ctx);
       const hasC = args.some((x) => /^-[A-Za-z]*c[A-Za-z]*$/.test(x));
       const files = nonFlag.filter((x) => !/^[<>]/.test(x) && !/\s/.test(x) && !/^\/dev\//.test(x));
+      const stdinFile = stdinSplit(args, 0).file; // `sh <job.sh` (attached) is read like `sh < job.sh`
+      if (stdinFile && !files.includes(stdinFile)) files.push(stdinFile);
       if (shell && b === "eval") {
         if (/\$|`/.test(args.join(" "))) ctx.full = true;
       } else if (shell && !hasC) {
@@ -353,19 +432,22 @@ function scanSegment(toks, out, depth, ctx) {
       if (!schedDone && !t.startsWith("-") && (b === "at" || b === "batch" || b === "crontab")) {
         schedDone = true;
         ctx.full = true; // the job text may also come from stdin
+        // PR3V-06: `at now < job.sh`, `crontab - < f`, `crontab < f` read the job from stdin: scan that file too.
+        const { args, file: stdinFile } = stdinSplit(toks, i + 1);
         let f = null;
-        for (let k = i + 1; k < toks.length && f === null; k++) {
-          const x = toks[k];
-          if (x === "--") break;
+        for (let k = 0; k < args.length && f === null; k++) {
+          const x = args[k];
+          if (x === "--") { if (b === "crontab") f = args[k + 1] ?? null; break; } // F2: for crontab the file comes after `--`
           if (b === "crontab") { if (x === "-u") k++; else if (!x.startsWith("-")) f = x; continue; }
           if (!x.startsWith("-") || x.startsWith("--")) continue;
           // at's option letters; -f takes the file, -q and -t take a value (attached or next word)
           for (let c = 1; c < x.length; c++) {
-            if (x[c] === "f") { f = c + 1 < x.length ? x.slice(c + 1) : toks[k + 1] ?? null; break; }
+            if (x[c] === "f") { f = c + 1 < x.length ? x.slice(c + 1) : args[k + 1] ?? null; break; }
             if (x[c] === "q" || x[c] === "t" || x[c] === "u") { if (c + 1 === x.length) k++; break; }
           }
         }
         if (f && f !== "-") scanFile(f, out, depth, ctx);
+        if (stdinFile) scanFile(stdinFile, out, depth, ctx);
       }
       if (wrapped || t.startsWith("-")) continue; // wrapper options and their values: keep looking
       // An ordinary program. A path (`./x.sh`, `/tmp/x`) is a script to read (RR2-05).
