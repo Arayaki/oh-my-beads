@@ -218,13 +218,14 @@ command -v bv || which bv
 
 ### Step B1: Check Session State
 
-Read session state from system-level path:
+A session-scoped run writes its state under `sessions/`. List the session files, newest first, and read the newest:
 ```
-~/.oh-my-beads/projects/{hash}/session.json
+ls -t ~/.oh-my-beads/projects/{hash}/sessions/*/session.json
 ```
 where `{hash}` is SHA-256(project cwd) first 8 hex chars.
 
-Also check legacy fallback at `{cwd}/.oh-my-beads/state/session.json`.
+Last fallbacks, only when no `sessions/*/session.json` exists: the project-level file
+`~/.oh-my-beads/projects/{hash}/session.json`, then `{cwd}/.oh-my-beads/state/session.json`.
 
 - Does it exist? Is it valid JSON?
 - Is `active` true but `started_at` older than 2 hours? (stale)
