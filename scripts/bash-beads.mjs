@@ -680,6 +680,7 @@ function scanSegment(toks, out, depth, ctx) {
       const nonFlag = args.filter((x) => !(x.startsWith("-") && x.length < 12 && !/\s/.test(x)));
       const shell = SHELLS.has(b);
       for (const x of nonFlag) {
+        if (x.charCodeAt(0) === 60 && x !== "<<<") continue; // `<file`, `<>file`: a redirect operand, not command text (its file is read below); 1.7 M of them made a 5 MB command slow
         if (shell) scan(x, out, depth + 1, ctx);
         else looseScan(x, out, depth + 1);
         // RR2-03: command text built by a substitution (`sh -c "$(echo br close b1)"`) is only visible whole.
