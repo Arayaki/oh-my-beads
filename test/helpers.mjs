@@ -156,6 +156,102 @@ export function parseOutput(raw) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+// --- SLP fixtures shared by test/guard.test.mjs and test/supervisor.test.mjs ---
+// Simulated hook stdin only. No network, no billing: supervisor.bin is a stub node script.
+
+export const FIXED_FIXTURE_CANDIDATE = "sha256:73e61d82c8ffa5bc727e596216bc674b3ed14c78770360b9cba9d540f518ac6c";
+export const SLP_SESSION = () => ({ active: true, mode: "mr.beads", current_phase: "phase_5_execution", feature_slug: "feat-x", started_at: new Date().toISOString() });
+export const MASTER = {};
+export const WORKER = { agent_id: "w1", agent_type: "oh-my-beads:worker" };
+export const WORKER2 = { agent_id: "w2", agent_type: "oh-my-beads:worker" };
+export const SEAT = (role, id = "s1") => ({ agent_id: id, agent_type: `oh-my-beads:${role}` });
+export const BVT = (c) => `mcp__beads-village__${c}`;
+export const BVP = (c) => `mcp__plugin_oh-my-beads_beads-village__${c}`;
+export const NOKEY = { ANTHROPIC_API_KEY: "", CLAUDE_CODE_OAUTH_TOKEN: "" };
+
+// Supervisor stub: stands in for `claude`. Modes: complete | partial | exit1 | sleep.
+export const STUB = join(TEMP_DIR, "stub-claude.mjs");
+export const STUB_ARGV_OUT = join(TEMP_DIR, "stub-argv.json");
+export function writeStub() {
+  writeFileSync(STUB, `#!/usr/bin/env node
+import { writeFileSync, mkdirSync } from "fs";
+import { dirname } from "path";
+const a = process.argv.slice(2);
+if (a[0] === "auth") process.exit(process.env.STUB_AUTH === "fail" ? 1 : 0);
+const mode = process.env.STUB_MODE || "complete";
+writeFileSync(${JSON.stringify(STUB_ARGV_OUT)}, JSON.stringify({ argv: a, env: { run: process.env.OMB_SUPERVISOR_RUN, role: process.env.OMB_AGENT_ROLE, n: process.env.OMB_SUPERVISOR_N, feature: process.env.OMB_FEATURE, state: process.env.OMB_STATE_DIR } }));
+if (mode === "exit1") process.exit(1);
+if (mode === "sleep") { setInterval(() => {}, 1000); } else {
+  const path = /^Report path: (.+)$/m.exec(a[1])[1];
+  const n = /supervisor-(\\d+)\\.md/.exec(path)[1];
+  mkdirSync(dirname(path), { recursive: true });
+  const head = ["Supervisor-Report: " + n, "Trigger: x", "Feature: feat-x", "Status: COMPLETE", "P1-Count: " + (process.env.STUB_P1 || "0"), "P2-Count: 0", "P3-Count: 0", "## Facts", "ok", ""].join("\\n");
+  writeFileSync(path, mode === "partial" ? head : mode === "partial-end" ? head.replace("Status: COMPLETE", "Status: PARTIAL") + "END-OF-REPORT\\n" : head + "END-OF-REPORT\\n");
+}
+`, { mode: 0o755 });
+}
+
+export function slpReset(config) {
+  resetState();
+  for (const d of ["reviews", "supervisor"]) rmSync(join(STATE_DIR, d), { recursive: true, force: true });
+  for (const f of ["supervisor.json", "hook-health.json", "supervisor.lock", "hook-health.lock"]) rmSync(join(STATE_DIR, f), { recursive: true, force: true });
+  rmSync(join(TEMP_DIR, ".oh-my-beads", "history"), { recursive: true, force: true });
+  mkdirSync(join(TEMP_DIR, ".oh-my-beads", "history"), { recursive: true });
+  mkdirSync(join(TEMP_DIR, "src"), { recursive: true });
+  rmSync(STUB_ARGV_OUT, { force: true });
+  rmSync(join(OMB_HOME, "config.json"), { force: true });
+  if (config) writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify(config));
+  writeState(SLP_SESSION());
+}
+
+export function waitFor(fn, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fn()) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  return !!fn();
+}
+
+export const post = (tool, input, who = {}, response = "ok", env = {}) =>
+  runScript("post-tool-verifier.mjs", { cwd: TEMP_DIR, hook_event_name: "PostToolUse", tool_name: tool, tool_input: input, tool_response: response, ...who }, env);
+export const sendMsg = (subj, body, who = MASTER, tool = BVT("msg")) =>
+  post(tool, { subj, body, to: "all", thread: subj.split(" ")[1] }, who);
+export const doReserve = (bead, paths, mode = "exclusive", who = WORKER, response) =>
+  post(BVT("reserve"), { paths, mode, region: "", reason: `bead:${bead}`, ttl: 600 }, who, response ?? JSON.stringify({ ok: 1, granted: paths }));
+export function doWrite(rel, content, who = WORKER) {
+  mkdirSync(dirname(join(TEMP_DIR, rel)), { recursive: true });
+  writeFileSync(join(TEMP_DIR, rel), content);
+  return post("Write", { file_path: join(TEMP_DIR, rel), content }, who, {});
+}
+export const planBody = (round, seats, reason = "needs review", risk = "R1") =>
+  `Round: ${round}\nBead-Risk: ${risk}\nRisk: ${risk}\nDowngrade-Reason: none\nSeats: ${seats}\nReason: ${reason}`;
+export const verdictBody = (seat, round, cand, counts = "P1=0 P2=0 P3=0") => `Seat: ${seat}\nRound: ${round}\nCandidate: ${cand}\nCounts: ${counts}`;
+export const acceptBody = (round, cand, seats = "reviewer=APPROVE") =>
+  `Verdict: ACCEPT\nRound: ${round}\nCandidate: ${cand}\nSeats-Returned: ${seats}\nFindings-Ruled: none\nEvidence: checked`;
+export const rec = (id) => JSON.parse(readFileSync(join(STATE_DIR, "reviews", `${id}.json`), "utf8"));
+export const pre = (tool, input, who = {}, env = {}, extra = {}) =>
+  parseOutput(runScript("pre-tool-enforcer.mjs", { cwd: TEMP_DIR, hook_event_name: "PreToolUse", tool_name: tool, tool_input: input, ...who, ...extra }, env).output);
+export const denyText = (p) => (p?.hookSpecificOutput?.permissionDecision === "deny" ? p.hookSpecificOutput.permissionDecisionReason : "");
+export const warnText = (p) => p?.hookSpecificOutput?.additionalContext || "";
+
+/** reserve + write + plan + verdict + accept through the real hooks. Returns the candidate. */
+export function acceptedBead(id = "bd-1", file = `src/${id}.txt`) {
+  doReserve(id, [file]);
+  doWrite(file, "v1\n");
+  sendMsg(`[REVIEW-PLAN] ${id}`, planBody(1, "reviewer"));
+  const cand = rec(id).candidate;
+  sendMsg(`[APPROVE] ${id}`, verdictBody("reviewer", 1, cand), SEAT("reviewer"));
+  sendMsg(`[ACCEPT] ${id}`, acceptBody(1, cand));
+  return cand;
+}
+export function frozenBead(id = "bd-1", seats = "reviewer", file = `src/${id}.txt`) {
+  doReserve(id, [file]);
+  doWrite(file, "v1\n");
+  sendMsg(`[REVIEW-PLAN] ${id}`, planBody(1, seats));
+  return rec(id).candidate;
+}
+
 /** Print the totals, remove the workspace and exit non-zero if any test failed. */
 export function finish() {
   console.log(`\n${"=".repeat(50)}`);
