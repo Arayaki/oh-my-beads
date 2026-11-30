@@ -240,7 +240,8 @@ function readSpawnMode(path) {
       const strings = [];
       const walk = (v) => { if (typeof v === "string") strings.push(v); else if (v && typeof v === "object") Object.values(v).forEach(walk); };
       walk(obj);
-      for (const t of strings) { const m = /^MODE: (\S+)/m.exec(t); if (m) return m[1]; }
+      // `MODE: x` label, or the Scout's `## Mode: Exploration|Synthesis` heading (same word, any case).
+      for (const t of strings) { const m = /^(?:## )?MODE: (\S+)/im.exec(t); if (m) return m[1].toLowerCase(); }
     }
   } catch { /* unknown */ }
   return null;
@@ -331,9 +332,16 @@ process.stdin.on("end", () => {
   if (!session?.active || role === "unknown") return;
   const featureSlug = session.feature_slug ?? null;
 
+  // B6: a Scout spawned in Exploration Mode returns questions; CONTEXT.md is the Synthesis deliverable.
+  // No mode label (or any other mode) keeps the CONTEXT.md checks.
+  const spawnMode = role === "scout" || role === "architect" ? readSpawnMode(data.agent_transcript_path) : null;
+  const exploring = role === "scout" && spawnMode === "exploration";
+  // B7: in planning modes the Architect returns the draft plan in its message; Master writes plan.md after Gate 2.
+  const draftPlan = role === "architect" && (spawnMode === "planning" || spawnMode === "planning-revision");
+
   // 2. Collect missing deliverables from file-based checks
   const warnings = [];
-  const expected = ROLE_DELIVERABLES[role];
+  const expected = exploring || draftPlan ? null : ROLE_DELIVERABLES[role];
 
   if (expected?.files) {
     for (const glob of expected.files) {
@@ -375,12 +383,16 @@ process.stdin.on("end", () => {
   }
 
   // 3. Detailed deliverable verification
-  const verification = verifyDeliverables(directory, role, agentId, featureSlug, {
-    lastMessage: data.last_assistant_message,
-    transcriptPath: data.agent_transcript_path,
-  });
-  for (const check of verification.checks.filter(c => !c.passed)) {
-    warnings.push(`Deliverable check failed: ${check.name} (${check.detail})`);
+  if (draftPlan && !hasFinalMessage({ lastMessage: data.last_assistant_message })) {
+    warnings.push("Deliverable check failed: draft plan in the final message (NOT FOUND)");
+  } else if (!exploring && !draftPlan) {
+    const verification = verifyDeliverables(directory, role, agentId, featureSlug, {
+      lastMessage: data.last_assistant_message,
+      transcriptPath: data.agent_transcript_path,
+    });
+    for (const check of verification.checks.filter(c => !c.passed)) {
+      warnings.push(`Deliverable check failed: ${check.name} (${check.detail})`);
+    }
   }
 
   // 3b. Handback block (W1): Mr.Beads sessions only, Peers only.

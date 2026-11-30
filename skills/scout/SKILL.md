@@ -96,6 +96,8 @@ Filter OUT: implementation details, performance tuning, scope expansion.
 **Do NOT ask questions via AskUserQuestion.** You are in Exploration Mode.
 Return the questions as structured text in your output. The Master will handle
 the interactive Q&A at the top level where dialogue is possible.
+Master asks them one at a time, one question per AskUserQuestion call, never batched: order them by impact
+and write each so it makes sense on its own.
 </HARD-GATE>
 
 <HARD-GATE>

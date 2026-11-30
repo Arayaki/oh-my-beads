@@ -141,7 +141,7 @@ If you'd prefer the full Mr.Beads workflow, let me know and I'll proceed."
 Set session.json → `active: false` and STOP. Do not continue to Phase 0.
 
 **Simple → Compressed path:**
-Skip Phase 0 and Phase 1 entirely (but still write `feature_slug` and `slp` to session.json, see Phase 0 Step 0.4).
+Skip Phase 0 and Phase 1 entirely (but still write `feature_slug` and `slp` to session.json, see Phase 0 Step 0.4 in `skills/master/references/phase-0-memory.md`).
 Jump to Phase 2 with inline planning:
 - Master writes a brief 1-paragraph plan (no Architect spawn needed)
 - Present plan at HITL Gate 2 for user approval
@@ -153,47 +153,8 @@ Jump to Phase 2 with inline planning:
 0. **Phase 0: Load Institutional Memory**
    *(Complex path only — skipped for simple path)*
 
-   Before starting any phase, build a LEARNINGS_CONTEXT string from accumulated learnings:
-
-   **Step 0.1 — Read critical-patterns.md:**
-   ```
-   Read .oh-my-beads/history/learnings/critical-patterns.md (if exists)
-   ```
-
-   **Step 0.2 — Grep learnings/ for domain keywords:**
-   Extract domain keywords from the user request (e.g., "auth", "database", "api", "queue").
-   ```
-   Grep pattern="<domain-keyword>" path=".oh-my-beads/history/learnings/" glob="*.md"
-   ```
-   Collect matching excerpts from past learnings files that are relevant to the feature domain.
-
-   **Step 0.3 — Build LEARNINGS_CONTEXT:**
-   ```
-   LEARNINGS_CONTEXT = ""
-
-   If critical-patterns.md exists:
-     LEARNINGS_CONTEXT += "## Critical Patterns (from past features)\n"
-     LEARNINGS_CONTEXT += <critical-patterns.md content>
-
-   If domain keyword matches found in learnings/:
-     LEARNINGS_CONTEXT += "\n## Domain-Specific Learnings\n"
-     LEARNINGS_CONTEXT += <matched excerpts with source file references>
-
-   If no learnings found:
-     LEARNINGS_CONTEXT = "## Known Patterns\nNone yet — this is the first feature in this domain."
-   ```
-
-   LEARNINGS_CONTEXT is injected into both the Scout spawn prompt (Phase 1) and the
-   Architect spawn prompt (Phase 2).
-
-   **Step 0.4 — Protocol and state:**
-   - Read `.oh-my-beads/protocol.md` if it exists (optional, one page). It holds repo-specific `risk_floor` paths and
-     `review_skip_max_files`. Copy the effective floor into each `[REVIEW-PLAN]` `Reason`. Absent file: defaults apply.
-   - Write `feature_slug` and `slp` to session.json (see State_Writes):
-     ```
-     node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase bootstrap --session-id <id> --data '{"feature_slug":"<slug>","slp":{"version":1}}'
-     ```
-     Nothing else is written here. Bead state files are created by hooks.
+   Before Phase 0 read `skills/master/references/phase-0-memory.md`. Build LEARNINGS_CONTEXT from `critical-patterns.md` and
+   domain greps, then write `feature_slug` and `slp` to session.json through `state-bridge.cjs` (Step 0.4).
 
 1. **Phase 1: Requirements & Clarification (Two-Spawn Pattern)**
    *(Complex path only — skipped for simple path)*
@@ -204,65 +165,15 @@ Jump to Phase 2 with inline planning:
    You MUST spawn Peers via the Agent tool. If you find yourself reading source code, STOP and spawn one instead.
    </HARD-GATE>
 
-   Phase 1 pattern: Explorers map → Scout explores → Master runs Q&A → Scout synthesizes. The Scout cannot spawn;
-   Master spawns the Explorers and passes their findings.
+   Before Phase 1 read `skills/master/references/phase-1-requirements.md` (Explorers map, Scout explores, Master runs Q&A,
+   Scout synthesizes). The Q&A loop protocol is `skills/master/references/phase1-qa-loop.md`.
 
-   **Step 0 — Spawn Explorers (1-2, in parallel, haiku):**
-   ```
-   Agent(description="Explorer: map <area>", subagent_type="oh-my-beads:explorer",
-         prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: map\n\n## Request\n<request>\n\n## Area\n<area to map>",
-         model="haiku")
-   ```
-   Explorers return facts, inferences and unknowns. Collect them as `## Explorer Findings`.
-
-   **Step 1 — Spawn Scout (Exploration Mode):**
-
-   Scout explores the codebase, classifies the domain, identifies gray areas, and returns
-   a structured list of prioritized questions with concrete options — but does NOT ask them.
-
-   ```
-   Agent(
-     description="Scout exploration",
-     subagent_type="oh-my-beads:scout",
-     prompt="DISPOSITION: Scout\nFEATURE: <slug>\n\n## Mode: Exploration\n\n## User Request\n<request>\n\n## Explorer Findings\n<findings>\n\n<LEARNINGS_CONTEXT>",
-     model="opus"
-   )
-   ```
-
-   Scout returns: exploration findings (codebase patterns, architecture notes, domain classification)
-   + a prioritized questions list (max 8 questions, each with impact level, context, and options), ending with `HANDBACK: Scout DONE`.
-
-   **Parallel Scouts (complex, multi-domain requests):**
-   For requests that span multiple distinct domains or areas (e.g., backend API + frontend UI + infrastructure),
-   Master MAY spawn 2-3 Scout subagents in Exploration Mode in parallel, each with a different `## Focus Area`
-   (and its own Explorer Findings). Master merges all exploration outputs (dedup overlaps, combine question lists)
-   before Step 2. For single-domain or straightforward requests, one Scout is sufficient.
-
-   **Step 2 — Master-Managed Q&A Loop:** Master asks Scout's questions one at a time via AskUserQuestion
-   (highest impact first), recording each answer as a permanent locked decision `D{N}`. Follow the full protocol
-   (decision format, "just decide", contradiction handling) in `skills/master/references/phase1-qa-loop.md`.
-
-   **Step 3 — Spawn Scout (Synthesis Mode):**
-
-   Scout receives all exploration findings + locked decisions, writes CONTEXT.md.
-
-   ```
-   Agent(
-     description="Scout synthesis",
-     subagent_type="oh-my-beads:scout",
-     prompt="DISPOSITION: Scout\nFEATURE: <slug>\n\n## Mode: Synthesis\n\n## Exploration Findings\n<exploration output from Step 1>\n\n## Locked Decisions\n<D1, D2, D3...>",
-     model="opus"
-   )
-   ```
-
-   Scout writes `.oh-my-beads/history/<feature>/CONTEXT.md` and returns `HANDBACK: Scout DONE`.
-
-   **HITL Gate 1:** Present locked decisions to user. User approves or revises. First line is `GATE 1`;
-   follow the Gates rules (show the newest Supervisor report path if one exists).
-   ```
-   AskUserQuestion: "GATE 1\nReview decisions D1-DN in CONTEXT.md. Approve to proceed to planning?"
-   Options: [Approve, Revise (re-run Scout with feedback)]
-   ```
+   <HARD-GATE>
+   **ONE question per AskUserQuestion call, never batched.** The `questions` array holds exactly one entry. Ask the
+   next question only after the user answered the previous one (it may change or drop the rest). This is the Scout's rule
+   ("one question at a time, never batched") and it binds you while you run the Q&A loop.
+   </HARD-GATE>
+   **HITL Gate 1:** first line `GATE 1`; see Gates. Approve to proceed to planning.
 
    Update session.json: `current_phase: "gate_1_pending"` → `current_phase: "phase_2_planning"`
 
@@ -274,45 +185,13 @@ Jump to Phase 2 with inline planning:
    You MUST spawn an Architect subagent via the Agent tool for complex path planning.
    </HARD-GATE>
 
-   **For complex path:** Spawn Explorers for research areas chosen from the CONTEXT.md decisions
-   (`MODE: research`, haiku), then the Architect (planning mode) with `## Explorer Findings` and LEARNINGS_CONTEXT:
-   ```
-   Agent(
-     description="Architect planning",
-     subagent_type="oh-my-beads:architect",
-     prompt="DISPOSITION: Architect\nFEATURE: <slug>\nMODE: planning\n\n## CONTEXT.md\n<content>\n\n## Explorer Findings\n<findings>\n\n<LEARNINGS_CONTEXT>",
-     model="opus"
-   )
-   ```
-   The Architect cannot spawn. If it returns `HANDBACK: Architect DEPENDENCY_REQUEST` naming research it needs, spawn
-   that research (Explorers, `MODE: research`) and resume the Architect with `SendMessage` (agent ID) carrying the new
-   `## Explorer Findings`. The plan gives `Strongest-Counterargument` and `Reversal-Conditions` for each major decision.
-
-   **For simple path:** Master writes a brief inline plan directly (no Architect spawn):
-   - Summarize: what to change, which files, approach, acceptance criteria
-   - Keep it to 1 paragraph + a file list
-
-   **HITL Gate 2:** Present plan to user. First line is `GATE 2`.
-   ```
-   AskUserQuestion: "GATE 2\nReview implementation plan. Approve, revise with feedback, or restart?"
-   Options: [Approve, Revise, Start over]
-   ```
-
-   **Structured Revision Protocol:** if the user revises at Gate 2, follow `skills/master/references/plan-revision.md`
-   (capture feedback, increment `revision_count`, re-spawn `oh-my-beads:architect` with `MODE: planning-revision`,
-   re-present at `GATE 2 <revision>`, max 3 revisions then Accept-as-is or Cancel).
-
-   **Plan Persistence (final step of Phase 2):**
-   After user approves the plan, Master writes it to persistent storage:
-   - `.oh-my-beads/plans/plan.md` (canonical)
-   - `.oh-my-beads/plan.md` (convenience copy)
+   Before Phase 2 read `skills/master/references/phase-2-planning.md` (Architect spawn, simple-path inline plan, plan persistence).
+   **HITL Gate 2:** first line `GATE 2` (a revision writes `GATE 2 <revision>`, max 3; protocol in
+   `skills/master/references/plan-revision.md`). After approval write `.oh-my-beads/plans/plan.md` and `.oh-my-beads/plan.md`.
 
    Update session.json: `current_phase: "phase_2_planning"` → `current_phase: "phase_3_decomposition"`
 
 3. **Phase 3: Team Init & Task Decomposition (Phase-at-a-Time)**
-   ```
-   mcp__beads-village__init(team="oh-my-beads", leader=true)
-   ```
 
    <HARD-GATE>
    **NEVER decompose tasks or research the codebase yourself.** Spawn the Architect subagent for decomposition.
@@ -320,49 +199,15 @@ Jump to Phase 2 with inline planning:
    You MUST spawn an Architect subagent via the Agent tool to propose beads.
    </HARD-GATE>
 
-   Spawn Architect (decomposition mode) to propose beads for the **current phase only**:
-   ```
-   Agent(
-     description="Architect decomposition (phase <N>)",
-     subagent_type="oh-my-beads:architect",
-     prompt="DISPOSITION: Architect\nFEATURE: <slug>\nMODE: decomposition\n\n## plan.md\n<content>\n\n## CONTEXT.md\n<content>\n\n## Phase Scope\nDecompose ONLY the current execution phase (<phase_name>).\nPropose beads for this phase's stories only. Each bead description carries the lines `Risk: R0|R1|R2|R3` and `Disposition: Engineer|TestEngineer|TestcaseAuthor`.\nSet Is-Final-Phase: true if this is the last phase, false otherwise.",
-     model="opus"
-   )
-   ```
-
-   The Architect returns the proposed beads (title, description with `Risk:` and `Disposition:` lines, priority, tags, deps),
-   `Beads-Proposed` and `Is-Final-Phase`. Peers never call `add`: **Master creates each bead** with
-   `mcp__beads-village__add(...)`, keeping the `Risk:` and `Disposition:` lines in the description. Master may raise a
-   `Risk`; lowering one needs a `Downgrade-Reason` later in the `[REVIEW-PLAN]`.
-
-   For a bead tagged `testcases`, also spawn the Architect with `DISPOSITION: TestcaseAuthor`, `MODE: testcases`, `BEAD: <id>`
-   (output `.oh-my-beads/plans/testcases-<id>.md`).
-
-   Store the `Is-Final-Phase` flag in session.json for the loop-back check after Phase 6.
-
-   Verify graph integrity:
-   ```
-   mcp__beads-village__graph()
-   mcp__beads-village__bv_insights()
-   ```
-
-   **For simple path:** Only one phase exists, so `is_final_phase` is always `true`.
+   Before Phase 3 read `skills/master/references/phase-3-decomposition.md` (`init`, Architect proposes, Master `add()`s each bead
+   with `Risk:` and `Disposition:` lines, `Is-Final-Phase`, graph check).
 
    Update session.json: `current_phase: "phase_3_decomposition"` → `current_phase: "phase_4_validation"`
 
 4. **Phase 4: Validation & Approval**
-   Invoke the validating skill for comprehensive pre-execution verification:
-   ```
-   Skill: oh-my-beads:validating
-   ```
-   The validating skill runs (all spawns are Master's, per the Spawn Table):
-   - **Structural verification** — 8 dimensions (max 3 iterations), statuses `OK|ISSUE`, result `APPROVE|FINDINGS`
-   - **Spike execution** — time-boxed investigation of HIGH-risk items
-   - **Bead polishing** — graph analytics, deduplication, fresh-eyes review
-   - **Exit-state readiness** — confirms phase will be delivered if all beads close
-   - **Approval gate (HITL Gate 3)** — first line `GATE 3 <phase>`; user chooses Sequential or Parallel
 
-   See `skills/validating/SKILL.md` for full protocol and reference files.
+   Before Phase 4 read `skills/master/references/phase-4-validation.md`. Invoke `oh-my-beads:validating`.
+   **HITL Gate 3:** first line `GATE 3 <phase>`; the user chooses Sequential or Parallel.
 
    Update session.json: `current_phase: "phase_4_validation"` → `current_phase: "phase_5_execution"`
 
@@ -388,34 +233,8 @@ Jump to Phase 2 with inline planning:
    This file survives context compaction and enables session recovery.
    </HARD-GATE>
 
-   **Sequential Mode:**
-   ```
-   Loop until all beads for current phase are closed:
-     1. mcp__beads-village__ls(status="ready") → pick first
-     2. Write worker prompt to .oh-my-beads/plans/worker-{bead-id}.md
-     3. Spawn Worker with single bead context and keep its agent ID:
-        Agent(description="Worker: <bead-id>", subagent_type="oh-my-beads:worker",
-              prompt="DISPOSITION: Engineer\nFEATURE: <slug>\nBEAD: <bead-id>\n\nStartup hint: <bead-id> (read .oh-my-beads/plans/worker-<bead-id>.md)",
-              model="sonnet")
-     4. Worker: claim → reserve(..., reason="bead:<bead-id>") → implement → HANDBACK: Engineer DONE + [DONE] <bead-id> → release.
-        After [DONE] the Worker makes no further writes until resumed (the candidate is paused).
-     5. → Phase 6 review for this bead
-     6. ACCEPT → mcp__beads-village__done(id="<bead-id>", msg="ACCEPT <candidate>")
-     7. CHANGES_REQUESTED → resume the same Worker (see Phase 6; max 2 retries)
-   ```
-   A Worker `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED` is answered by Master: fix the premise, spawn the missing
-   owner, or decide. A tests-for-bead need is a `test-engineer` spawn (`DISPOSITION: TestEngineer`, `BEAD`), before
-   `[REVIEW-PLAN]`, so its test files are part of the frozen candidate. A test-engineer write into a reserved path after
-   `[REVIEW-PLAN]` voids the candidate and needs `[REVIEW-PLAN]` with `Round + 1`.
-
-   **Parallel Mode (Swarming):**
-   Invoke the swarming skill for orchestrated parallel execution:
-   ```
-   Skill: oh-my-beads:swarming
-   ```
-   Even in parallel mode, write `worker-{bead-id}.md` for each bead before Workers claim them.
-
-   See `skills/swarming/SKILL.md` for full protocol and reference files.
+   Before Phase 5 read `skills/master/references/phase-5-execution.md` (sequential loop, Worker spawn, parallel mode via
+   `oh-my-beads:swarming`). Even in parallel mode write `worker-{bead-id}.md` first.
 
    Update session.json: `current_phase: "phase_5_execution"` → `current_phase: "phase_6_review"`
 
@@ -444,132 +263,25 @@ Jump to Phase 2 with inline planning:
    More seats than the minimum need a `Reason`. Lowering the architect's `Risk` needs a `Downgrade-Reason`. The
    Supervisor lists every R0 skip and every deviation, so write the reason as if it will be read.
 
-   **Per-bead flow (for every bead after its Worker's `[DONE] <id>`; seats only for Risk R1 or higher):**
+   **Spike or duplicate bead (R0 path, no code).** A bead with zero reserved paths (a spike, a duplicate, a container bead)
+   needs no seat and no `Agent` spawn. Three steps, in this order:
+   1. `[REVIEW-PLAN] <id>` with `Round: 1`, `Bead-Risk: R0`, `Risk: R0`, `Seats: none` and a non-empty `Reason` of at least
+      20 characters that says why (for example `spike: finding recorded in the bead, no files changed`).
+   2. `[ACCEPT] <id>` bound to the frozen candidate (`Seats-Returned: SKIPPED`).
+   3. `done(id, msg="ACCEPT <candidate>")`.
+   The hook allows it when a plan exists, `Reason` is not empty and the candidate still matches. Never use `br close`.
+   A bead that reserved paths with code behavior is not R0: use R1 or higher.
 
-   1. **Plan and freeze.** Send the plan; this freezes the candidate (hash of the bead's reserved paths) and returns it:
-      ```
-      mcp__beads-village__msg(subj="[REVIEW-PLAN] <id>", to="all", thread="<id>",
-        body="Round: <n>\nBead-Risk: R<0-3>\nRisk: R<0-3>\nDowngrade-Reason: <text or none>\nSeats: <comma list or none>\nReason: <text, include the protocol.md floor>")
-      ```
-      `Round` is `1` the first time and `previous + 1` after every `CHANGES_REQUESTED`. The hash arrives as `Candidate frozen: <id> round <n> sha256:...`
-      and is stored in `reviews/<id>.json` under the session state dir; `Read` it if the context line is missing.
-      For R0 skip the seats: the next step is `[ACCEPT]` with that hash.
-   2. **Spawn the seats** (parallel) with a neutral brief: outcome, candidate, mandate, facts, falsifiable questions.
-      ```
-      Agent(description="Review <id>: <seat>", subagent_type="oh-my-beads:<reviewer|verifier|security-reviewer>",
-            prompt="DISPOSITION: Reviewer\nFEATURE: <slug>\nBEAD: <id>\nMODE: review\nCANDIDATE: sha256:<hex>\nROUND: <n>\n\n## Mandate\n<lens>\n\n## Acceptance Criteria\n<bead criteria>\n\n## Facts\n<paths, decisions D#>\n\n## Questions\n<falsifiable questions>",
-            model="sonnet")
-      ```
-      Never name the Worker, never state a verdict you expect, never paste earlier findings into a first-review brief
-      (the hook denies `expected verdict`, `should pass`, `should approve`, `prior findings:`).
-   3. **Collect** each seat's `[APPROVE] <id>` or `[FINDINGS] <id>` (`inbox(thread="<id>")`) and its handback.
-   4. **Rule.** For each material finding give the reason and the residual risk. `P1 > 0` from any seat forbids `ACCEPT`.
-      Missing required proof (for example a `verifier` with no command) is not acceptable as recorded risk: ask for the check.
-   5. **Record the verdict** (main thread only; `msg(subj=..., to="all", thread="<id>", body=...)`, one `Key: value` per body line):
-      ```
-      subj: [ACCEPT] <id>
-      body: Verdict: ACCEPT
-            Round: <n>
-            Candidate: sha256:<hex>
-            Seats-Returned: <seat>=<APPROVE|FINDINGS>,...   (or SKIPPED)
-            Findings-Ruled: <n or none>
-            Evidence: <line>
-
-      subj: [CHANGES_REQUESTED] <id>
-      body: Verdict: CHANGES_REQUESTED
-            Round: <n>
-            Required: <list>
-
-      subj: [BLOCKED] <id>
-      body: Verdict: BLOCKED
-            Needs: <text>
-      ```
-      Then, after `[ACCEPT]`: `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")`.
-   6. **CHANGES_REQUESTED path (max 2 retries per bead):** resume the existing Worker with `SendMessage` to its agent ID so it keeps context:
-      ```
-      SendMessage(to="<worker-agent-id>",
-                  message="CHANGES_REQUESTED for <id> (round <n>):\n<findings, file:line, required fixes>\nFix only these, re-verify, re-send [DONE], release.")
-      ```
-      If the ID is unavailable or the resume is refused, spawn a fresh `Agent(subagent_type="oh-my-beads:worker", ...)` whose
-      prompt includes `worker-<id>.md` plus the findings. After the Worker's new `[DONE]`, send a new `[REVIEW-PLAN]` with
-      `Round: <n+1>`, then re-review by resuming the same seat (`SendMessage`, first line
-      `RE-REVIEW <id> ROUND <n+1> CANDIDATE sha256:<hex>`, plus its own prior findings). A replacement seat gets a neutral first brief.
-      Prior approval never carries to a new candidate. After 2 failed retries invoke the debugging skill, then escalate to the user.
-      Three consecutive findings of the same class mean investigate the mechanism, not a fourth point fix.
-
-   **Batch verification (after all per-bead rulings of the phase):** read project memory for build commands, then spawn a
-   `verifier` (`MODE: batch`, `PHASE-REVIEW: <slug> <k>`) on the phase candidate (union of the phase's exclusive paths):
-   ```
-   Read ~/.oh-my-beads/projects/{hash}/project-memory.json   # build.test, build.build, build.lint if present
-   ```
-   Result is `APPROVE` or `FINDINGS` plus `Commands` (`<cmd> => exit <n>`). On failure identify the bead(s) and resume the
-   Worker(s); max 2 iterations. Skip it only if every bead of the phase was R0 and no source changed.
-
-   **Phase 6.5: Feature-Level Full Review (Master spawns the seats; round risk = highest bead risk of the phase)**
-
-   | Round risk | Seats |
-   |------------|-------|
-   | all R0 | none: send `[ROUND-REVIEW] <slug> <k>` with body `Seats: none` and `Reason: <text>` |
-   | highest R1 | `code-reviewer` (Code+Architecture), `reviewer` with `MODE: learnings` |
-   | R2 or R3 | `code-reviewer`, `security-reviewer`, `reviewer` with `MODE: learnings` |
-
-   Spawn them with `PHASE-REVIEW: <slug> <k>`, `MODE: specialist` (or `learnings`), the build commands, CONTEXT.md, plan.md
-   and the phase git diff. Specialist prompts live in `skills/reviewer/references/review-agent-prompts.md`.
-   Send `[ROUND-REVIEW] <slug> <k>` (`Seats: <list>`, `Reason: <text>`) when done.
-
-   **Findings become beads created by Master** (`add`, template `skills/reviewer/references/review-bead-template.md`):
-   `P1` = fix bead in the same round, blocks Phase 7 (resume or spawn a Worker, then run it through the Phase 6 flow);
-   `P2`/`P3` = follow-up beads.
-
-   **Round close and loop-back check:**
-   If `supervisor.at` in `~/.oh-my-beads/config.json` contains `round` (default), after EVERY phase (the final one too) send
-   ```
-   mcp__beads-village__msg(subj="[ROUND-CLOSE] <slug> <k>", to="all", body="Phase: <n>\nIs-Final-Phase: true|false")
-   ```
-   A hook starts the Supervisor run. Do not wait for it and do not start it yourself.
-   ```
-   if is_final_phase == false:
-     → Loop back to Phase 3 (decomposition) for the next phase
-     → Repeat Phase 3 → Phase 4 → Phase 5 → Phase 6 cycle
-
-   if is_final_phase == true:
-     → Proceed to Phase 7 (summary & compounding)
-   ```
-
-   Update session.json accordingly:
-   - Loop back: `current_phase: "phase_3_decomposition"` (increment phase counter)
-   - Final: `current_phase: "phase_7_summary"`
+   Before Phase 6 and Phase 6.5 read `skills/master/references/phase-6-review.md` (per-bead flow, verdict messages,
+   CHANGES_REQUESTED path, batch verification, Phase 6.5 seats, findings beads, `[ROUND-CLOSE]` and the loop-back check).
+   After every phase update session.json: `current_phase: "phase_3_decomposition"` (loop back, increment the phase counter)
+   when `is_final_phase` is false, else `current_phase: "phase_7_summary"`.
 
 7. **Phase 7: Final Summary & Compounding**
 
-   **Step 7.0 — Verify closure.** `ls(status="open")` can return nothing for an open issue, so do not rely on it alone. Check
-   ```
-   br list --json    # or read .beads/issues.jsonl: no issue may be open except follow-up P2/P3 beads
-   ```
-   and confirm every `P1` finding has a closed fix bead and a `[ROUND-REVIEW]` or phase review exists for each phase.
+   Before Phase 7 read `skills/master/references/phase-7-summary.md`. Check closure with `br list --json`, not only
+   `ls(status="open")`; write WRAP-UP.md; run `oh-my-beads:compounding`; set session.json `active: false`, `current_phase: "complete"`.
 
-   **Step 7.1 — Write WRAP-UP.md:**
-   Generate execution report: beads completed, files modified, review rounds and retries, phases executed.
-   List each `supervisor-<n>.md` (report path, `Status`, your answer to each P1; a run still `running` is listed as running)
-   and every R0 skip with its reason. Write `.oh-my-beads/history/<feature>/WRAP-UP.md`
-
-   **Step 7.2 — Run Compounding (4 Parallel Analysis Agents):**
-   Invoke the compounding skill to capture learnings:
-   ```
-   Skill: oh-my-beads:compounding
-   ```
-   The compounding skill runs 4 parallel analysts (spawned by Master, `explorer`, `MODE: analysis`):
-   - **Pattern Extractor** — identifies reusable code/architecture/process patterns
-   - **Decision Analyst** — evaluates decisions (good calls, bad calls, surprises, trade-offs)
-   - **Failure Analyst** — catalogs failures, blockers, wasted effort with prevention rules
-   - **Exit-State Auditor** — compares planned vs actual outcomes, decision compliance, scope fidelity
-
-   These produce:
-   - `.oh-my-beads/history/learnings/YYYYMMDD-<slug>.md` — structured learnings file (with `anti_patterns:`)
-   - Updates to `.oh-my-beads/history/learnings/critical-patterns.md` — promoted critical findings
-
-   **Step 7.3 — Close Session:**
-   Set session.json → `active: false`, `current_phase: "complete"` (State_Writes command with `--active false --phase complete`).
 </Steps>
 
 <Tool_Usage>

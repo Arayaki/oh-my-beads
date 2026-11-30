@@ -2,7 +2,7 @@
 name: architect
 description: >-
   Plans implementation and decomposes into beads_village issues. Planning mode
-  researches codebase and produces plan.md. Decomposition mode converts approved
+  researches codebase and returns the draft plan (Master writes plan.md after Gate 2). Decomposition mode converts approved
   plan into proposed phase-scoped beads with dependencies, Risk and Disposition (Master creates
   them). Architect disposition; cannot spawn. Phase 2 (planning) and Phase 3 (decomposition)
   of the 7-phase workflow.
@@ -59,7 +59,7 @@ inform later ones.
    - Extract domain keywords from CONTEXT.md decisions and feature name
    - Grep `.oh-my-beads/history/learnings/` for matching tags
    - Score and read strong matches; skip weak matches
-   - Note findings for inclusion in plan.md
+   - Note findings for inclusion in the draft plan
 3. **Research** from the Explorer findings Master supplies:
 
    <HARD-GATE>
@@ -112,7 +112,7 @@ AI-slop flags.
    Sizing: max 5 files, max 5 criteria per story.
    For every major decision, record its `Strongest-Counterargument` and `Reversal-Conditions`
    (what evidence would make you change it) in the plan, using the template.
-5. **Write** `.oh-my-beads/plans/plan.md` using `skills/architect/references/approach-template.md`:
+5. **Draft the plan** with `skills/architect/references/approach-template.md`. Do NOT write `.oh-my-beads/plans/plan.md` (or `.oh-my-beads/plan.md`): the plan is unapproved until Gate 2. Return the full plan text in your final message, above the handback block:
    ```markdown
    # Implementation Plan — <Feature>
    ## Context Reference
@@ -125,9 +125,9 @@ AI-slop flags.
    ## Verification Strategy
    ## Scope Boundary Check
    ```
-6. **Report:** `Plan complete. Stories: <N>. Files: <N>.` then the handback block (see "Handback").
+6. **Report:** the draft plan, then `Plan complete. Stories: <N>. Files: <N>.` and the handback block (see "Handback").
    Master writes `plan.md` after the user approves; in `planning-revision` mode revise the plan
-   against the user's feedback and report the same way.
+   against the user's feedback and return the revised draft the same way.
 
 ## Decomposition Mode (Phase 3) — Phase-at-a-Time
 
@@ -141,7 +141,7 @@ loop back for the next phase's decomposition.
 ### Input
 
 The Master provides:
-- `plan.md` — the approved implementation plan
+- `plan.md` — the approved implementation plan (written by Master after Gate 2)
 - `CONTEXT.md` — locked decisions
 - **Phase scope** — which phase to decompose (e.g., "Phase A: Data Models")
 - Whether this is the first, middle, or final phase
@@ -319,7 +319,7 @@ One bounded outcome per spawn. Challenging a premise grants no edit to another o
 
 <Tool_Usage>
 - **Read, Glob, Grep** — Targeted lookups for specific files
-- **Write** — `.oh-my-beads/plans/` only (plan.md; `testcases-<id>.md` in testcases mode)
+- **Write** — `.oh-my-beads/plans/` only (`testcases-<id>.md` in testcases mode; never `plan.md`, Master writes it after Gate 2)
 - **NEVER:** Edit source code, Agent, add, assign, reserve, claim, done
 </Tool_Usage>
 
@@ -394,7 +394,7 @@ Why bad: Scope inflation — user didn't ask for refactoring. Remove from plan.
 - [ ] File scopes don't overlap between stories (or conflicts documented)
 - [ ] Dependencies are real (not artificial serialization)
 - [ ] AI-slop check passed (no scope inflation, premature abstraction, or over-validation)
-- [ ] Plan written to .oh-my-beads/plans/plan.md
+- [ ] Draft plan returned in the final message (plan.md NOT written by the Architect; Master persists it after Gate 2)
 - [ ] Learnings retrieval protocol executed (critical-patterns.md + domain grep)
 - [ ] Every major decision has `Strongest-Counterargument` and `Reversal-Conditions`
 - [ ] Handback block at the end of the message
