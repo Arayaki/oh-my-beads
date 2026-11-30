@@ -182,15 +182,16 @@ test("fence targets: all of OMB_HOME (config.json too), the plugin root, ~/.clau
   mkdirSync(join(TEMP_DIR, ".claude"), { recursive: true });
   writeFileSync(join(TEMP_DIR, ".claude", "Settings.Local.JSON"), "{}");
   const env0 = { ...process.env };
-  process.env.OMB_HOME = OMB_HOME; process.env.CLAUDE_PLUGIN_ROOT = plug; process.env.HOME = SCRATCH;
+  const cfgDir = join(SCRATCH, "claude-cfg");
+  process.env.OMB_HOME = OMB_HOME; process.env.CLAUDE_PLUGIN_ROOT = plug; process.env.HOME = SCRATCH; process.env.CLAUDE_CONFIG_DIR = cfgDir;
   try {
     const t = fenceTargets(TEMP_DIR);
-    for (const want of [OMB_HOME, plug, join(SCRATCH, ".claude"), join(TEMP_DIR, ".mcp.json"), join(TEMP_DIR, ".claude", "settings.json"),
+    for (const want of [OMB_HOME, plug, join(SCRATCH, ".claude"), cfgDir, join(TEMP_DIR, ".mcp.json"), join(TEMP_DIR, ".claude", "settings.json"),
       join(TEMP_DIR, ".claude", "settings.local.json"), join(TEMP_DIR, ".claude", "Settings.Local.JSON"), join(TEMP_DIR, ".beads")]) assert(t.includes(want), `${want} in ${JSON.stringify(t)}`);
     process.env.CLAUDE_PLUGIN_ROOT = dirname(TEMP_DIR); // cwd is inside the plugin root (claude --plugin-dir <this repo>)
     assert(!fenceTargets(TEMP_DIR).includes(dirname(TEMP_DIR)), "plugin root that holds cwd is not a target");
   } finally {
-    for (const k of ["OMB_HOME", "CLAUDE_PLUGIN_ROOT", "HOME"]) { if (env0[k] === undefined) delete process.env[k]; else process.env[k] = env0[k]; }
+    for (const k of ["OMB_HOME", "CLAUDE_PLUGIN_ROOT", "HOME", "CLAUDE_CONFIG_DIR"]) { if (env0[k] === undefined) delete process.env[k]; else process.env[k] = env0[k]; }
     rmSync(join(TEMP_DIR, ".claude"), { recursive: true, force: true });
   }
 });
