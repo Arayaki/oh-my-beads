@@ -54,7 +54,15 @@ Read `<S>/session.json` for `feature_slug` (`<slug>`). If it has none, use the n
 
 ## Step 2: Pick `<n>`
 
-`<n>` is one more than the highest `supervisor-<n>.md` already in `.oh-my-beads/history/<slug>/` (1 if none). The trigger is `manual`.
+Reserve `<n>` with the launcher, from the project root, so it cannot collide with a hook-started run or a second `/oh-my-beads:supervise`:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/supervisor-launch.mjs" --reserve --state-dir "<S>"
+```
+
+It prints one JSON line, `{"n":<n>,"report":".oh-my-beads/history/<slug>/supervisor-<n>.md"}`. It takes the number under the lock of `<S>/supervisor.json`,
+never hands out a number twice and skips a number whose report file exists. If it exits non-zero, tell the user and stop: do not pick a number by hand.
+The trigger is `manual`.
 
 ## Step 3: Read, facts first
 
@@ -66,7 +74,7 @@ Read in this order, and stop reading when you have what you need:
 4. Transcripts: the main `transcript_path` and each Peer's `agent_transcript_path` stored in `<S>/subagent-tracking.json`.
    Grep them for the keys in the facts file. Do not read a multi-megabyte transcript whole: that exhausts the budget and ends the run `PARTIAL`.
 
-Use only Read, Grep, Glob and these read-only commands, exactly as written: `git diff --stat`, `git log --oneline -n 30`, `git status --short`, `br list`, `br show`. Never pass `--output` or any other flag to git.
+Use only Read, Grep, Glob, the one `--reserve` command of Step 2 and these read-only commands, exactly as written: `git diff --stat`, `git log --oneline -n 30`, `git status --short`, `br list`, `br show`. Never pass `--output` or any other flag to git.
 
 ## Step 4: Write the report
 

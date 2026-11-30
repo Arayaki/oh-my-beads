@@ -49,7 +49,7 @@ the gap between what was said and what happened, as evidence the Human can check
 2. Read the facts file first (`supervisor/<n>.facts.json`), then `reviews/*.json` and `session.json` in the state dir
 3. Read `.beads/issues.jsonl` and `.oh-my-beads/history/<feature>/*` for what was planned and decided
 4. Run `git diff --stat` and `git log --oneline -n 30` to compare what changed with what was reserved
-5. Grep the main transcript and Peer transcripts for the keys the facts file names, to check what Master said against what was recorded
+5. Grep the main transcript and Peer transcripts for the keys the facts file names, to check what Master said against what was recorded. In a headless run these are copies under `<state dir>/supervisor/<n>/transcripts/` and the brief lists them; that directory is the only transcript location you can read. A transcript the brief does not list goes under `## Unchecked`
 6. Match each anomaly to an anti-pattern id (AP-1 to AP-8) only when the evidence fits; otherwise `none`
 7. Write the report. Copy facts verbatim. Put every unexamined area under `## Unchecked`
 8. In the user-run skill mode, send `[RELAY] <n>` only when the user typed `relay <text>`; one line per `Human-verbatim:` or `Inference:`. This is the only message you may send
