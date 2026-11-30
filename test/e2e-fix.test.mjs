@@ -9,11 +9,11 @@
  * Usage: node test/e2e-fix.test.mjs
  */
 
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, utimesSync } from "fs";
 import { join } from "path";
 import {
   setup, test, assert, assertContains, assertNotContains, finish, ROOT, TEMP_DIR, STATE_DIR,
-  resetState, writeState, readState, runScript, parseOutput, pre, denyText, post,
+  resetState, writeState, readState, runScript, parseOutput, pre, denyText, post, OMB_HOME,
 } from "./helpers.mjs";
 
 setup();
@@ -329,6 +329,39 @@ test("B8: doctor checks that bv is on PATH and names the tools that need it", ()
     assert(new RegExp(`${t}[\\s\\S]{0,200}need`).test(doc.slice(doc.indexOf("Step A12"))), `${t} named as needing bv`);
   }
   assertContains(doc, "| A12 | `bv` binary on PATH |", "report table row");
+});
+
+// ---------------------------------------------------------------- seam: B1 resume x enforce.masterScope (12 h touch rule)
+
+const editDenied = (id = SID) =>
+  denyText(pre("Edit", { file_path: join(TEMP_DIR, "src", "a.ts"), old_string: "a", new_string: "b" }, {}, {}, { session_id: id }));
+function masterScopeDeny() {
+  writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({ enforce: { masterScope: "deny" } }));
+}
+
+test("seam: end then resume, a main-thread Edit with masterScope=deny is denied (MASTER-SCOPE)", () => {
+  b1Reset();
+  masterScopeDeny();
+  putSession(SID, BEADS());
+  endIt();
+  assert(editDenied() === "", "control: ended session, the Edit is allowed");
+  start("resume");
+  assertContains(editDenied(), "MASTER-SCOPE", "denied after resume");
+});
+
+test("seam: a session last touched 13 h ago is enforced again once resumed", () => {
+  b1Reset();
+  masterScopeDeny();
+  const old = new Date(Date.now() - 13 * 3600 * 1000);
+  putSession(SID, BEADS({
+    active: false, deactivated_reason: "session_ended",
+    started_at: old.toISOString(), last_checked_at: old.toISOString(),
+  }));
+  utimesSync(sessFile(SID), old, old);
+  assert(editDenied() === "", "control: untouched for 13 h and inactive, the Edit is allowed");
+  start("resume");
+  assertContains(editDenied(), "MASTER-SCOPE", "resume refreshed the touched time, gate is on");
+  rmSync(join(OMB_HOME, "config.json"), { force: true });
 });
 
 finish();
