@@ -1,0 +1,256 @@
+#!/usr/bin/env node
+
+/**
+ * Lane G3 residuals of PR #3 (F1, F2, PR3V-06, PR3-04, PR3-05, PR3-06, PR3-07, B1 warn, Monitor pin).
+ * Each fix has a test that fails on the code of aaa6357 (run this file against a copy of that tree to see it).
+ * Uses its own workspace and OMB_HOME (see test/helpers.mjs). Simulated hook input only; no real `br`, `at` or `crontab`.
+ *
+ * Usage: node test/g3-residuals.test.mjs
+ */
+
+import { join, relative } from "path";
+import { writeFileSync, mkdirSync, symlinkSync, rmSync, mkdtempSync, realpathSync } from "fs";
+import { tmpdir } from "os";
+import {
+  SCRIPTS_DIR, TEMP_DIR, OMB_HOME, STATE_DIR,
+  setup, writeState, test, assert, assertContains, assertNotContains,
+  MASTER, WORKER, SEAT, SLP_SESSION, slpReset, pre, denyText, warnText, finish,
+} from "./helpers.mjs";
+
+process.env.OMB_HOME = OMB_HOME;
+setup();
+const bbMod = await import(join(SCRIPTS_DIR, "bash-beads.mjs"));
+const { getProjectStateRoot } = await import(join(SCRIPTS_DIR, "state-tools", "resolve-state-dir.mjs"));
+
+const DENY = "BEAD-AUTHORITY: only Master closes, creates or assigns beads";
+const VERIFIER = SEAT("verifier", "v1");
+const TEST_ENGINEER = SEAT("test-engineer", "t1");
+const parseDenied = (cmd) => bbMod.beadCliCalls(cmd, { cwd: TEMP_DIR }).some((c) => !bbMod.isBeadRead(c));
+// A Peer: parse result and the real hook agree. Both must deny, or both allow.
+const peerDenied = (cmd) => {
+  const p = parseDenied(cmd);
+  const h = denyText(pre("Bash", { command: cmd }, WORKER)).includes(DENY);
+  assert(p === h, `parse (${p}) and hook (${h}) differ: ${cmd}`);
+  return h;
+};
+const masterDenied = (cmd) => denyText(pre("Bash", { command: cmd }, MASTER)).includes("CLOSE-BYPASS");
+
+const LF = "\n", VT = "\v", FF = "\f", CR = "\r";
+
+// ---- F1 ----
+
+test("F1: env -S splits on a real LF, VT, FF or CR in the value; `A=1<LF>br list` stays a read", () => {
+  slpReset();
+  const rows = [];
+  for (const ws of [LF, VT, FF, CR, LF + LF, " " + LF, CR + LF]) {
+    rows.push(`env -S 'br${ws}close b1'`, `env -S "br${ws}close b1"`, `env --split-string='br${ws}close b1'`, `env -S'br${ws}close b1'`, `env -iS 'br${ws}close b1'`,
+      `sudo env -S 'br${ws}close b1'`, `nohup env -S 'br${ws}close b1'`, `/usr/bin/env -S 'br${ws}close b1'`, `env -S 'br${ws}create x'`, `env -S 'FOO=1${ws}br${ws}close b1'`,
+      `sh -c "env -S 'br${ws}close b1'"`, `env -S 'br\\_${ws}close b1'`, `env -S 'br${ws}update b1 --status closed'`);
+  }
+  for (const cmd of rows) assert(peerDenied(cmd), `denied: ${JSON.stringify(cmd)}`);
+  for (const cmd of [`env -S 'br${LF}close b1'`, `env -S 'br${VT}close b1'`, `env -S 'br${FF}close b1'`, `env -S 'br${CR}close b1'`]) {
+    assert(masterDenied(cmd), `Master CLOSE-BYPASS: ${JSON.stringify(cmd)}`);
+  }
+  // nearby rows that must stay allowed: reads, and a backslash-t / backslash-n written as text (env does not split on them)
+  for (const cmd of [`env -S 'A=1${LF}br list'`, `env -S 'A=1${VT}br list'`, `env -S 'br${LF}list'`, `env -S 'npm${LF}test'`, `env -S 'br\\nclose b1'`, `env -S 'br\\tclose b1'`, `env -S 'echo${LF}br close'`]) {
+    assert(!peerDenied(cmd), `allowed: ${JSON.stringify(cmd)}`);
+  }
+});
+
+// ---- F2, PR3V-06 ----
+
+test("F2: `crontab -- file` reads the file after `--`", () => {
+  slpReset();
+  writeFileSync(join(TEMP_DIR, "evil.cron"), "* * * * * br close b1\n");
+  writeFileSync(join(TEMP_DIR, "safe.cron"), "* * * * * echo hi\n");
+  for (const cmd of ["crontab -- evil.cron", "crontab -u me -- evil.cron", "nohup crontab -- evil.cron", "sudo crontab -- evil.cron", "sudo -u root crontab -u me -- evil.cron", "crontab -u me -- evil.cron; true",
+    "timeout 5 crontab -- evil.cron", "env FOO=1 crontab -- evil.cron", "crontab -u me evil.cron", "crontab evil.cron"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  for (const cmd of ["crontab -- safe.cron", "crontab -u me -- safe.cron", "nohup crontab -- safe.cron", "crontab -l", "crontab -u me -l", "crontab -e", "crontab -- missing.cron", "at -- now"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+test("PR3V-06: a job read from stdin with `< file` is scanned (at, batch, crontab), like `sh < file`", () => {
+  slpReset();
+  writeFileSync(join(TEMP_DIR, "evil.sh"), "br close b1\n");
+  writeFileSync(join(TEMP_DIR, "safe.sh"), "echo hi\n");
+  for (const cmd of ["at now < evil.sh", "at now <evil.sh", "at now + 1 minute < evil.sh", "batch < evil.sh", "crontab - < evil.sh", "crontab < evil.sh", "crontab <evil.sh", "crontab -u me - < evil.sh",
+    "crontab - <evil.sh", "sudo at now < evil.sh", "nohup crontab - < evil.sh", "at now 0<evil.sh", "at now 0< evil.sh", "at -q a now < evil.sh", "at now < safe.sh < evil.sh",
+    "sh < evil.sh", "sh <evil.sh", "bash <evil.sh", "bash < evil.sh"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  for (const cmd of ["at now < safe.sh", "at now <safe.sh", "batch < safe.sh", "crontab - < safe.sh", "crontab <safe.sh", "sh <safe.sh", "sh < safe.sh", "at now < missing.sh", "at now <<< 'echo hi'", "at -l", "crontab -l"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+// ---- PR3-04 ----
+
+test("PR3-04: a git alias that runs a bead write is denied for a Peer; ordinary git stays allowed", () => {
+  slpReset();
+  writeFileSync(join(TEMP_DIR, "evil.sh"), "br close b1\n");
+  for (const cmd of ["git -c alias.x='!br close b1' x", "git -c \"alias.x=!br close b1\" x", "git -calias.x='!br close b1' x", "git -c alias.x='!br create y' x", "git -c alias.x='!f() { br close b1; }; f' x",
+    "git config alias.x '!br close b1'", "git config --global alias.x '!br close b1'", "git config --local --add alias.x '!br close b1'", "git config alias.x '!br close b1' && git x",
+    "git -c alias.x='!sh evil.sh' x", "git config alias.x '!sh evil.sh'", "sudo git -c alias.x='!br close b1' x", "nohup git config alias.x '!br close b1'", "env FOO=1 git -c alias.x='!br close b1' x",
+    "git -C /tmp -c alias.x='!br close b1' x", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='!br close b1' git x", "/usr/bin/git -c alias.x='!bd close b1' x", "FOO='!br close b1' git --config-env=alias.x=FOO x",
+    "git -c alias.x='!br update b1 --status closed' x"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+  assert(masterDenied("git -c alias.x='!br close b1' x"), "Master CLOSE-BYPASS through an alias");
+  for (const cmd of ["git commit -m x", "git -c user.name=x commit -m 'br close b1'", "git -c user.name=x -c user.email=y commit -m z", "git config alias.co checkout", "git config user.name x", "git config --global alias.st status",
+    "git -c alias.x='!echo hi' x", "git config alias.x '!br list'", "git -c alias.x='!br list' x", "git log --grep='br close'", "git diff -- .beads", "git config --get alias.x", "git -c alias.x='!sh safe.sh' x", "git status"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+});
+
+// ---- PR3-05 ----
+
+test("PR3-05: br vcs-status and br gate list|show are reads for a Peer; gate report and audit stay denied", () => {
+  slpReset();
+  for (const cmd of ["br vcs-status", "br vcs-status --runtime-files", "br --json vcs-status", "br gate list t-1", "br gate show t-1", "br --json gate list t-1", "br --db /tmp/x/beads.db gate list t-1", "bd gate list t-1", "br vcs-status | head"]) {
+    assert(!peerDenied(cmd), `allowed: ${cmd}`);
+  }
+  for (const cmd of ["br gate report t-1 --gate g --status pass", "br gate", "br audit", "br audit record", "br audit log t-1", "br vcs-status; br close b1", "br gate list t-1 && br close b1", "env -S 'br gate report t-1'", "br gate-x list t-1"]) {
+    assert(peerDenied(cmd), `denied: ${cmd}`);
+  }
+});
+
+test("PR3-05: for Master `br <cmd> --help` / `-h` is allowed; a real close, and a help word that is an option value, is not", () => {
+  slpReset();
+  for (const cmd of ["br close --help", "br close -h", "br delete --help", "br --json close --help", "br close b1 --help", "br update --help", "bd close --help"]) {
+    assert(!masterDenied(cmd), `Master allowed: ${cmd}`);
+  }
+  for (const cmd of ["br close b1", "br close b1 --reason -h", "br close b1 --reason --help", "br close b1 --reason=x --help", "br update b1 --status closed", "br update b1 --status closed --help", "br close b1; br close --help",
+    "br close --help; br close b1", "br close b1 -- --help", "env -S 'br close b1'", "sh -c 'br close b1'"]) {
+    assert(masterDenied(cmd), `Master denied: ${cmd}`);
+  }
+});
+
+test("PR3-05: for a Peer a help word that is an option value is not help (`br close b1 --reason -h` really closes b1 in br 0.7.6)", () => {
+  slpReset();
+  for (const cmd of ["br close b1 --reason -h", "br close b1 --reason --help", "br close b1 -r -h", "br create x --description --help", "br close b1 --reason=y --help"]) assert(peerDenied(cmd), `denied: ${cmd}`);
+  for (const cmd of ["br close --help", "br close -h", "br create --help", "br close b1 --help", "br --json update --help", "br doctor --help"]) assert(!peerDenied(cmd), `allowed: ${cmd}`);
+});
+
+// ---- PR3-06 ----
+
+test("PR3-06: a Peer file tool is denied on a path that resolves through a symlink into .beads or the state root; new files and other links still work", () => {
+  slpReset();
+  const scratch = mkdtempSync(join(tmpdir(), "g3-link-"));
+  try {
+    mkdirSync(join(TEMP_DIR, ".beads"), { recursive: true });
+    mkdirSync(join(TEMP_DIR, "src", "sub"), { recursive: true });
+    writeFileSync(join(TEMP_DIR, ".beads", "issues.jsonl"), "");
+    for (const l of ["lnk", "lnk2", "chain", "dang", "ok", "stl"]) rmSync(join(TEMP_DIR, l), { force: true });
+    symlinkSync(".beads", join(TEMP_DIR, "lnk"));
+    symlinkSync("lnk", join(TEMP_DIR, "chain")); // a link to a link
+    symlinkSync(join(".beads", "not-yet.jsonl"), join(TEMP_DIR, "dang")); // dangling: a Write creates .beads/not-yet.jsonl
+    symlinkSync("src", join(TEMP_DIR, "ok"));
+    symlinkSync(join(OMB_HOME, "projects"), join(TEMP_DIR, "stl"));
+    const tools = [["Write", (p) => ({ file_path: p, content: "x" })], ["Edit", (p) => ({ file_path: p, old_string: "a", new_string: "b" })], ["MultiEdit", (p) => ({ file_path: p, edits: [] })], ["NotebookEdit", (p) => ({ notebook_path: p })]];
+    const bad = ["lnk/issues.jsonl", "lnk/new.jsonl", "lnk/deep/new/x.jsonl", "chain/issues.jsonl", "./lnk/../lnk/issues.jsonl", "dang", join(TEMP_DIR, "lnk", "issues.jsonl"), "lnk"];
+    for (const [tool, input] of tools) {
+      for (const who of [WORKER, TEST_ENGINEER, SEAT("architect", "a1")]) {
+        for (const p of bad) assertContains(denyText(pre(tool, input(p), who)), "BEAD-AUTHORITY", `${tool} ${who.agent_type} ${p}`);
+      }
+      for (const p of ["src/a.txt", "ok/a.txt", "ok/new/a.txt", "newdir/x.txt", "src/sub/b.md", ".beadsx/a", "lnk-not/a"]) {
+        assertNotContains(denyText(pre(tool, input(p), WORKER)), "BEAD-AUTHORITY", `${tool} allowed ${p}`);
+      }
+    }
+    assert(denyText(pre("Write", { file_path: "lnk/issues.jsonl", content: "x" }, MASTER)) === "", "Master may write .beads");
+    // STATE-OWNER goes through the same helper, for every role including Master
+    for (const who of [MASTER, WORKER]) {
+      assertContains(denyText(pre("Write", { file_path: join("stl", relative(join(OMB_HOME, "projects"), STATE_DIR), "x.json"), content: "x" }, who)), "STATE-OWNER", `state link ${who.agent_type || "master"}`);
+    }
+    // a cwd that itself sits under a symlink: the real .beads is still the root
+    const cwdLink = join(scratch, "proj");
+    symlinkSync(TEMP_DIR, cwdLink);
+    // the project state is keyed by the cwd string, so the linked cwd needs its own active session
+    const linkState = getProjectStateRoot(cwdLink);
+    mkdirSync(linkState, { recursive: true });
+    writeFileSync(join(linkState, "session.json"), JSON.stringify(SLP_SESSION()));
+    const viaReal = join(realpathSync(TEMP_DIR), ".beads", "issues.jsonl");
+    assertContains(denyText(pre("Write", { file_path: viaReal, content: "x" }, WORKER, {}, { cwd: cwdLink })), "BEAD-AUTHORITY", "cwd under a symlink, path by the real name");
+    assertContains(denyText(pre("Write", { file_path: ".beads/issues.jsonl", content: "x" }, WORKER, {}, { cwd: cwdLink })), "BEAD-AUTHORITY", "cwd under a symlink, relative path");
+    assertContains(denyText(pre("Write", { file_path: "lnk/issues.jsonl", content: "x" }, WORKER, {}, { cwd: cwdLink })), "BEAD-AUTHORITY", "cwd under a symlink, link in the tree");
+    assertNotContains(denyText(pre("Write", { file_path: "src/a.txt", content: "x" }, WORKER, {}, { cwd: cwdLink })), "BEAD-AUTHORITY", "cwd under a symlink, ordinary file");
+  } finally {
+    for (const l of ["lnk", "chain", "dang", "ok", "stl"]) rmSync(join(TEMP_DIR, l), { force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+// ---- PR3-07 (closed: the code is right on aaa6357, no fail-before is possible) ----
+
+test("PR3-07: hook-level pins for #18/#19 (pass on the old code too: they show the behavior, not a missing export)", () => {
+  slpReset();
+  assert(denyText(pre("Bash", { command: "tmux new -d 'br close b1'" }, WORKER)).includes(DENY), "#18: tmux quoted command denied through the hook");
+  assert(denyText(pre("Bash", { command: "echo x &> .beads/issues.jsonl" }, WORKER)).includes(".beads is Master-only"), "#19: &> .beads denied through the hook");
+  assert(denyText(pre("Bash", { command: "jq '.' .beads/issues.jsonl" }, WORKER)) === "", "#19: read of .beads allowed through the hook");
+});
+
+// ---- Monitor pin (closed: the enforcer already treats Monitor like Bash) ----
+
+test("Monitor: `Monitor {command: \"br close b1\"}` is denied for a Worker and a verifier (pin, passes on the old code)", () => {
+  slpReset();
+  for (const who of [WORKER, VERIFIER]) {
+    assertContains(denyText(pre("Monitor", { command: "br close b1" }, who)), DENY, `Monitor ${who.agent_type}`);
+    assertContains(denyText(pre("Monitor", { command: "env -S 'br close b1'" }, who)), DENY, `Monitor env -S ${who.agent_type}`);
+  }
+  assert(denyText(pre("Monitor", { command: "npm test" }, WORKER)) === "", "Monitor npm test allowed");
+});
+
+// ---- B1: a switched-off live Mr.Beads session warns on a bead write, never denies ----
+
+test("B1: a switched-off live Mr.Beads session warns on a bead write (Bash and MCP); no deny", () => {
+  slpReset();
+  const off = { ...SLP_SESSION(), active: false, deactivated_reason: "session_ended" };
+  writeState(off);
+  for (const who of [MASTER, WORKER]) {
+    for (const cmd of ["br close b1", "br create x", "env -S 'br close b1'", "git -c alias.x='!br close b1' x"]) {
+      const p = pre("Bash", { command: cmd }, who);
+      assert(denyText(p) === "", `no deny: ${cmd}`);
+      assertContains(warnText(p), "OMB-STATE", `warn ${who.agent_type || "master"}: ${cmd}`);
+    }
+  }
+  for (const tool of ["mcp__beads-village__done", "mcp__plugin_oh-my-beads_beads-village__add", "mcp__beads-village__assign"]) {
+    const p = pre(tool, { id: "b1" }, MASTER);
+    assert(denyText(p) === "", `no deny: ${tool}`);
+    assertContains(warnText(p), "OMB-STATE", tool);
+  }
+  // a read, a non-bead command and a read-only MCP tool stay quiet
+  for (const cmd of ["br list", "ls", "git status", "br close --help"]) assertNotContains(warnText(pre("Bash", { command: cmd }, MASTER)), "OMB-STATE", `quiet: ${cmd}`);
+  assertNotContains(warnText(pre("mcp__beads-village__ls", { status: "ready" }, MASTER)), "OMB-STATE", "quiet ls");
+  // an active session is untouched by the warning (the real gates run instead)
+  writeState(SLP_SESSION());
+  assertNotContains(warnText(pre("Bash", { command: "br create x" }, MASTER)), "switched off", "active session: no B1 text");
+});
+
+test("B1: no session file, a Mr.Fast session, a cancelled or finished Mr.Beads session: no warning and no deny", () => {
+  slpReset();
+  const cases = {
+    "no session file": null,
+    "Mr.Fast, inactive": { ...SLP_SESSION(), mode: "mr.fast", active: false, deactivated_reason: "session_ended" },
+    "Mr.Fast, active": { ...SLP_SESSION(), mode: "mr.fast" },
+    "cancelled (phase)": { ...SLP_SESSION(), active: false, current_phase: "cancelled" },
+    "cancelled (reason)": { ...SLP_SESSION(), active: false, deactivated_reason: "cancelled_by_user" },
+    "complete": { ...SLP_SESSION(), active: false, current_phase: "complete", deactivated_reason: "session_ended" },
+    "no phase": { ...SLP_SESSION(), active: false, current_phase: "" },
+    "unknown mode": { ...SLP_SESSION(), mode: "weird", active: false },
+  };
+  for (const [name, st] of Object.entries(cases)) {
+    if (st) writeState(st); else { rmSync(join(STATE_DIR, "session.json"), { force: true }); rmSync(join(TEMP_DIR, ".oh-my-beads", "state", "session.json"), { force: true }); }
+    for (const who of [MASTER, WORKER]) {
+      for (const [tool, input] of [["Bash", { command: "br close b1" }], ["mcp__beads-village__done", { id: "b1" }]]) {
+        if (who === WORKER && tool !== "Bash") continue; // the Worker role table denies done() by itself
+        const p = pre(tool, input, who);
+        assertNotContains(warnText(p), "OMB-STATE", `${name} ${who.agent_type || "master"} ${tool}: no warning`);
+        assert(denyText(p) === "", `${name} ${who.agent_type || "master"} ${tool}: no deny (${denyText(p)})`);
+      }
+    }
+  }
+});
+
+finish();

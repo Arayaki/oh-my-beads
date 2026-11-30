@@ -1685,6 +1685,9 @@ test("PR3V-05: the Bash parse is linear in the number of tokens (nohup/env follo
 
 // -- #19 .beads write targets --
 
+// PR3-07: on the old code (c4d2e8d) the two #19 tests failed only because `beadsWriteTarget` was not exported yet, which shows
+// the export is new, not that the old behavior was wrong. The hook-level asserts in them (and `PR3-07` in test/g3-residuals.test.mjs)
+// run the real hook, which on the old code denied a read of .beads and allowed `echo x &> .beads/issues.jsonl`.
 test("FU-G #19: read-only use of .beads is allowed for a Peer", () => {
   slpReset();
   for (const cmd of ["jq 'select(.priority>1)' .beads/issues.jsonl", "jq -r '.[] | select(.status==\"open\")' .beads/issues.jsonl", "cat .beads/issues.jsonl > /tmp/snap.jsonl", "cat .beads/issues.jsonl >> /tmp/snap.jsonl",

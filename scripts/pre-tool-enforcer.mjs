@@ -35,15 +35,15 @@
  * supervisor role table apply.
  */
 
-import { join, resolve, sep } from "path";
-import { statSync } from "fs";
+import { join, resolve, sep, dirname, basename } from "path";
+import { statSync, lstatSync, realpathSync, readlinkSync } from "fs";
 import { homedir } from "os";
 import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "./helpers.mjs";
 import { getEnforceConfig, getSupervisorConfig } from "./config.mjs";
 import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "./review-state.mjs";
 import { gateCheck } from "./supervisor-launch.mjs";
-import { beadCliCalls, isBeadRead, beadsWriteTarget } from "./bash-beads.mjs";
+import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget } from "./bash-beads.mjs";
 
 // --- Role Restrictions ---
 // Canonical beads-village tool name. Incoming names are canonicalised with
@@ -137,6 +137,31 @@ const REVIEW_SEATS = new Set(["reviewer", "verifier", "code-reviewer", "security
 /** True when `child` is `parent` or below it (both absolute). */
 function inside(child, parent) {
   return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+/**
+ * PR3-06: the path as the file system sees it. realpath of the deepest existing ancestor plus the rest of the names, so a
+ * file that does not exist yet still resolves; a dangling symlink is followed by hand (a Write creates its target).
+ */
+function realResolve(p, hops = 0) {
+  const abs = resolve(p);
+  const rest = [];
+  let cur = abs;
+  for (;;) {
+    try { return join(realpathSync(cur), ...rest); } catch { /* not there, or dangling: go on below */ }
+    try {
+      if (hops < 40 && lstatSync(cur).isSymbolicLink()) return join(realResolve(resolve(dirname(cur), readlinkSync(cur)), hops + 1), ...rest);
+    } catch { /* no entry */ }
+    const up = dirname(cur);
+    if (up === cur) return abs;
+    rest.unshift(basename(cur));
+    cur = up;
+  }
+}
+
+/** `child` is `parent` or below it, by name or by real path (both sides resolved, so a cwd under a symlink works). */
+function insideReal(child, parent) {
+  return inside(child, parent) || inside(realResolve(child), realResolve(parent));
 }
 
 const FILE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
@@ -268,8 +293,13 @@ function sessionContext(data) {
   const cwd = data.cwd || process.cwd();
   const { stateDir } = resolveStateDir(cwd, data);
   const session = readJson(join(stateDir, "session.json"));
-  return { cwd, S: stateDir, beads: !!(session?.active && session.mode === "mr.beads") };
+  // B1: a live Mr.Beads session that is switched off (SessionEnd, not a cancel): its gates do not run, so say it on a bead write.
+  const switchedOff = !!session && session.active === false && session.mode === "mr.beads"
+    && !!session.current_phase && !TERMINAL_PHASES.has(session.current_phase) && !/cancel/i.test(String(session.deactivated_reason || ""));
+  return { cwd, S: stateDir, beads: !!(session?.active && session.mode === "mr.beads"), switchedOff };
 }
+
+const TERMINAL_PHASES = new Set(["complete", "completed", "failed", "cancelled", "canceled", "fast_complete"]);
 
 /**
  * Run the Mr.Beads gates. Returns { type: "deny"|"warn", reason } or null (no objection).
@@ -277,14 +307,22 @@ function sessionContext(data) {
  */
 function runGates(data, rawToolName, toolName) {
   const ctx = sessionContext(data);
-  if (!ctx.beads) return null;
+  if (!ctx.beads) {
+    // B1: warn only, never deny (a project that does not use Mr.Beads must keep working). Parsed only for a switched-off session.
+    if (ctx.switchedOff) {
+      const write = MASTER_ONLY.includes(toolName)
+        || (isShellTool(toolName) && beadCliCalls(extractBashCommand(data), { cwd: ctx.cwd }).some((c) => !isBeadRead(c)));
+      if (write) return { type: "warn", reason: "OMB-STATE: this Mr.Beads session is switched off (active:false), so the bead gates (CLOSE-BYPASS, DONE-GATE) are NOT checking this call. Say \"omb\" to resume it or \"cancel omb\" to drop it." };
+    }
+    return null;
+  }
   const { cwd, S } = ctx;
   const input = data.tool_input || {};
 
   // 1. State owner: hook-owned files under the project state root.
   if (toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit") {
     const fp = extractFilePath(data);
-    if (fp && inside(resolve(cwd, fp), getProjectStateRoot(cwd))) {
+    if (fp && insideReal(resolve(cwd, fp), getProjectStateRoot(cwd))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
     }
   }
@@ -292,7 +330,7 @@ function runGates(data, rawToolName, toolName) {
   // 1a. RR2-06: a Peer never edits the bead database (`<cwd>/.beads`) with a file tool; Master may.
   if (FILE_WRITE_TOOLS.has(toolName) && data.agent_id) {
     const fp = extractFilePath(data);
-    if (fp && inside(resolve(cwd, fp), join(cwd, ".beads"))) {
+    if (fp && insideReal(resolve(cwd, fp), join(cwd, ".beads"))) {
       return { type: "deny", reason: "BEAD-AUTHORITY: .beads is Master-only" };
     }
   }
@@ -325,7 +363,7 @@ function runGates(data, rawToolName, toolName) {
       if (calls.some((c) => !isBeadRead(c))) {
         return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
       }
-    } else if (calls.some((c) => MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=|-s=?)?closed$/i.test(x))))) {
+    } else if (calls.some((c) => !isHelpCall(c) && (MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=|-s=?)?closed$/i.test(x)))))) {
       return { type: "deny", reason: "CLOSE-BYPASS: use done() after ACCEPT" };
     }
   }
