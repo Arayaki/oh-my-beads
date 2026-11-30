@@ -148,12 +148,49 @@ function cmdWrite(args) {
 
   writeJsonAtomic(path, existing);
 
-  process.stdout.write(JSON.stringify({
+  const out = {
     success: true,
     session_id: sessionId || "root",
     path,
     data: existing,
-  }));
+  };
+  // BUG-4: warn (never refuse) when a Mr.Beads session is set to complete without Phase 6.5.
+  if (args.phase === "complete" && existing.mode === "mr.beads") {
+    const warning = roundReviewWarning(sessionDir);
+    if (warning) out.warning = warning;
+  }
+  process.stdout.write(JSON.stringify(out));
+}
+
+/**
+ * Did Master send [ROUND-REVIEW] for the current round, and before its [ROUND-CLOSE]?
+ * Facts come from hook-health.json (`rounds`, written by post-tool-verifier) and reviews/*.json.
+ * shortcut: current round = highest round number the hooks saw; a round with no message at all is
+ * invisible. Upgrade when session.json stores the phase counter.
+ * @returns {string|null} a warning text, or null when all is in order.
+ */
+function roundReviewWarning(sessionDir) {
+  const rounds = (readJson(join(sessionDir, "hook-health.json")) || {}).rounds || {};
+  const ks = Object.keys(rounds).map(Number).filter(Number.isFinite);
+  const k = ks.length ? Math.max(...ks) : null;
+  const cur = k === null ? null : rounds[String(k)];
+  const label = k === null ? "this session" : `round ${k}`;
+  if (cur && cur.review) {
+    if (cur.close && cur.close.seq < cur.review.seq) {
+      return `[ROUND-CLOSE] for ${label} was sent before its [ROUND-REVIEW]. Phase 6.5 and the batch verifier should run before the close.`;
+    }
+    return null;
+  }
+  // No [ROUND-REVIEW]: fine only when every bead was an R0 skip with a recorded reason.
+  const dir = join(sessionDir, "reviews");
+  let recs = [];
+  try {
+    recs = readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => readJson(join(dir, f))).filter((r) => r && r.bead);
+  } catch { /* no reviews dir */ }
+  const r0Skip = (r) => (r.bead_risk === "R0" || r.risk === "R0") && (r.seats || []).length === 0 && String(r.plan_reason || "").trim() !== "";
+  if (recs.every(r0Skip)) return null;
+  return `No [ROUND-REVIEW] was recorded for ${label}, and not every bead is an R0 skip with a reason. ` +
+    "Run Phase 6.5 (and the batch verifier), send [ROUND-REVIEW] <slug> <k>, then set the phase complete.";
 }
 
 function cmdList() {
