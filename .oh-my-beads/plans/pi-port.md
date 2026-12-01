@@ -1,6 +1,6 @@
 # Kế hoạch port Oh-My-Beads sang pi (cách giữa: lõi chung, hai vỏ host)
 
-Trạng thái: bản nháp, chưa duyệt. Khảo sát trên commit `9dd9f88`. pi-coding-agent ở `~/.bun/install/global/node_modules/@earendil-works/pi-coding-agent`, pi-subagents ở `~/.pi/agent/npm/node_modules/pi-subagents`.
+Trạng thái: bản nháp, đã review (`APPROVE WITH CHANGES`, `proxy8317/gpt-6.2-sol`, `.pi-subagents/artifacts/b3330bce_reviewer_0_output.md`). Mục 10 ghi các sửa đổi theo review và **thắng** các mục trước khi mâu thuẫn. Khảo sát ban đầu trên commit `9dd9f88`; baseline mới là `e547a88` (số test ghi lại khi chạy `npm test` ở P0, không dùng con số 734 cố định). pi-coding-agent ở `~/.bun/install/global/node_modules/@earendil-works/pi-coding-agent`, pi-subagents ở `~/.pi/agent/npm/node_modules/pi-subagents`.
 
 ## 1. Mục tiêu và phạm vi
 
@@ -169,7 +169,7 @@ Làm trước, mỗi spike là một extension thử trong `/tmp`, không sửa 
 | S7 | `tool_call` của các tool trong một message chạy song song hay tuần tự? | 2 bash cùng lúc, log thời điểm | nếu song song: thêm test race cho `review-state` (đã có `withLock`) |
 | S8 | `Atomics.wait` trong tiến trình pi có làm kẹt TUI rõ rệt không? | gọi `withLock` có tranh chấp | viết `withLockAsync` dùng `setTimeout` cho vỏ pi |
 
-Kết quả ghi vào `.oh-my-beads/history/pi-port/SPIKES.md`. Gate: duyệt kết quả spike trước khi làm P1. S1, S3 thất bại thì cần duyệt lại kế hoạch.
+Kết quả mỗi spike ghi vào `.oh-my-beads/history/pi-port/spikes/S<n>.md` (một file mỗi spike để chạy song song), gộp thành `SPIKES.md` ở gate. Cách kiểm của S1–S8 đã được mở rộng và có thêm S9–S11, xem mục 10.2. Gate: duyệt kết quả spike **và** hợp đồng C1–C6 (mục 10.1) trước khi làm P1. S1, S3, S9 thất bại thì cần duyệt lại kế hoạch.
 
 Ước lượng: 1–1.5 ngày.
 
@@ -319,3 +319,53 @@ P1 có giá trị riêng cả khi dừng port: lõi test được trực tiếp,
 2. **File sinh ra:** commit `pi/agents` và `pi/skills` vào repo; test kiểm file khớp với generator.
 3. **Model:** người dùng tự chọn. `~/.oh-my-beads/config.json` có `pi.models.<role>` = `"provider/model-id"` (tùy chọn kèm thinking, ví dụ `"anthropic/claude-sonnet-4-5:high"`) và `pi.models.default`. Thứ tự: role ⇒ default ⇒ bỏ trống (model hiện tại của pi). `setup omb` cho chọn từ `pi --list-models`; `doctor omb` báo id không tồn tại.
 4. **Quy trình:** không chạy bằng Mr.Beads; task được ghi vào beads-village (team `pi-port`) để làm tay.
+
+## 10. Sửa theo review (thắng các mục trên khi mâu thuẫn)
+
+Nguồn: `.pi-subagents/artifacts/b3330bce_reviewer_0_output.md`. Số trong ngoặc là số finding của review.
+
+### 10.1 Hợp đồng phải chốt trước P1 (C1–C6, viết ở `.oh-my-beads/history/pi-port/CONTRACTS.md`)
+
+- **C1. Danh tính workflow (1).** Tách `(workflow project root, workflow session id)` của Master khỏi cwd, session và transcript riêng của mỗi tiến trình. Con có danh tính ổn định cùng đích resume `(runId, index)` của pi-subagents. Con chỉ được ghi nhận khi có xác nhận launch thật, không đoán lúc preflight. Chỉ tiến trình gốc làm bootstrap, cancel, shutdown và dừng Supervisor: con thoát không được chạy `session-end` trên phiên cha. Con OMB thiếu hoặc sai danh tính bị chặn trước mọi lệnh được bảo vệ. `state-bridge` và `keyword-detector` (hiện dùng state cấp project) gắn vào cùng workflow. Chưa hỗ trợ cwd khác hoặc nhiều con trong một lệnh thì chặn các dạng đó.
+- **C2. Thứ tự `done` (2).** Preflight tuần tự không phải tuần tự hóa: pi chạy các tool cùng message song song sau preflight. `done` được đánh giá lúc thực thi, trong guard hoặc một đường close do OMB kiểm soát; các lệnh ghi vào path được bảo vệ bị loại trừ tới khi `done` xong; batch cùng message có `done` lẫn ghi xung đột thì bị từ chối; tính cả lệnh ghi đang chạy ở con. Trường hợp `done` khi chưa thấy `msg` nào (`gate-blind`) phải được nêu rõ: giữ cảnh báo và hiện ra, hoặc từ chối khi readiness chưa xác nhận đường review.
+- **C3. Bề mặt tool đóng (3).** Danh sách tool/đường được **hỗ trợ** cho mỗi vai; tool không phân loại bị chặn trong workflow đang chạy. Tool ghi nhiều đích: kiểm mọi đích hoặc tắt ở bản đầu. `subagent` chỉ cho các dạng launch/resume đã kiểm (bản đầu: một agent đã biết, một project mỗi lệnh). Readiness của extension OMB ở con là bắt buộc để launch: thiếu extension hoặc không rõ danh tính thì không launch. Ghi rõ ranh giới tin cậy với các extension khác có thể sửa `event.input` sau OMB (xem S11).
+- **C4. Transport beads-village (4).** Một transport và một chế độ exposure duy nhất (ứng viên: MCP direct của pi), nguồn cấu hình pi (`~/.pi/agent/mcp.json` / `.pi/mcp.json`), dựa trên `.mcp.json` hiện tại (`beads-village@2.1.0`, `BEADS_WS`). Lệnh bị cấm không bao giờ tới server; grant một phần chỉ hash các path được cấp; không mất `msg` thành công, không ghi nhận `msg` lỗi là thành công; giữ `structuredContent` khi thêm context OMB. Không cấu hình hai cầu nối độc lập.
+- **C5. Path được bảo vệ và lệnh shell thật (5).** Một tập path bảo vệ theo host dùng chung cho luật file và fence OS: cấu hình pi thật (`PI_CODING_AGENT_DIR`/`--agent-dir`, project `.pi/`), đường launch MCP/extension, state OMB, gói OMB, dữ liệu bead; resolve real path. Peer có fence phải chạy shell đã biết, không có `shellCommandPrefix` ngoài kiểm soát, hoặc fence cài ở chỗ thực thi shell. Test chứng minh lệnh thật chạy bên trong fence, không chỉ thấy template bọc.
+- **C6. Ranh giới lỗi và thời hạn (6).** `Promise.race` không ngắt được code đồng bộ. Hook nặng (enforcer, ledger review, probe fence, preflight Supervisor) chạy qua ranh giới tiến trình hoặc worker có thể hủy, không commit state sau khi hết hạn; handler nhẹ (prompt/context) chạy trong tiến trình. Phân biệt bốn trường hợp: bị từ chối, gate bên trong lỗi, hết giờ, thiếu guard; chính sách fail cho lệnh được bảo vệ trên pi; hành vi CC giữ nguyên. Điều này sửa mục 2.3 và kiến trúc mục 4: vỏ pi không gọi `handle` của enforcer trong tiến trình pi cho tới khi S8 chứng minh được giới hạn thời gian.
+
+### 10.2 Spike sửa và thêm
+
+| ID | Thay đổi |
+|----|----------|
+| S1 | Chạy ở đúng chế độ launch con đã cài; handback sai, sửa lại, rồi một run độc lập sau đó; marker một-lần-retry reset theo run logic; kiểm cả abort (8) |
+| S2 | Dựa trên `.mcp.json` hiện tại; trong fixture riêng gọi thật `reserve`, `msg`, `done` và phản hồi lỗi từ root lẫn Peer, qua đường direct và mọi đường lồng (codemode) đang bật (4) |
+| S3 | Thêm: extension thiếu hoặc lỗi ở con, danh tính không rõ; `tools:`/`extensions:` của agent có làm mất handler `tool_call` không (3) |
+| S4 | Thêm: launch async trả `results: []` ngay; tìm đường hoàn tất async thật và cách lấy handback đúng một lần (8) |
+| S5 | Thêm: ghi đúng một file report, không ghi thêm, không gọi MCP ghi; tiến trình detached nhận đúng host, model, transcript, danh tính để kill; có trần chi phí hay không (9) |
+| S7 | Thay `sleep` bằng test xác định: candidate đã ACCEPT, cùng message có `done` và một lệnh ghi có hiệu ứng trễ (2) |
+| S8 | Mở rộng: Git/file đồng bộ chậm, probe fence 3 s, ghi async trễ sau khi hết hạn; kết luận ranh giới tiến trình cho C6 (6) |
+| S9 (mới) | Cha thật + hai con: một ledger OMB, reservation riêng, một con resume, một con thoát mà cha vẫn active (1) |
+| S10 (mới) | `shellCommandPrefix`, shell tùy chỉnh, `--agent-dir`; lệnh bị fence chạy thật bên trong fence (5) |
+| S11 (mới) | Thứ tự handler `tool_call` giữa nhiều extension: extension nạp sau có sửa được input đã kiểm không (3) |
+
+### 10.3 Lát dọc ngay sau P0 (11)
+
+Trước khi làm tiếp các bước tách lõi rủi ro thấp: một profile pi sạch, phiên bản pi được hỗ trợ, MCP khai báo thật, đúng chế độ launch con, ledger chung, shutdown của con, một `done` được duyệt và một `done` bị chặn. Sau lát dọc thì ước lượng lại.
+
+### 10.4 Sửa giai đoạn
+
+- **P1 (10).** Thêm hàm dựng output thuần bên cạnh wrapper cũ, đổi cùng lúc với từng hook, cuối cùng mới bỏ wrapper. `slpContext` chỉ sống trong một lần gọi. Hợp đồng host/clock/env áp cho cả đồ thị import (kể cả `resolve-state-dir`, `helpers`), test gọi lặp cùng project và xen kẽ host khác nhau. Thêm fixture đường lỗi của CC. Cache Supervisor 60 s là state lưu file, không phải state module. `test/run-all.mjs` đã tự tìm `*.test.mjs`, không cần sửa runner.
+- **P2/toolmap (10).** Edit của pi dùng `oldText`/`newText`; OMB hash `old_string`/`new_string`: ánh xạ đổi cả tên trường.
+- **P2.1, P4, P5 (7).** `files` trong `package.json` có `pi/`; khai báo discovery agent (`pi-subagents.agents`); test cài từ gói đã pack, ngoài cây nguồn, profile sạch. Model và budget do adapter áp vào mọi launch (foreground, background, resume), không dựa vào prompt; `turnBudget.maxTurns` chỉ là giới hạn mềm, ghi rõ. Test role ⇒ default ⇒ bỏ trống, kèm hậu tố thinking, bằng launch input bắt được. File sinh ra dùng gốc gói lúc chạy, không đường dẫn tuyệt đối.
+- **P3.5, P1.5 (8).** Tách launch, kiểm/retry và kết toán cuối; handback lấy một lần từ message foreground hoặc đường hoàn tất async thật. Giữ metadata spawn-mode tin cậy thay vì quét chuỗi transcript. Đo context bằng API của pi thay vì bộ đếm kiểu CC. Matrix: handback đúng/thiếu, abort, timeout, resume, không có session.
+- **P6 (9).** Supervisor là port bảo mật: writer đúng path report, test thất bại nếu nhận ghi thêm hoặc MCP ghi. Không chứng minh được trần chi phí thì Supervisor tự động trên pi bị hoãn (chỉ chạy tay), và đó phải là quyết định thu hẹp phạm vi được duyệt.
+- **Cảnh báo (P3).** Mỗi loại thông báo được xếp vào: vào context model, kênh chẩn đoán, hoặc block. `notify` không thấy được ở chế độ `-p`/JSON không thay được cảnh báo. Test cả TUI lẫn headless.
+- **P3.6, P3.2, P7.3, P5b, epic (11).** P3.6 phụ thuộc P4 (agents) hoặc fixture tương đương. P3.2 dựng trạng thái không-blind trước khi kiểm chặn khi thiếu ACCEPT. E2E dùng Complex cho 3 gate (Simple chỉ có 2) và yêu cầu kết quả thành công. Thêm lỗi parallel/async/resume vào matrix. Mỗi keyword phụ (setup, doctor, learner, external context, update) được ánh xạ hoặc loại trừ rõ, không lọt chỉ dẫn `Skill` của CC. Epic có tiêu chí phát hành: bằng chứng chạy thật, tài liệu, không còn blocker cưỡng chế.
+
+### 10.5 Ước lượng
+
+13–15 ngày ở mục 8 là cho bản prototype, không có dự phòng. Ước lượng lại sau lát dọc, tách riêng thời gian cho tool/hủy, hồi quy bảo mật trên host thật, và quyết định Supervisor.
+
+### 10.6 Rủi ro mới: extension ở tiến trình con
+
+Child của pi-subagents với `tools:` giới hạn chạy được nhưng không thấy dấu vết nén của jblugin trong session reviewer (`b3330bce`: 148 lệnh tool, 266k token, 0 lần nén). Extension OMB có thể gặp cùng vấn đề: handler sự kiện chạy nhưng tool của extension bị `--tools` ẩn. S3 phải kiểm cả hai.
