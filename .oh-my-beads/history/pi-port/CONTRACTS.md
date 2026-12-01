@@ -137,3 +137,12 @@ Revival precedence is the **current** role/default/root selection at the authori
 | P2.4 — default suite drift / stale tracker checks | Separate deterministic/live pi checks; unchanged baseline runner; replace stale criteria, move `slpContext` to PostToolUse, correct S9 assumption and split V1 estimates. | Shared core; C1, C5; Verification |
 | P2.5 — logical root stop and handback accounting | Root-only `custom_message` result with one continuation per logical request, actual root tests, pure mode-aware validator and delayed final stop; pinned settings API and trusted/untrusted cases. | Event map; C6 |
 | P3.1 — S2 alternatives not dispositioned | Record why direct/model-codemode and setup-written MCP config do not ship; keep bootstrap/guarded dispatch as V1 proofs. | C4 |
+
+## S12 amendments (spike `spikes/S12.md`, result YES; these win over earlier text)
+
+- **C1.** The private non-model bootstrap runs in `session_start` (at the latest `before_agent_start`), so the tool surface is settled before the first provider request. `contact_supervisor` is briefly declared at `session_start`; its removal must land there or in `before_agent_start`, and readiness probes sample the surface at the first provider request, not only at `session_start`.
+- **C3.** `subagent` stays active (hidden from provider declarations) for nested dispatch, so the `omb_spawn` permit check is the only barrier to a raw dispatch. It is a hard precondition: no permit, no dispatch.
+- **C6.** The detached join reads the copied result file: identity is `id ?? runId`; `sessionId` is the parent session file path (compare canonically, do not expect a UUID); `sessionFile` is the child session, pinned under the parent session root or the preallocated `sessionDir`. OMB copies the result file before the runner unlinks it; refuses a duplicate, missing or altered file; and never closes a slot on `subagent-notify` text (it arrives 11.8–18.5 s after the unlink and names only a child session file).
+- **C6, `wait`.** pi-subagents `wait` is not a barrier (it can return before the job is registered). OMB sequences only on its ack/sentinel files and `status.json`.
+- **Revival.** `resume` silently ignores a model override and drops `turnBudget`. A revival is validated like a fresh launch: model, thinking and `sessionFile` are re-read from the revival's own acknowledgement, and a mismatch is refused. OMB enforces its own turn cap for revivals.
+- **Async.** `sessionDir` preallocation holds for foreground runs only; async identity comes from the result file and `status.json`.
