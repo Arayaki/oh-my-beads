@@ -322,6 +322,8 @@ P1 có giá trị riêng cả khi dừng port: lõi test được trực tiếp,
 
 ## 10. Sửa theo review (thắng các mục trên khi mâu thuẫn)
 
+> **Đã bị thay thế bởi `.oh-my-beads/history/pi-port/CONTRACTS.md`.** Chỗ nào mâu thuẫn thì CONTRACTS.md thắng (kể cả mục 10 này).
+
 Nguồn: `.pi-subagents/artifacts/b3330bce_reviewer_0_output.md`. Số trong ngoặc là số finding của review.
 
 ### 10.1 Hợp đồng phải chốt trước P1 (C1–C6, viết ở `.oh-my-beads/history/pi-port/CONTRACTS.md`)

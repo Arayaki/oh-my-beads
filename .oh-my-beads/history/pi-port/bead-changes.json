@@ -11,7 +11,7 @@
       "id": "ohmybeads-0lz.4",
       "description": "Revision 1 specifies C1-C6 with an authoritative pi event map and closes every gate-review disposition in two English artifacts. Proposed tracker changes only; no tracker mutation during the revision.",
       "acceptance_add": [
-        "The final disposition table lists all 13 gate findings. Parse bead-changes.json and validate the effective live blocking graph plus new beads and edges."
+        "The final disposition table lists all 18 gate findings (13 from round 1, 5 from round 2). Parse bead-changes.json and validate the effective live blocking graph plus new beads and edges."
       ]
     },
     {
@@ -20,7 +20,7 @@
       "description": "Review S1-S11, the N4 pinned integration probe and revised C1-C6 before V1. Expect detection/refusal, not prevention, when the child lacks OMB. Resolve required N4 assumptions or return to P0; do not infer approval from this revision.",
       "acceptance_add": [
         "REPLACE EXACT \"SPIKES.md has all 8 entries\" WITH The gate record links the eleven individual spike reports (S1-S11) and N4 evidence.",
-        "REPLACE EXACT \"pi-port.md updated from the results\" WITH CONTRACTS.md and the gate record capture evidence-driven changes without rewriting pi-port.md.",
+        "REPLACE EXACT \"pi-port.md updated from the results\" WITH CONTRACTS.md and the gate record capture evidence-driven changes without rewriting pi-port.md beyond a one-line precedence pointer to CONTRACTS.md.",
         "Record a human yes/no on shipping the manual-only Supervisor cut; absent or negative approval leaves the gate pending. Re-review every Revision 1 disposition before closing or enabling V1."
       ]
     },
