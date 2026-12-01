@@ -47,7 +47,15 @@ function peerRun(command, who = WORKER, direct = false, env = BR_ENV) {
   const out = pre("Bash", { command }, who, env);
   let cmd = updated(out);
   // `direct`: the blocklist reads this spelling and denies it first; run it straight through the fence to prove the boundary alone holds
-  if (!cmd && direct) cmd = wrapFence(command, fenceTargets(TEMP_DIR).concat(BEADS), probe.backend);
+  if (!cmd && direct) {
+    // Row 25: fenceTargets reads OMB_HOME and HOME in THIS process, which has neither set for the test (the hook child gets them). Without them the deny list
+    // names the real ~/.oh-my-beads and ~/.claude, and a row on the test state would pass without the fence. Set both for this call only, then restore.
+    const saved = { OMB_HOME: process.env.OMB_HOME, HOME: process.env.HOME };
+    process.env.OMB_HOME = OMB_HOME;
+    if (env.HOME) process.env.HOME = env.HOME;
+    try { cmd = wrapFence(command, fenceTargets(TEMP_DIR).concat(BEADS), probe.backend); }
+    finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+  }
   if (!cmd) return { out, ran: false };
   const r = spawnSync("bash", ["-c", cmd], { cwd: TEMP_DIR, encoding: "utf8", timeout: 20000, env: { ...process.env, ...env } });
   return { out, ran: true, status: r.status, text: `${r.stdout}${r.stderr}` };
@@ -554,6 +562,21 @@ skipTest("fence (r4-verify P1-1, the 3-step repro): setfacl, setfattr and python
   assert(updated(s3.out)?.includes("beads-fence.py"), "step 3: the next call is still wrapped");
   assert(status() === "open", "the bead stays open");
   assert(peerRun("echo ok > src/ok.txt && cat src/ok.txt").status === 0, "an ordinary write still works");
+});
+
+skipTest("fence (row 25): the direct path fences the TEST state: mv and rm of session.json and config.json fail, the files stay, and OMB_HOME/HOME are restored", () => {
+  slpReset(FENCE_ON);
+  const sj = join(STATE_DIR, "session.json");
+  const cfg = join(OMB_HOME, "config.json");
+  const before = { OMB_HOME: process.env.OMB_HOME, HOME: process.env.HOME };
+  for (const f of [sj, cfg]) {
+    for (const verb of [`mv "$c" "$c.bak"`, `rm "$c"`, `cp /dev/null "$c"`]) {
+      const r = peerRun(`${blind(f)}; ${verb}`, WORKER, true);
+      assert(r.ran && r.status !== 0, `must fail inside the fence: ${verb} ${f} => ${r.ran ? r.status + " " + r.text.slice(0, 100) : JSON.stringify(denyText(r.out))}`);
+      assert(existsSync(f) && !existsSync(`${f}.bak`), `${f} untouched by ${verb}`);
+    }
+  }
+  assert(process.env.OMB_HOME === before.OMB_HOME && process.env.HOME === before.HOME, "the process env is restored after the direct call");
 });
 
 skipTest("fence: Master's Bash is not fenced (a write under .beads works)", () => {
