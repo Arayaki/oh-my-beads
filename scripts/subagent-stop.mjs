@@ -89,7 +89,7 @@ const EXPECTATIONS = {
           for (const e of entries) {
             if (!e.isDirectory()) continue;
             const ctxFile = join(historyDir, e.name, "CONTEXT.md");
-            if (!existsSync(ctxFile)) continue;
+            if (!isRegularFile(ctxFile)) continue; // a FIFO would block the read for ever (row 24)
             const content = readFileSync(ctxFile, "utf8");
             if (/D\d+\s*[:—–-]/m.test(content)) return true;
           }

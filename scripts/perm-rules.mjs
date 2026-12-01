@@ -161,7 +161,7 @@ function forms(piece) {
           // The -S value is a command line; env reads `\_` in it as a blank. GNU env takes any prefix of --split-string (`--s`, `--split`, `--split-str`), in `--s=VALUE` or `--s VALUE` form.
           const long = first === "env" ? /^--(s[a-z-]*)(?:=(.*))?$/s.exec(x) : null;
           const isLong = !!long && "split-string".startsWith(long[1]);
-          if (first === "env" && (x === "-S" || (isLong && long[2] === undefined)) && w[k + 1] !== undefined) { w = [first, ...envSplitWords(w[k + 1]), ...w.slice(k + 2)]; k = 1; continue; }
+          if (first === "env" && (/^-[A-Za-z]*S$/.test(x) || (isLong && long[2] === undefined)) && w[k + 1] !== undefined) { w = [first, ...envSplitWords(w[k + 1]), ...w.slice(k + 2)]; k = 1; continue; }
           const att = first === "env" ? /^-[A-Za-z]*S(.+)$/s.exec(x) ?? (isLong && long[2] !== undefined ? [x, long[2]] : null) : null; // `-S'rm x'`, `-iS'rm x'`, `--split-string='rm x'`, `--s='rm x'`
           if (att) { w = [first, ...envSplitWords(att[1]), ...w.slice(k + 1)]; k = 1; continue; }
           if (opts.has(x)) { k += 2; continue; }

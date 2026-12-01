@@ -285,4 +285,37 @@ test("b-verify P3-2: a switched-off Mr.Beads session warns on batch like on done
   assert(warnText(pre(BVT("ls"), {}, MASTER)) === "", "ls: no warning");
 });
 
+// ---------------------------------------------------------------- fix round 2 (c-verify.md)
+
+test("c-verify P1-1: a sed `e` command or `s///e` flag is seen after any address (number, N~M, A,B, A,+N, A,~N, /re/I, /re/M, \\,re,, a first command, any s delimiter)", () => {
+  slpReset();
+  const X = "br close b1";
+  const bad = [`'1s/x/${X}/e'`, `'1,3s/x/${X}/e'`, `'2s|x|${X}|e'`, `'1~2s/x/${X}/e'`, `'/a/,3s/x/${X}/e'`, `'x;1s/x/${X}/e'`, `'$!{1s/a/b/e}'`, `'1,/y/s/x/${X}/Me'`,
+    `'1~2e ${X}'`, `'0~2e ${X}'`, `'1,+2e ${X}'`, `'1,~2e ${X}'`, `'/x/I e ${X}'`, `'/x/Ie ${X}'`, `'/x/Me ${X}'`, `'\\,x,e ${X}'`, `'/x/,/y/!e ${X}'`, `'1!e ${X}'`, `'$e ${X}'`, `'p;e'`, `'1,3{e}'`, `'1 e'`].map((sc) => `sed ${sc} f`);
+  bad.push(`sed -i '1s/x/${X}/e' f`, `sed -n '1s/x/${X}/ep' f`, `sed --expression='1s/x/${X}/e' f`, `sed -e p -e '1s/x/${X}/e' f`);
+  for (const cmd of bad) assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), "BEAD-AUTHORITY", cmd);
+  const ok = ["sed '1s/a/b/' f", "sed -n '1,3p' f", "sed '/x/Id' f", "sed -n '1s/a/b/p' f", "sed '1~2p' f", "sed '$!N;s/\\n/ /' f", "sed '1,3{s/a/b/;p}' f", "sed 'y/abc/xyz/' f", "sed '1a hello e world' f",
+    "sed '/foo/{p;q}' f", "sed ':a;N;$!ba;s/\\n/ /g' f", "sed '2q5' f", "sed '1,+2d' f", "sed '1,~2d' f", "sed '0~2d' f", "sed 's/hello world/e/' f", "sed '/e/d' f", "sed '1s/e/x/g' f", "sed -n '/x/I p' f", "sed '1,/y/w out.txt' f"];
+  for (const cmd of ok) assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `allowed: ${cmd}`);
+});
+
+test("c-verify P2-1: env -iS / -vS (a cluster ending in S) takes the next word as the command line, so a user rule Bash(rm *) matches", () => {
+  const hit = (cmd) => perm.candidates(cmd).some((t) => perm.matchBashPattern("rm *", t));
+  for (const cmd of ["env -iS 'rm\\_x'", 'env -iS "rm\\_x"', "env -vS 'rm\\_x'", "env -iS rm\\\\_x", "env -iS 'rm x'", "env -S 'rm\\_x'"]) assert(hit(cmd), `should match: ${cmd}`);
+  for (const cmd of ["env -iS 'echo\\_rm'", "env -i echo rm", "env -u A echo hi"]) assert(!hit(cmd), `should not match: ${cmd}`);
+});
+
+test("c-verify P3-1: a FIFO as CONTEXT.md never hangs subagent-stop, and a FIFO as the Supervisor report never hangs classifyReport", () => {
+  slpReset();
+  const dir = join(TEMP_DIR, ".oh-my-beads", "history", "feat-x");
+  mkdirSync(dir, { recursive: true });
+  mkfifo(join(dir, "CONTEXT.md"));
+  const r = runHook("subagent-stop.mjs", { agent_id: "sc1", agent_type: "oh-my-beads:scout", last_assistant_message: "HANDBACK: Scout DONE", session_id: undefined });
+  assert(r.error?.code !== "ETIMEDOUT", "subagent-stop hung on a FIFO CONTEXT.md");
+  mkfifo(join(dir, "supervisor-1.md"));
+  const c = spawnSync(process.execPath, ["--input-type=module", "-e", `import { classifyReport } from ${JSON.stringify(join(SCRIPTS_DIR, "supervisor-launch.mjs"))}; process.stdout.write(JSON.stringify(classifyReport(${JSON.stringify(TEMP_DIR)}, ".oh-my-beads/history/feat-x/supervisor-1.md", 1)));`], { encoding: "utf8", timeout: 5000 });
+  assert(c.error?.code !== "ETIMEDOUT", "classifyReport hung on a FIFO report");
+  assert(JSON.parse(c.stdout).status === null, `a FIFO report is no report: ${c.stdout}`);
+});
+
 finish();

@@ -655,6 +655,68 @@ function gitAliasCommands(toks, ctx) {
 // keys that run a program (G4 allowlist). `git rebase main`, `git grep foo`, `sed -n`, `sed -i` on a normal file are not affected.
 const SED_E_FLAG_RE = /\bs(.)(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[A-Za-z0-9]*e/;
 const SED_E_CMD_RE = /(?:^|[;{}\n])\s*(?:(?:\d+|\$|\/(?:\\.|[^/\\])*\/)(?:\s*,\s*(?:\d+|\$|\/(?:\\.|[^/\\])*\/))?\s*!?\s*)?e(?:\s|$)/;
+/**
+ * c-verify P1-1: does this sed script run a command: an `e` command, or the `e` flag of `s`, after ANY address (`1s/x/CMD/e`, `1~2e`, `0~2e`, `1,+2e`, `1,~2e`,
+ * `/re/Ie`, `\,re,e`, `x;1s...`, `2s|x|CMD|e`)? One reader of the script instead of one regex per spelling: it walks the commands the way sed does (optional address,
+ * `!`, command letter), skips the text of `s`, `y`, `a`, `i`, `c`, `r`, `w` and labels so an `e` inside them is not a command, and answers true on doubt (an unterminated
+ * `s`, a bad delimiter). Linear in the script length.
+ * shortcut: the two regexes above stay as a backstop (they can only add denials); `sed -f` files and a script built at run time are not read here.
+ */
+function sedRunsCommand(s) {
+  const n = s.length;
+  let i = 0;
+  const ws = () => { while (i < n && /\s/.test(s[i])) i++; };
+  const digits = () => { while (i < n && s[i] >= "0" && s[i] <= "9") i++; };
+  const eol = () => { while (i < n && s[i] !== "\n") i++; };
+  const body = (d) => { while (i < n) { const c = s[i++]; if (c === "\\") i++; else if (c === d) return true; } return false; }; // up to and past the closing delimiter
+  /** one address: `N`, `N~M`, `$`, `/re/IM`, `\cREc`; with `second`, also `+N` and `~N`. null: unreadable (doubt); false: none here. */
+  const addr = (second) => {
+    const c = s[i];
+    if (c >= "0" && c <= "9") { digits(); if (s[i] === "~") { i++; digits(); } return true; }
+    if (second && (c === "+" || c === "~")) { i++; digits(); return true; }
+    if (c === "$") { i++; return true; }
+    if (c === "/" || c === "\\") {
+      i++;
+      let d = c;
+      if (c === "\\") { d = s[i++]; if (d === undefined || d === "\n" || d === "\\") return null; }
+      if (!body(d)) return null;
+      while (s[i] === "I" || s[i] === "M") i++;
+      return true;
+    }
+    return false;
+  };
+  while (i < n) {
+    const c = s[i];
+    if (/[\s;{}]/.test(c)) { i++; continue; }
+    if (c === "#") { eol(); continue; }
+    const a1 = addr(false);
+    if (a1 === null) return true;
+    if (a1) {
+      ws();
+      if (s[i] === ",") { i++; ws(); if (addr(true) === null) return true; }
+    }
+    ws();
+    while (s[i] === "!") { i++; ws(); }
+    const cmd = s[i++];
+    if (cmd === undefined) break;
+    if (cmd === "e") return true;
+    if (cmd === "s") {
+      const d = s[i++];
+      if (d === undefined || d === "\n" || d === "\\") return true;
+      if (!body(d) || !body(d)) return true;
+      while (i < n && /[A-Za-z0-9]/.test(s[i])) { if (s[i] === "e") return true; if (s[i] === "w") { eol(); break; } i++; }
+    } else if (cmd === "y") {
+      const d = s[i++];
+      if (d === undefined || d === "\n" || d === "\\") return true;
+      if (!body(d) || !body(d)) return true;
+    } else if (cmd === "a" || cmd === "i" || cmd === "c") {
+      while (i < n && s[i] !== "\n") { if (s[i] === "\\") i++; i++; } // text to the end of the line; a backslash continues it
+    } else if (cmd === "r" || cmd === "R" || cmd === "w" || cmd === "W") eol();
+    else if (cmd === ":" || cmd === "b" || cmd === "t" || cmd === "T") { while (i < n && !/[\s;]/.test(s[i])) i++; }
+    else if (cmd === "q" || cmd === "Q" || cmd === "l" || cmd === "L") { ws(); digits(); }
+  }
+  return false;
+}
 const GIT_EXEC_NAMES = ["exec", "upload-pack", "receive-pack", "extcmd", "open-files-in-pager", "tree-filter", "env-filter", "msg-filter", "index-filter", "commit-filter", "tag-name-filter", "parent-filter"];
 /** r3-verify P2-1: git accepts any unambiguous prefix of a long option (`--exe=cmd`, `--upl=cmd`), so any prefix of 2+ characters counts. `{ value }` (undefined when it is the next word) or null. */
 function gitExecOpt(x) {
@@ -712,7 +774,7 @@ function execClass(b, toks, i, out, depth, ctx) {
     }
     for (const sc of scripts) {
       if (sc.length > 20000) { out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); continue; } // too long to read with these patterns: deny on doubt
-      if (SED_E_FLAG_RE.test(sc) || SED_E_CMD_RE.test(sc)) {
+      if (sedRunsCommand(sc) || SED_E_FLAG_RE.test(sc) || SED_E_CMD_RE.test(sc)) {
         // r3-verify P2-1: the text it runs can come from the pattern space (`echo 'br close b1' | sed e`) or be written with \xHH, \oNNN, \dNNN
         // escapes (`s/x/t\x6fuch f/e`), so it cannot be read here: deny any sed with an `e` command or flag for a Peer.
         out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true });
