@@ -25,7 +25,7 @@
 import { readdirSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
-import { hookOutput as _hookOutput, readJson, writeJsonAtomic, getQuietLevel } from "./helpers.mjs";
+import { hookOutput as _hookOutput, readJson, writeJsonAtomic, getQuietLevel, isRegularFile } from "./helpers.mjs";
 import { getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
 
 // --- Config ---
@@ -136,6 +136,7 @@ export function discoverSkills(dir, priority) {
   for (const file of files) {
     try {
       const filePath = join(dir, file);
+      if (!isRegularFile(filePath)) continue; // a FIFO would block the read for ever (row 24)
       const content = readFileSync(filePath, "utf8");
       const { frontmatter, body } = parseFrontmatter(content);
 

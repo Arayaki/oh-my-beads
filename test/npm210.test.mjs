@@ -14,7 +14,7 @@ import { spawnSync } from "child_process";
 import {
   ROOT, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, STATE_DIR, setup, writeState, parseOutput,
   test, assert, assertContains, finish,
-  SLP_SESSION, MASTER, WORKER, SEAT, BVT, BVP, slpReset, pre, denyText,
+  SLP_SESSION, MASTER, warnText, WORKER, SEAT, BVT, BVP, slpReset, pre, denyText,
 } from "./helpers.mjs";
 
 process.env.OMB_HOME = OMB_HOME;
@@ -242,6 +242,47 @@ test("row 23: session-start prints a STATE: line when config.json or session.jso
   assertContains(t, "gates off", "says what it means");
   slpReset();
   assert(!/(^|\n)STATE: /.test(ctx()), "fixed: gone");
+});
+
+// ---------------------------------------------------------------- fix round (b-verify.md)
+
+test("b-verify P1-1: sed -i[SUFFIX] ends the cluster scan, so its suffix is not an e, f or l option and the script after it is read", () => {
+  slpReset();
+  for (const cmd of ["sed -i.new 'e br close b1' f", "sed -i.prev 'e br close b1' f", "sed -i.l 'e br close b1' f", "sed -ni.before 'e br close b1' f", "sed -i.new -n 'e br close b1' f",
+    "sed -i.before 'e' f", "sed -i.new e f", "sed -ni e f", "sed -nl 5 'e br close b1' f"]) assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), "BEAD-AUTHORITY", cmd);
+  for (const cmd of ["sed -i.bak 's/a/b/' f", "sed -i.new 's/a/b/' f", "sed -ni.orig 's/a/b/p' f", "sed -i.l p f", "sed -l 5 p f"]) assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `allowed: ${cmd}`);
+});
+
+test("b-verify P2-1: inside double quotes env -S keeps `\\_` (the shell does), so a user rule Bash(rm *) matches the quoted spellings", () => {
+  const hit = (cmd) => perm.candidates(cmd).some((t) => perm.matchBashPattern("rm *", t));
+  for (const cmd of ['env -S "rm\\_x"', 'env --s="rm\\_x"', 'env -S "rm\\_x y"', 'env -S "  rm\\_x"', 'env --split-string "rm\\_-rf"']) assert(hit(cmd), `should match: ${cmd}`);
+  for (const cmd of ['echo "x\\ y"', 'env -S "echo\\_rm"', 'echo "rm"']) assert(!hit(cmd), `should not match: ${cmd}`);
+  assert(hit('rm "a b"') && hit('rm "a\\"b"') && hit('"rm" x'), "double quotes and escaped quotes still normalise");
+});
+
+test("b-verify P3-1: a FIFO as priority-context.md, working-memory.md or a skill file never hangs session-start, skill-injector or post-tool-verifier", () => {
+  const omb = join(TEMP_DIR, ".oh-my-beads");
+  for (const [rel, script, input] of [
+    ["priority-context.md", "session-start.mjs", { source: "startup" }],
+    ["history/working-memory.md", "session-start.mjs", { source: "startup" }],
+    ["skills/x.md", "skill-injector.mjs", { prompt: "hello" }],
+    ["priority-context.md", "post-tool-verifier.mjs", { tool_name: "Bash", tool_input: { command: "echo" }, tool_response: "<remember priority>keep this</remember>" }],
+    ["history/working-memory.md", "post-tool-verifier.mjs", { tool_name: "Bash", tool_input: { command: "echo" }, tool_response: "<remember>note this</remember>" }],
+  ]) {
+    slpReset();
+    mkdirSync(join(omb, "skills"), { recursive: true });
+    mkfifo(join(omb, rel));
+    const r = runHook(script, input);
+    assert(r.error?.code !== "ETIMEDOUT", `${script} hung on a FIFO ${rel}`);
+    rmSync(join(omb, rel), { force: true });
+  }
+});
+
+test("b-verify P3-2: a switched-off Mr.Beads session warns on batch like on done and reclaim", () => {
+  slpReset();
+  writeState({ ...SLP_SESSION(), active: false, deactivated_reason: "session_ended" });
+  for (const t of ["batch", "reclaim", "done"]) assertContains(warnText(pre(BVT(t), {}, MASTER)), "switched off", t);
+  assert(warnText(pre(BVT("ls"), {}, MASTER)) === "", "ls: no warning");
 });
 
 finish();

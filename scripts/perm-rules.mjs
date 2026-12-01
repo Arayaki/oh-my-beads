@@ -111,7 +111,7 @@ function words(piece) {
     const c = piece[i];
     if (q) {
       if (c === q) q = null;
-      else if (c === "\\" && q === '"' && i + 1 < piece.length) cur += piece[++i];
+      else if (c === "\\" && q === '"' && i + 1 < piece.length) { if ("$`\"\\\n".includes(piece[i + 1])) cur += piece[++i]; else cur += c; } // inside "...": only \$ \` \" \\ and \newline are escapes; `\_` keeps its backslash for env -S
       else cur += c;
       continue;
     }

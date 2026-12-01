@@ -323,7 +323,7 @@ function runGates(data, rawToolName, toolName) {
   if (!ctx.beads) {
     // B1: warn only, never deny (a project that does not use Mr.Beads must keep working). Parsed only for a switched-off session.
     if (ctx.switchedOff) {
-      const write = MASTER_ONLY.includes(toolName)
+      const write = MASTER_ONLY.includes(toolName) || toolName === BATCH
         || (isShellTool(toolName) && beadCliCalls(extractBashCommand(data), { cwd: ctx.cwd }).some((c) => !isBeadRead(c)));
       if (write) return { type: "warn", reason: "OMB-STATE: this Mr.Beads session is switched off (active:false), so the bead gates (CLOSE-BYPASS, DONE-GATE) are NOT checking this call. Resume it with `claude --continue` (same session) or say \"cancel omb\" to drop it." };
     }

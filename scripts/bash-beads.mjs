@@ -694,12 +694,13 @@ function execClass(b, toks, i, out, depth, ctx) {
         if (lo[2] === undefined) k++;
         continue;
       }
-      // A short cluster (`-n`, `-nes/x/y/e`, `-nl 5`, `-nf s.sed`): the first of e, f, l takes the rest of the cluster as its value, or the next word when
+      // A short cluster (`-n`, `-nes/x/y/e`, `-nl 5`, `-nf s.sed`): the first of e, f, l takes the rest of the cluster (`i` ends the scan: its rest is a suffix) as its value, or the next word when
       // the rest is empty. e: a script. f: a script file, deny on doubt. l: a line length, not the script.
       if (/^-[A-Za-z]/.test(x) && !x.startsWith("--")) {
-        const at = x.search(/[efl]/);
+        const at = x.search(/[iefl]/);
         if (at > 0) {
           const c = x[at], rest = x.slice(at + 1);
+          if (c === "i") continue; // -i[SUFFIX]: the rest of the cluster is the backup suffix (`-i.new`, `-ni.before`), never an option or a value word
           const value = rest || (args[k + 1] !== undefined ? args[++k] : undefined);
           if (c === "e") { if (value !== undefined) scripts.push(value); haveE = true; }
           else if (c === "f") { out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); haveE = true; }

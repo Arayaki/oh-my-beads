@@ -252,7 +252,7 @@ process.stdin.on("end", () => {
   // Load priority context (project-level, committed to repo)
   try {
     const priorityContextPath = join(cwd, ".oh-my-beads", "priority-context.md");
-    if (existsSync(priorityContextPath)) {
+    if (isRegularFile(priorityContextPath)) {
       const raw = readFileSync(priorityContextPath, "utf8").trim();
       if (raw.length > 0) {
         // Cap at 500 chars as per spec
@@ -265,7 +265,7 @@ process.stdin.on("end", () => {
   // Load working memory — last 5 entries (project-level, committed to repo)
   try {
     const wmPath = join(cwd, ".oh-my-beads", "history", "working-memory.md");
-    if (existsSync(wmPath)) {
+    if (isRegularFile(wmPath)) {
       const raw = readFileSync(wmPath, "utf8").trim();
       if (raw.length > 0) {
         // Split entries by separator lines (entries start with \n---\n<timestamp>)
