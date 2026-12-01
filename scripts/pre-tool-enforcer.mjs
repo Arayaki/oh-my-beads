@@ -292,7 +292,7 @@ const MASTER_BASH_DENY_SUBS = new Set(["close", "done", "delete"]);
 // RR2-01: tested per segment (split first), not by one regex with a `[^...]*` tail from every occurrence (quadratic).
 const STATE_BRIDGE_WRITE_SEG_RE = /\b(?:write|clear)\b/;
 const stateBridgeWrite = (command) => command.split(/[\n;&|]/).some((seg) => seg.includes("state-bridge.cjs") && STATE_BRIDGE_WRITE_SEG_RE.test(seg));
-const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
+const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|mkfifo|mknod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
 // RR2-06: `.beads` (the bead database) is Master-only for a Peer; reads stay allowed.
 const BEADS_PATH_RE = /\.beads(?![\w-])/;
 const BEADS_BASH_WRITE_RE = /\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset|clean)\b/;
@@ -561,6 +561,8 @@ function unreadableState(data) {
     [stateDir, dir], [join(stateDir, "session.json"), rd], [join(stateDir, "reviews"), dir], [join(stateDir, "hook-health.json"), rd]];
   for (const [p, mode] of checks) {
     try { accessSync(p, mode); } catch (e) { if (e?.code === "EACCES" || e?.code === "EPERM") return { path: p, why: "cannot be read" }; }
+    // Row 24: a state file that is a FIFO, socket or device is not a file the hook can read (readJson answers null for it, and a read would hang): refuse, never "no session".
+    if (mode === rd) { try { if (!statSync(p).isFile()) return { path: p, why: "exists but is not a regular file" }; } catch { /* missing: the defaults */ } }
   }
   return null;
 }

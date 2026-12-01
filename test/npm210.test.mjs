@@ -9,9 +9,10 @@
  */
 
 import { join } from "path";
-import { readFileSync, readdirSync, statSync } from "fs";
+import { readFileSync, readdirSync, statSync, rmSync, mkdirSync } from "fs";
+import { spawnSync } from "child_process";
 import {
-  ROOT, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, setup, writeState,
+  ROOT, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, STATE_DIR, setup, writeState, parseOutput,
   test, assert, assertContains, finish,
   SLP_SESSION, MASTER, WORKER, SEAT, BVT, BVP, slpReset, pre, denyText,
 } from "./helpers.mjs";
@@ -165,6 +166,64 @@ test("row 21: a Peer's command over 200,000 characters is refused with SIZE (it 
     pre("Bash", { command: c }, WORKER);
     assert(Date.now() - t0 < 2000, `${c.slice(0, 20)}: ${Date.now() - t0} ms`);
   }
+});
+
+// ---------------------------------------------------------------- row 24: a FIFO as a state file must not hang a hook
+
+const HOOKS = [
+  ["pre-tool-enforcer.mjs", { tool_name: "Bash", tool_input: { command: "echo hi" } }],
+  ["pre-tool-enforcer.mjs", { tool_name: "Write", tool_input: { file_path: "x.txt", content: "a" } }],
+  ["post-tool-verifier.mjs", { tool_name: "Bash", tool_input: { command: "echo hi" }, tool_response: "hi" }],
+  ["post-tool-use-failure.mjs", { tool_name: "Bash", tool_input: { command: "false" }, error: "exit 1" }],
+  ["keyword-detector.mjs", { prompt: "cancel omb" }],
+  ["keyword-detector.mjs", { prompt: "hello" }],
+  ["skill-injector.mjs", { prompt: "hello" }],
+  ["session-start.mjs", { source: "startup", session_id: "s1" }],
+  ["session-end.mjs", { session_id: "s1" }],
+  ["pre-compact.mjs", { session_id: "s1" }],
+  ["subagent-tracker.mjs", { agent_id: "w1", agent_type: "oh-my-beads:worker" }],
+  ["subagent-stop.mjs", { agent_id: "w1", agent_type: "oh-my-beads:worker", last_assistant_message: "HANDBACK: Engineer DONE" }],
+  ["persistent-mode.cjs", { session_id: "s1", stop_hook_active: false }],
+  ["statusline.mjs", { session_id: "s1" }],
+  ["state-tools/state-bridge.cjs", null],
+];
+function runHook(script, input, env = {}) {
+  const args = [join(SCRIPTS_DIR, script)];
+  if (script.endsWith("state-bridge.cjs")) args.push("read", "--session-id", "s1");
+  return spawnSync(process.execPath, args, { input: JSON.stringify({ cwd: TEMP_DIR, hook_event_name: "x", session_id: "s1", ...input }), encoding: "utf8", timeout: 5000, cwd: TEMP_DIR, env: { ...process.env, OMB_HOME, ...env } });
+}
+const mkfifo = (p) => { rmSync(p, { force: true, recursive: true }); mkdirSync(join(p, ".."), { recursive: true }); const r = spawnSync("mkfifo", [p]); assert(r.status === 0, `mkfifo ${p}`); };
+
+test("row 24: a FIFO as session.json, config.json or hook-health.json never hangs a hook (5 s limit each; statusline always idles 3 s on its own stdin timer); the old readFileSync blocked for ever", () => {
+  for (const name of ["session.json", "config.json", "hook-health.json"]) {
+    slpReset();
+    const target = name === "config.json" ? join(OMB_HOME, name) : join(STATE_DIR, name);
+    mkfifo(target);
+    for (const [script, input] of HOOKS) {
+      const r = runHook(script, input || {});
+      assert(r.error?.code !== "ETIMEDOUT", `${script} hung on a FIFO ${name}`);
+    }
+  }
+});
+
+test("row 24: a FIFO as session.json, hook-health.json or config.json is `cannot be read` for a Peer (deny, never no-session) and a STATE warning for Master", () => {
+  for (const name of ["session.json", "hook-health.json", "config.json"]) {
+    slpReset();
+    const target = name === "config.json" ? join(OMB_HOME, name) : join(STATE_DIR, name);
+    mkfifo(target);
+    const peer = runHook("pre-tool-enforcer.mjs", { tool_name: "Bash", tool_input: { command: "echo hi" }, agent_id: "w1", agent_type: "oh-my-beads:worker", session_id: undefined });
+    assert(peer.error?.code !== "ETIMEDOUT", `${name}: peer hung`);
+    const d = parseOutput(peer.stdout)?.hookSpecificOutput;
+    assert(d?.permissionDecision === "deny" && /exists but is not a regular file/.test(d.permissionDecisionReason) && d.permissionDecisionReason.includes(name), `${name}: ${peer.stdout.slice(0, 200)}`);
+    const master = runHook("pre-tool-enforcer.mjs", { tool_name: "Bash", tool_input: { command: "echo hi" }, session_id: undefined });
+    assert(master.error?.code !== "ETIMEDOUT", `${name}: master hung`);
+    assertContains(parseOutput(master.stdout)?.hookSpecificOutput?.additionalContext || "", "not a regular file", `${name}: Master STATE warning`);
+  }
+});
+
+test("row 24: a Peer cannot create a FIFO or device node under the hook state (mkfifo, mknod are write verbs for the state-owner guard)", () => {
+  slpReset();
+  for (const cmd of [`mkfifo ${STATE_DIR}/hook-health.json`, `mknod ${STATE_DIR}/reviews/bd-1.json p`]) assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), "STATE-OWNER", cmd);
 });
 
 finish();

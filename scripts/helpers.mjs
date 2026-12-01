@@ -16,8 +16,17 @@
  * CJS scripts (persistent-mode.cjs, state-bridge.cjs) use helpers.cjs shim.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, statSync } from "fs";
 import { dirname } from "path";
+
+/**
+ * True only for a regular file (a symlink to one counts). A FIFO, a socket, a device or a directory is not: `readFileSync` on a FIFO that nobody
+ * writes to blocks for ever, so no hook may read a state path before this check (followups-e2e row 24). A missing path is false, never an error.
+ * @param {string} path
+ */
+export function isRegularFile(path) {
+  try { return statSync(path).isFile(); } catch { return false; }
+}
 
 /**
  * Read and parse a JSON file.
@@ -26,7 +35,7 @@ import { dirname } from "path";
  */
 export function readJson(path) {
   try {
-    if (!existsSync(path)) return null;
+    if (!isRegularFile(path)) return null;
     return JSON.parse(readFileSync(path, "utf8"));
   } catch { return null; }
 }

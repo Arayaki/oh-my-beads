@@ -16,7 +16,7 @@
  * Always ends output with a newline and exits 0. Honors COLUMNS (drops trailing elements).
  */
 
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, existsSync, statSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { createHash } from "crypto";
@@ -88,7 +88,7 @@ const CTX_CRITICAL = 85;
 
 function readJSON(filePath) {
   try {
-    if (!existsSync(filePath)) return null;
+    if (!statSync(filePath).isFile()) return null; // a FIFO would block the read for ever (row 24); a missing file throws, caught below
     return JSON.parse(readFileSync(filePath, "utf8"));
   } catch {
     return null;

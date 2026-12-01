@@ -14,7 +14,7 @@
  *   DEFAULT_MODELS      — Default model mapping for all agent roles.
  */
 
-import { readFileSync } from "fs";
+import { readFileSync, statSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
 
@@ -100,6 +100,9 @@ export function loadConfig() {
   try {
     let raw;
     try {
+      // Row 24: a FIFO (or socket, device) as config.json would block the read for ever. It exists but is not a regular file, so it is unreadable: fail closed below.
+      // A missing path makes statSync throw ENOENT (the defaults), as the read did.
+      if (!statSync(configPath).isFile()) throw Object.assign(new Error("config.json is not a regular file"), { code: "EINVAL" });
       raw = readFileSync(configPath, "utf8");
     } catch (e) {
       if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return defaults(); // no config: the defaults

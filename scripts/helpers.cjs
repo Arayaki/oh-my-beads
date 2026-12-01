@@ -12,8 +12,16 @@
 
 "use strict";
 
-const { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } = require("fs");
+const { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, statSync } = require("fs");
 const { dirname } = require("path");
+
+/**
+ * True only for a regular file (a symlink to one counts). A FIFO would block `readFileSync` for ever (followups-e2e row 24). Same as helpers.mjs.
+ * @param {string} path
+ */
+function isRegularFile(path) {
+  try { return statSync(path).isFile(); } catch { return false; }
+}
 
 /**
  * Read and parse a JSON file.
@@ -22,7 +30,7 @@ const { dirname } = require("path");
  */
 function readJson(path) {
   try {
-    if (!existsSync(path)) return null;
+    if (!isRegularFile(path)) return null;
     return JSON.parse(readFileSync(path, "utf8"));
   } catch { return null; }
 }
@@ -93,4 +101,4 @@ function getQuietLevel() {
   return parseInt(process.env.OMB_QUIET || "0", 10) || 0;
 }
 
-module.exports = { readJson, writeJsonAtomic, hookOutput, simpleOutput, stopBlockOutput, getQuietLevel };
+module.exports = { isRegularFile, readJson, writeJsonAtomic, hookOutput, simpleOutput, stopBlockOutput, getQuietLevel };

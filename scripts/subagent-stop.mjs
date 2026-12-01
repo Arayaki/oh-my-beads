@@ -20,7 +20,7 @@
 import { readFileSync, existsSync, readdirSync, openSync, readSync, closeSync } from "fs";
 import { join } from "path";
 import { resolveStateDir, getArtifactsDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, stopBlockOutput, stripAgentPrefix } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, stopBlockOutput, stripAgentPrefix, isRegularFile } from "./helpers.mjs";
 import { readReview, updateReview } from "./review-state.mjs";
 
 // --- Role deliverables (from subagent-tracker) ---
@@ -58,7 +58,7 @@ function resolveStateFile(dir, filename) {
 
 function safeReadJson(path) {
   try {
-    if (!existsSync(path)) return null;
+    if (!isRegularFile(path)) return null;
     return JSON.parse(readFileSync(path, "utf8"));
   } catch { return null; }
 }

@@ -22,7 +22,7 @@
 
 import { readFileSync, existsSync } from "fs";
 import { join, basename } from "path";
-import { writeJsonAtomic } from "./helpers.mjs";
+import { writeJsonAtomic, isRegularFile } from "./helpers.mjs";
 
 const MEMORY_FILE = "project-memory.json";
 const MAX_HOT_PATHS = 50;
@@ -48,14 +48,14 @@ function createDefaultMemory() {
 
 function readJsonFile(filePath) {
   try {
-    if (!existsSync(filePath)) return null;
+    if (!isRegularFile(filePath)) return null;
     return JSON.parse(readFileSync(filePath, "utf8"));
   } catch { return null; }
 }
 
 function readTextFile(filePath) {
   try {
-    if (!existsSync(filePath)) return null;
+    if (!isRegularFile(filePath)) return null;
     return readFileSync(filePath, "utf8");
   } catch { return null; }
 }
