@@ -16,6 +16,7 @@
   ],
   "scripts": {
     "test": "node test/run-all.mjs",
+    "test:pi": "node test/pi/run.mjs",
     "validate": "claude plugin validate --strict ."
   },
   "repository": {
