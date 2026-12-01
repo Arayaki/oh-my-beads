@@ -23,9 +23,12 @@ import { homedir } from "os";
 /**
  * Get system-level root for OMB runtime data.
  * Respects OMB_HOME env override, otherwise ~/.oh-my-beads/
+ * @param {object} [host] — Core host (scripts/core/host.mjs). Its `env` is the only
+ *   env read when given, so a caller can isolate the whole path graph from process.env.
  */
-export function getSystemRoot() {
-  return process.env.OMB_HOME || join(homedir(), ".oh-my-beads");
+export function getSystemRoot(host) {
+  const env = host?.env ?? process.env;
+  return env.OMB_HOME || join(homedir(), ".oh-my-beads");
 }
 
 /**
@@ -39,9 +42,11 @@ export function projectHash(cwd) {
 /**
  * Get system-level state directory for a project.
  * ~/.oh-my-beads/projects/{hash}/
+ * @param {string} cwd
+ * @param {object} [host] — Core host; see getSystemRoot().
  */
-export function getProjectStateRoot(cwd) {
-  return join(getSystemRoot(), "projects", projectHash(cwd));
+export function getProjectStateRoot(cwd, host) {
+  return join(getSystemRoot(host), "projects", projectHash(cwd));
 }
 
 /**
@@ -63,15 +68,17 @@ export function getArtifactsDir(cwd) {
  *
  * @param {string} baseDir - Project root (cwd)
  * @param {object} [data] - Hook input data (may contain session_id)
+ * @param {object} [host] - Core host; its `env` replaces process.env for OMB_HOME and CLAUDE_SESSION_ID.
  * @returns {{ stateDir: string, sessionId: string|null, legacyDir: string, projectRoot: string }}
  */
-export function resolveStateDir(baseDir, data) {
+export function resolveStateDir(baseDir, data, host) {
+  const env = host?.env ?? process.env;
   const sessionId = data?.session_id
     ?? data?.sessionId
-    ?? process.env.CLAUDE_SESSION_ID
+    ?? env.CLAUDE_SESSION_ID
     ?? null;
 
-  const projectRoot = getProjectStateRoot(baseDir);
+  const projectRoot = getProjectStateRoot(baseDir, host);
   let stateDir;
   if (sessionId) {
     stateDir = join(projectRoot, "sessions", sessionId);
@@ -89,9 +96,11 @@ export function resolveStateDir(baseDir, data) {
 
 /**
  * Resolve handoffs directory (system-level, ephemeral).
+ * @param {string} baseDir
+ * @param {object} [host] - Core host; see getSystemRoot().
  */
-export function resolveHandoffsDir(baseDir) {
-  return join(getProjectStateRoot(baseDir), "handoffs");
+export function resolveHandoffsDir(baseDir, host) {
+  return join(getProjectStateRoot(baseDir, host), "handoffs");
 }
 
 /**
@@ -104,9 +113,12 @@ export function ensureDir(dir) {
 /**
  * Ensure all runtime directories exist for a project.
  * Called by session-start for auto-initialization.
+ * @param {string} baseDir
+ * @param {string|null} [sessionId]
+ * @param {object} [host] - Core host; see getSystemRoot().
  */
-export function ensureRuntimeDirs(baseDir, sessionId) {
-  const projectRoot = getProjectStateRoot(baseDir);
+export function ensureRuntimeDirs(baseDir, sessionId, host) {
+  const projectRoot = getProjectStateRoot(baseDir, host);
   ensureDir(projectRoot);
   if (sessionId) {
     ensureDir(join(projectRoot, "sessions", sessionId));
