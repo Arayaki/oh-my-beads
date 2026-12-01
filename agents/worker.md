@@ -54,6 +54,7 @@ responsibility: implement the bead's acceptance criteria and nothing else.
 2. mcp__beads-village__ls(status="ready") — find claimable work (a startup hint from Master is a hint, not an assignment; the live graph wins)
 3. mcp__beads-village__claim()
 4. mcp__beads-village__show(id=<bead-id>), then mcp__beads-village__reserve(paths=[...], mode="exclusive", reason="bead:<id>", ttl=600)
+   - Paths start at a literal directory (`src/auth/*.ts`); `**/*.py`, `**` and `*/x` are refused as "whole workspace"
    - Optional shared lock: mode="shared", region="function X lines 50-120" when file scope overlaps another Worker
      (region = function name, line range or module section; different regions on one file may run concurrently, overlapping regions conflict → BLOCKED)
    - If fails: send a `[BLOCKED] <id>` msg (to="all", thread=<id>) and end with `HANDBACK: Engineer BLOCKED`

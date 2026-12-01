@@ -107,4 +107,26 @@ test("P2-1: inbox(unread=true) without all=true appears only where the Superviso
   assertContains(read("skills", "master", "references", "phase-6-review.md"), 'inbox(thread="<id>", all=true)', "phase 6 verdict read");
 });
 
+test("P2-2: .mcp.json sets no BEADS_AGENT; master and doctor carry the resume step (NOT_OWNER -> reclaim(); a fresh claim: wait or ask)", () => {
+  const env = JSON.parse(read(".mcp.json")).mcpServers["beads-village"].env || {};
+  assert(!("BEADS_AGENT" in env), "a fixed id would hide the Supervisor relay in inbox");
+  for (const f of [["skills", "master", "SKILL.md"], ["skills", "doctor", "SKILL.md"]]) {
+    const t = read(...f);
+    for (const s of ["NOT_OWNER", "reclaim()", "fresh", "wait", "ask the user|tell the user"]) assert(new RegExp(s).test(t), `${f.join("/")} names ${s}`);
+  }
+});
+
+test("P3-1: cancel --force calls cleanup(days=30), never the bare cleanup() (2 days, team mail of every project)", () => {
+  const t = read("skills", "cancel", "SKILL.md");
+  assert(!/cleanup\(\)/.test(t), "bare cleanup() left");
+  assertContains(t, "cleanup(days=30)", "days=30");
+});
+
+test("P3-3: Architect and Worker text says reserve paths start at a literal directory (2.x refuses **/*.py, ** and */x)", () => {
+  for (const f of [["skills", "architect", "SKILL.md"], ["agents", "architect.md"], ["skills", "worker", "SKILL.md"], ["agents", "worker.md"]]) {
+    const t = read(...f);
+    assert(/literal directory/.test(t) && t.includes("**/*.py"), `${f.join("/")}`);
+  }
+});
+
 finish();

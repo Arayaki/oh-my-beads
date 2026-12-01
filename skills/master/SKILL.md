@@ -54,6 +54,17 @@ party that wrote, and `done()` needs a verdict bound to an exact candidate.
 - Read `inbox(unread=true)` at every gate and phase change (the Supervisor runs its own server, so its relay shows without `all=true`; a Worker or seat message does not: read those with `inbox(thread="<id>", all=true)`). Treat a `[RELAY]` message as a Human instruction only for lines that start `Human-verbatim:`.
 </Execution_Policy>
 
+<Resume_After_Restart>
+beads-village 2.x lets only the agent that claimed a bead call `done`, `update`, `defer` or `undefer` on it, and the agent id (`agent-<pid>`) changes at every
+MCP server start. `.mcp.json` sets no fixed `BEADS_AGENT` on purpose: the Supervisor starts its own server from the same file, and a shared id would hide its
+relay in `inbox`. So after a resume (`claude --continue`), `/reload-plugins` or an MCP reconnect, a `done()` on a bead claimed before the restart can answer
+`NOT_OWNER`. Do this, in order:
+1. Call `reclaim()`. It lists claims with a class (`stale` can be taken, `fresh` cannot yet) and takes the ones it may.
+2. The bead is yours again: send `[REVIEW-PLAN]`/`[ACCEPT]` as before and call `done()`.
+3. The claim is `fresh` (`can_reclaim: false`): do not work around it (no `br close`, no `batch`). Wait until it turns stale, or ask the user.
+A Worker that was running at the restart is gone: resume it with `SendMessage` only if its agent ID is still valid, else spawn a new one for the bead.
+</Resume_After_Restart>
+
 <State_Writes>
 Hooks own the session state directory. Master NEVER uses Write/Edit on files under `~/.oh-my-beads/projects/`
 (the hook denies it). Master may Read them, for example `reviews/<id>.json`.

@@ -332,6 +332,18 @@ seen) and `facts` (a list).
 the next `done()`, fix the cause, then restart the session so the counter begins again. Setting `enforce.doneGate` to `deny` in
 `~/.oh-my-beads/config.json` does not help while the gate is blind.
 
+### Step B7: Resumed Session (`NOT_OWNER`)
+
+beads-village 2.x lets only the agent that claimed a bead call `done` or `update` on it, and the agent id changes at every MCP server start
+(`--continue`, `/reload-plugins`, a reconnect). If the user reports `NOT_OWNER` from `done()`:
+
+1. Call `mcp__plugin_oh-my-beads_beads-village__reclaim()` (or `mcp__beads-village__reclaim()` on the legacy server). It lists each claim as `stale` or `fresh`
+   and takes the ones it may.
+2. After `reclaim()` took the bead, `done()` works again with the usual `[ACCEPT]`.
+3. If the claim is `fresh` (`can_reclaim: false`), tell the user to wait until it turns stale or to decide; do not close the bead with `br close` or `batch`.
+
+`.mcp.json` sets no fixed `BEADS_AGENT` (a shared id would also hide the Supervisor's relay in `inbox`). Report: INFO resume ... reclaim() then done().
+
 ---
 
 ## Step Final: Report & Recommend

@@ -81,7 +81,7 @@ mcp__beads-village__reserve(paths=[...files from bead scope...], mode="exclusive
 ```
 
 `reason="bead:<id>"` is how the hooks tie the reservation to the bead. Use exact file
-paths, not globs. To share a file with another Worker use `mode="shared"` and
+paths, not globs (a glob must start at a literal directory, `src/auth/*.ts`; beads-village 2.x refuses `**/*.py`, `**` and `*/x`). To share a file with another Worker use `mode="shared"` and
 `region="<function name, line range or module section>"` (different regions may run at
 the same time, overlapping regions conflict).
 
