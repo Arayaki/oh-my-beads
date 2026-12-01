@@ -61,7 +61,15 @@ function canonicalToolName(toolName) {
 // role carries these in its deny list; runGates denies them for any subagent as a second layer.
 // #17: also `sync` (flushes and imports the JSONL) and `doctor` (may repair the database).
 const MAX_PEER_COMMAND = 1_000_000;
-const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer"), BV("sync"), BV("doctor")];
+// beads-village 2.x: `reclaim` takes a claim from another agent and `update` rewrites a bead (plan, notes, acceptance), so both are Master-only too.
+const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer"), BV("sync"), BV("doctor"), BV("reclaim"), BV("update")];
+// `batch` (2.x) runs other tools inside one call, so none of the per-tool gates below would see them: no caller may use it in an active
+// Mr.Beads session (no OMB skill or agent names it).
+const BATCH = BV("batch");
+// A subagent may call only these beads-village tools (2.1.0 has 34). Anything else, known or added by a later release, is refused until it is
+// listed here: a new tool must not start out open. The role tables narrow this further (Scout: no claim or reserve, Worker: no graph ...).
+const PEER_BV_ALLOW = new Set(["init", "ls", "show", "find", "resume", "claim", "reserve", "release", "reservations", "msg", "inbox", "search_messages",
+  "ack_message", "status", "search", "stale", "changelog", "graph", "bv_insights", "bv_plan", "bv_priority", "bv_diff"].map(BV));
 
 const ROLE_RESTRICTIONS = {
   master: {
@@ -421,6 +429,11 @@ function runGates(data, rawToolName, toolName) {
     return { type: mode === "deny" ? "deny" : "warn", reason: blind ? `${r.reason} (gate-blind: no msg seen by PostToolUse)` : r.reason };
   }
 
+  // 3a. `batch` hides its inner calls from every gate here: denied for Master and every Peer.
+  if (toolName === BATCH) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: batch runs tools past the gates (done, add, assign, msg); call each tool on its own" };
+  }
+
   // 3b. Master-only bead authority for add/assign (PR-01) and cleanup/defer/undefer (RR2-08), any subagent, known role or not.
   if ((toolName === BV("add") || toolName === BV("assign")) && data.agent_id) {
     return { type: "deny", reason: "BEAD-AUTHORITY: only Master creates or assigns beads" };
@@ -430,6 +443,13 @@ function runGates(data, rawToolName, toolName) {
   }
   if ((toolName === BV("sync") || toolName === BV("doctor")) && data.agent_id) {
     return { type: "deny", reason: "BEAD-AUTHORITY: only Master syncs or repairs the bead database" };
+  }
+  if ((toolName === BV("reclaim") || toolName === BV("update")) && data.agent_id) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: only Master reclaims a claim or updates a bead" };
+  }
+  // Fail closed: a beads-village tool a subagent may not use unless it is listed (a new release adds tools; village_tui is a dashboard).
+  if (data.agent_id && beadsVillageCommand(toolName) && !PEER_BV_ALLOW.has(toolName)) {
+    return { type: "deny", reason: `BEAD-AUTHORITY: a Peer may not call beads-village tool '${beadsVillageCommand(toolName)}' (not on the Peer allowlist)` };
   }
 
   // 4. Spawn rule and review spawn gate.
