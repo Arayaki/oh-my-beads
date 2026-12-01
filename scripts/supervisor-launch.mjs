@@ -247,7 +247,17 @@ export function buildBrief({ cwd, S, n, trigger, slug, transcripts }) {
 }
 
 /** W9 argv (without the binary). */
-export function buildArgv({ brief, pluginRoot, transcriptsDir: tdir, S, model, maxBudgetUsd }) {
+/**
+ * E2E-4 P2-1: the Supervisor ran `git -C <project dir> diff --stat` (and log, status) and was denied, so every gate report ended PARTIAL.
+ * The same three exact commands with `-C <this one directory>` are allowed; any other `-C` path stays denied. A path with a character
+ * that a shell would quote (space, quote, `$`, `*`) gets no rule: the exact text cannot be matched safely.
+ */
+export function gitCRules(dir) {
+  if (typeof dir !== "string" || !/^\/[\w@%+=:,./-]+$/.test(dir) || dir.includes("..")) return [];
+  return ["diff --stat", "log --oneline -n 30", "status --short"].map((c) => `Bash(git -C ${dir} ${c})`);
+}
+
+export function buildArgv({ brief, pluginRoot, transcriptsDir: tdir, S, model, maxBudgetUsd, projectDir }) {
   const argv = ["-p", brief, "--agent", "oh-my-beads:supervisor", "--plugin-dir", pluginRoot];
   if (tdir) argv.push("--add-dir", tdir);
   argv.push("--add-dir", S,
@@ -257,7 +267,7 @@ export function buildArgv({ brief, pluginRoot, transcriptsDir: tdir, S, model, m
     // BUG-1: Claude Code 2.1.332 does not let `Write(<glob>)` through under dontAsk; `Edit(<glob>)` covers the file-write tools for that glob only (live check: r2d-fix-report.md).
     "Edit(.oh-my-beads/history/*/supervisor-*.md)",
     // PR-06: exact git commands only; `git diff|log --output=<path>` would write any file.
-    "Bash(git diff --stat)", "Bash(git log --oneline -n 30)", "Bash(git status --short)", "Bash(br list *)", "Bash(br show *)",
+    "Bash(git diff --stat)", "Bash(git log --oneline -n 30)", "Bash(git status --short)", ...gitCRules(projectDir), "Bash(br list *)", "Bash(br show *)",
     "--disallowedTools", "Agent", "AskUserQuestion",
     "--model", model, "--max-turns", "25",
     "--no-session-persistence", "--max-budget-usd", String(maxBudgetUsd), "--output-format", "json");
@@ -520,7 +530,7 @@ function runWrapper(n, transcript) {
   const copied = copyTranscripts(S, n, transcriptPaths(S, transcript));
   const brief = buildBrief({ cwd, S, n, trigger: run.trigger, slug, transcripts: copied });
   const argv = buildArgv({
-    brief, pluginRoot, transcriptsDir: copied.length ? transcriptsDir(S, n) : null, S, model: getModelForRole("supervisor"), maxBudgetUsd: cfg.maxBudgetUsd,
+    brief, pluginRoot, transcriptsDir: copied.length ? transcriptsDir(S, n) : null, S, model: getModelForRole("supervisor"), maxBudgetUsd: cfg.maxBudgetUsd, projectDir: cwd,
   });
   mkdirSync(join(S, "supervisor"), { recursive: true });
   const logFd = openSync(join(S, "supervisor", `${n}.log`), "a");

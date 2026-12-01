@@ -647,15 +647,23 @@ function gitAliasCommands(toks, ctx) {
 // P2-1 (PR #5 review): `sed` and `git` print or read text, so their arguments are not scanned (TEXT_CMDS). Some of their options
 // and subcommands run a command line, though. One rule for the class: when a segment headed by `sed` or `git` uses one of them,
 // the command text it carries is scanned like any other command line, and a text built at run time sets `ctx.full` (deny on doubt).
-//   sed: an `e` command (`1e CMD`, `e`) or the `e` flag of `s` (`s/x/CMD/e`): the script is scanned.
-//   git: `--exec`, `--upload-pack`, `--receive-pack`, `--extcmd`, `--open-files-in-pager` (`=CMD` or next word), `-x CMD` of rebase and
+//   sed: an `e` command (`1e CMD`, `e`) or the `e` flag of `s` (`s/x/CMD/e`): denied for a Peer (the command can come from the pattern space or an escape).
+//   git: `--exec`, `--upload-pack`, `--receive-pack`, `--extcmd`, `--open-files-in-pager` and any prefix of 2+ characters (`--exe=CMD`, `=CMD` or next word), `-x CMD` of rebase and
 //        difftool, `-O<CMD>` of grep, `-u CMD` of clone, the `--*-filter` options of filter-branch, and the words `bisect run CMD`,
 //        `submodule foreach CMD`, `filter-branch`.
 // shortcut: `sed -f script.sed` (the file is not read), a sed or git program reached by a name built at run time, and git config
 // keys that run a program (G4 allowlist). `git rebase main`, `git grep foo`, `sed -n`, `sed -i` on a normal file are not affected.
 const SED_E_FLAG_RE = /\bs(.)(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[A-Za-z0-9]*e/;
 const SED_E_CMD_RE = /(?:^|[;{}\n])\s*(?:(?:\d+|\$|\/(?:\\.|[^/\\])*\/)(?:\s*,\s*(?:\d+|\$|\/(?:\\.|[^/\\])*\/))?\s*!?\s*)?e(?:\s|$)/;
-const GIT_EXEC_OPT_RE = /^--(?:exec|upload-pack|receive-pack|extcmd|open-files-in-pager|tree-filter|env-filter|msg-filter|index-filter|commit-filter|tag-name-filter|parent-filter)(?:=([\s\S]*))?$/;
+const GIT_EXEC_NAMES = ["exec", "upload-pack", "receive-pack", "extcmd", "open-files-in-pager", "tree-filter", "env-filter", "msg-filter", "index-filter", "commit-filter", "tag-name-filter", "parent-filter"];
+/** r3-verify P2-1: git accepts any unambiguous prefix of a long option (`--exe=cmd`, `--upl=cmd`), so any prefix of 2+ characters counts. `{ value }` (undefined when it is the next word) or null. */
+function gitExecOpt(x) {
+  if (x.charCodeAt(0) !== 45 || x.charCodeAt(1) !== 45) return null;
+  const eq = x.indexOf("=");
+  const name = x.slice(2, eq < 0 ? undefined : eq);
+  if (name.length < 2 || !GIT_EXEC_NAMES.some((n) => n.startsWith(name))) return null;
+  return { value: eq < 0 ? undefined : x.slice(eq + 1) };
+}
 const DYN_RE = /\$[A-Za-z_{(]|`|<\(/;
 const GIT_EXEC_SUBS_X = new Set(["rebase", "difftool"]);
 
@@ -686,7 +694,10 @@ function execClass(b, toks, i, out, depth, ctx) {
     for (const sc of scripts) {
       if (sc.length > 20000) { out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); continue; } // too long to read with these patterns: deny on doubt
       if (SED_E_FLAG_RE.test(sc) || SED_E_CMD_RE.test(sc)) {
-        if (DYN_RE.test(sc)) { ctx.full = true; out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); }
+        // r3-verify P2-1: the text it runs can come from the pattern space (`echo 'br close b1' | sed e`) or be written with \xHH, \oNNN, \dNNN
+        // escapes (`s/x/t\x6fuch f/e`), so it cannot be read here: deny any sed with an `e` command or flag for a Peer.
+        out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true });
+        if (DYN_RE.test(sc)) ctx.full = true;
         looseScan(sc.replace(/[\/|#,;{}\\]/g, " "), out, depth + 1);
       }
     }
@@ -704,8 +715,8 @@ function execClass(b, toks, i, out, depth, ctx) {
   for (let k = 0; k < args.length; k++) {
     const x = args[k];
     if (x === "-c" || x === "-C") { k++; continue; }
-    const m = GIT_EXEC_OPT_RE.exec(x);
-    if (m) { run(m[1] !== undefined ? m[1] : args[k + 1]); continue; }
+    const m = gitExecOpt(x);
+    if (m) { run(m.value !== undefined ? m.value : args[k + 1]); continue; }
     if (sub === "grep" && /^-O./.test(x)) { run(x.slice(2)); continue; }
     if (GIT_EXEC_SUBS_X.has(sub) && /^-x/.test(x)) { run(x.length > 2 ? x.slice(2) : args[k + 1]); continue; }
     if (sub === "clone" && x === "-u") { run(args[k + 1]); continue; }

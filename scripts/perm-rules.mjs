@@ -23,7 +23,7 @@ import { readFileSync, readdirSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
 
-const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
+const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } }; // Claude Code reads a file with a BOM
 
 export function settingsFiles(projectDir) {
   const cfg = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
@@ -54,14 +54,24 @@ export function bashRules(projectDir, files = settingsFiles(projectDir)) {
   return out;
 }
 
-const esc = (s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-
-/** One `Bash(<pattern>)` pattern against one command text (docs: wildcard patterns). */
+/** One `Bash(<pattern>)` pattern against one command text (docs: wildcard patterns). Linear two-pointer glob, no regex (a rule with many `*` cannot hang the hook). */
 export function matchBashPattern(pattern, text) {
   if (pattern === null) return true;
-  const p = pattern.endsWith(":*") ? `${pattern.slice(0, -2)} *` : pattern;
-  if (p.endsWith(" *") && !p.slice(0, -2).includes("*")) return new RegExp(`^${esc(p.slice(0, -2))}(?: .*)?$`, "s").test(text);
-  return new RegExp(`^${p.split("*").map(esc).join(".*")}$`, "s").test(text);
+  let p = pattern.replace(/\s+/g, " ");
+  if (p.endsWith(":*")) p = `${p.slice(0, -2)} *`;
+  if (p.endsWith(" *") && !p.slice(0, -2).includes("*")) {
+    const base = p.slice(0, -2);
+    return text === base || text.startsWith(`${base} `);
+  }
+  let i = 0, j = 0, star = -1, mark = 0;
+  while (i < text.length) {
+    if (j < p.length && p[j] === "*") { star = j++; mark = i; }
+    else if (j < p.length && p[j] === text[i]) { i++; j++; }
+    else if (star >= 0) { j = star + 1; i = ++mark; }
+    else return false;
+  }
+  while (j < p.length && p[j] === "*") j++;
+  return j === p.length;
 }
 
 const SEP = new Set(["&", "|", ";", "\n", "(", ")", "{", "}"]);
@@ -76,49 +86,114 @@ function pieces(cmd, depth = 0) {
     if (c === "\\" && q !== "'") { cur += c + (cmd[i + 1] ?? ""); i++; continue; }
     if (q) { if (c === q) q = null; cur += c; continue; } // substitutions inside double quotes are read below
     if (c === "'" || c === '"') { q = c; cur += c; continue; }
+    if (c === "&" && (cmd[i - 1] === ">" || cmd[i - 1] === "<" || cmd[i + 1] === ">")) { cur += c; continue; } // `2>&1`, `>&2`, `&>file` are redirections
     if (SEP.has(c)) { flush(); continue; }
     cur += c;
   }
   flush();
-  if (depth < 4) {
+  if (depth < 4 && cmd.includes("$(") || cmd.includes("`")) {
     for (const m of cmd.matchAll(/\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)|`([^`]*)`/g)) out.push(...pieces(m[1] ?? m[2], depth + 1));
   }
   return out;
 }
 
-const KEYWORD = /^(?:do|then|else|elif|if|while|until|!)\s+/;
-const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*)\s+/;
-const WRAPPERS = [/^timeout\s+(?:-[sk]\s+\S+\s+|--?[A-Za-z][\w-]*(?:=\S+)?\s+)*\d\S*\s+/, /^time\s+/, /^nice\s+(?:-n\s*-?\d+\s+|-\d+\s+)?/, /^nohup\s+/, /^stdbuf\s+(?:-\S+\s+)*/, /^(?:command|builtin|noglob)\s+(?!-v)/, /^xargs\s+(?!-)/];
-
-/** The command text a rule can match: leading assignments and the fixed wrapper set stripped (deny and ask rules match past any assignment). */
-function stripped(piece) {
-  let s = piece;
-  for (let i = 0; i < 12; i++) {
-    const before = s;
-    s = s.replace(KEYWORD, "");
-    s = s.replace(ENV_ASSIGN, "");
-    for (const w of WRAPPERS) s = s.replace(w, "");
-    if (s === before) break;
+/** The words of one piece the way the shell sees them: quotes and backslashes removed, any whitespace (space, tab) a separator. `ec""ho`, `"echo"`, `\echo` are `echo`. */
+function words(piece) {
+  const out = [];
+  let cur = null, q = null;
+  for (let i = 0; i < piece.length; i++) {
+    const c = piece[i];
+    if (q) {
+      if (c === q) q = null;
+      else if (c === "\\" && q === '"' && i + 1 < piece.length) cur += piece[++i];
+      else cur += c;
+      continue;
+    }
+    if (c === "\\") { if (i + 1 < piece.length) { cur = (cur ?? "") + piece[++i]; } continue; }
+    if (c === "'" || c === '"') { q = c; cur ??= ""; continue; }
+    if (c === "$" && piece[i + 1] === "'") continue; // $'..' : the shell runs what is inside
+    if (c === " " || c === "\t" || c === "\n" || c === "\r") { if (cur !== null) out.push(cur); cur = null; continue; }
+    cur = (cur ?? "") + c;
   }
-  return s.trim();
+  if (cur !== null) out.push(cur);
+  return out;
 }
 
-/** Every text a rule is tried on: the whole command, each sub-command, and each of those with wrappers stripped. */
-export function candidates(command) {
+const KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "!", "coproc"]);
+const REDIR = /^[0-9]*(?:>>?|<<?<?|&>>?|>&|<&|<>)/;
+const SAFE_ENV = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// wrapper -> options that take a value (`-u root`); the other options are one word. Each runs its argument as the actual command.
+const WRAPPER_OPTS = {
+  env: new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]), sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "--user", "--group", "--host", "--prompt", "--chdir"]),
+  doas: new Set(["-u", "-C"]), exec: new Set(["-a"]), time: new Set(["-f", "-o", "--format", "--output"]), command: new Set(), builtin: new Set(), noglob: new Set(),
+  nice: new Set(["-n", "--adjustment"]), nohup: new Set(), stdbuf: new Set(["-i", "-o", "-e"]), timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+  setsid: new Set(), ionice: new Set(["-c", "-n", "-p", "-P", "-u"]), xargs: new Set(),
+};
+
+/** Strip leading redirections, assignments, shell keywords, a directory on the command word and wrappers; every intermediate form is a candidate. */
+function forms(piece) {
+  const out = new Set();
+  let w = words(piece);
+  const add = () => { if (w.length) out.add(w.join(" ")); };
+  add();
+  for (let guard = 0; guard < 24 && w.length; guard++) {
+    const before = w.length;
+    const first = w[0];
+    if (REDIR.test(first)) { w = w.slice(/^[0-9]*(?:>>?|<<?<?|&>>?|>&|<&|<>)$/.test(first) ? 2 : 1); add(); continue; }
+    if (SAFE_ENV.test(first) || KEYWORDS.has(first)) { w = w.slice(1); add(); continue; }
+    if (first.includes("/") && !first.startsWith("-")) { w = [first.slice(first.lastIndexOf("/") + 1), ...w.slice(1)]; add(); continue; }
+    const opts = WRAPPER_OPTS[first];
+    if (opts) {
+      let k = 1;
+      while (k < w.length) {
+        const x = w[k];
+        if (x === "--") { k++; break; }
+        if (x === "-v" || x === "-V") { if (first === "command") { k = w.length; break; } }
+        if (x.startsWith("-") && x.length > 1) {
+          if (first === "env" && (x === "-S" || x === "--split-string") && w[k + 1] !== undefined) { w = [first, ...words(w[k + 1]), ...w.slice(k + 2)]; k = 1; continue; } // the value is a command line
+          if (opts.has(x)) { k += 2; continue; }
+          k++;
+          continue;
+        }
+        if (first === "timeout" && /^\d/.test(x)) { k++; break; }
+        if (first === "env" && SAFE_ENV.test(x)) { k++; continue; }
+        break;
+      }
+      if (first === "command" && w[1] && (w[1] === "-v" || w[1] === "-V")) break; // `command -v x` only looks a name up
+      w = w.slice(k);
+      add();
+      continue;
+    }
+    if (w.length === before) break;
+  }
+  return out;
+}
+
+/** Every text a rule is tried on: the whole command (raw and normalised), each sub-command, and each of those with wrappers stripped. No here-document stripping: a body line that looks like a command is tried too (a false match costs a prompt, a skipped one a leak). */
+export function candidates(command, limit = 5000) {
   const set = new Set([command.trim()]);
-  // a here-document body is data, not commands (`git commit -F - <<EOF ... EOF`)
-  const text = command.replace(/(<<-?[ \t]*(['"]?)(\w+)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3(?=\n|$)/g, "$1");
-  for (const p of pieces(text)) { set.add(p); set.add(stripped(p)); }
+  const variants = command.includes("\\\n") ? [command.replace(/\\\n/g, ""), command.replace(/\\\n/g, " ")] : [command];
+  let n = 0;
+  for (const text of variants) {
+    for (const p of pieces(text)) {
+      if (++n > limit) return null; // too many pieces to check against the rules
+      set.add(p);
+      for (const f of forms(p)) set.add(f);
+    }
+  }
   return [...set].filter(Boolean);
 }
 
 /**
- * The user's rule that decides this Bash command: deny wins over ask (Claude Code's own order).
+ * The user's rule that decides this Bash command: deny wins over ask (Claude Code's own order). A command with more than 5000 pieces is
+ * not read: with any rule present it is an `ask` (the answer is "I could not check it").
  * @returns {null | {decision:"deny"|"ask", rule:string, file:string}}
  */
 export function userBashVerdict(command, projectDir, files) {
   const rules = bashRules(projectDir, files);
+  if (!rules.deny.length && !rules.ask.length) return null; // no Bash rule: nothing to parse
   const texts = candidates(command);
+  if (texts === null) return { decision: "ask", rule: "(command too long to check against your rules)", file: "" };
   for (const kind of ["deny", "ask"]) {
     for (const r of rules[kind]) {
       if (texts.some((t) => matchBashPattern(r.pattern, t))) return { decision: kind, rule: r.rule, file: r.file };

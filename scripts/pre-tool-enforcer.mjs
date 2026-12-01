@@ -36,7 +36,7 @@
  */
 
 import { join, resolve, sep, dirname, basename } from "path";
-import { statSync, lstatSync, realpathSync, readlinkSync } from "fs";
+import { statSync, lstatSync, realpathSync, readlinkSync, accessSync, constants as FS } from "fs";
 import { homedir } from "os";
 import { resolveStateDir, getProjectStateRoot, getSystemRoot } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "./helpers.mjs";
@@ -393,7 +393,7 @@ function runGates(data, rawToolName, toolName) {
         return { type: "deny", reason: `BEAD-AUTHORITY: only Master closes, creates or assigns beads. This command was refused on doubt: ${what}. A Peer may set user.name, user.email, color.*, core.quotepath and a few yes/no keys (commit.gpgsign, pull.ff, rerere.enabled ...); ask Master for another, or use the flag form of the command` };
       }
       if (bad?.sub === "exec-doubt") {
-        return { type: "deny", reason: `BEAD-AUTHORITY: only Master closes, creates or assigns beads. This command was refused on doubt: this ${bad.cli} command runs a command line the guard cannot read (built at run time, or too many). Write the command out, or ask Master` };
+        return { type: "deny", reason: `BEAD-AUTHORITY: only Master closes, creates or assigns beads. This command was refused on doubt: this ${bad.cli} command runs a command line the guard cannot read (built at run time, too many, or a sed e command or flag). Write the command out, or ask Master` };
       }
       if (bad) return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
     } else if (calls.some((c) => !isHelpCall(c) && (MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=|-s=?)?closed$/i.test(x)))))) {
@@ -519,6 +519,15 @@ function masterScopeCheck(data, toolName) {
   return { type: mode === "deny" ? "deny" : "warn", reason };
 }
 
+/** The OMB system root or its config.json when it exists and cannot be read or searched (EACCES, EPERM); a missing one is fine (the defaults). */
+function unreadableState() {
+  const root = getSystemRoot();
+  for (const [p, mode] of [[root, FS.R_OK | FS.X_OK], [join(root, "config.json"), FS.R_OK]]) {
+    try { accessSync(p, mode); } catch (e) { if (e?.code === "EACCES" || e?.code === "EPERM") return p; }
+  }
+  return null;
+}
+
 // --- OS fence for a Peer's Bash (lane F, `enforce.fence: "on"`, default off) ---
 // A Peer's Bash/Monitor command runs inside scripts/beads-fence.py (Landlock or bwrap): no write under `.beads` or the OMB
 // project state root, whatever the spelling. The blocklist above still runs first and stays the friendly message.
@@ -584,6 +593,16 @@ process.stdin.on("end", () => {
 
   const rawToolName = data.tool_name ?? "";
   const toolName = canonicalToolName(rawToolName);
+
+  // r3-verify P1-1: the hook's state (session, config) lives under the OMB system root. A Peer that made it unreadable (chmod 000) would
+  // switch every gate and the fence off, because an unreadable session reads as "no session". Fail closed for a subagent's shell call.
+  if (isShellTool(toolName) && data.agent_id && process.env.OMB_SUPERVISOR_RUN !== "1") {
+    const bad = unreadableState();
+    if (bad) {
+      emitDecision("block", `FENCE: ${bad} exists but cannot be read, so the hook cannot tell which gates and fence apply; a subagent's shell call is refused until it is fixed (chmod u+rx on the directory, u+r on config.json)`);
+      return;
+    }
+  }
 
   let pendingWarn = null;
 

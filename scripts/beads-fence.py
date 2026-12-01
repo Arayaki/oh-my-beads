@@ -90,6 +90,63 @@ class PB(ctypes.Structure):
     _fields_ = [("allowed", ctypes.c_uint64), ("fd", ctypes.c_int32)]
 
 
+class SockFilter(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
+
+
+class SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(SockFilter))]
+
+
+# chmod/chown family: Landlock has no right for them, so a denied file can still be made unreadable (`chmod 000 config.json`), and the
+# hook falls back to `fence: off` (r3-verify P1-1). seccomp turns them into EPERM. Syscall numbers per architecture.
+AUDIT_X86_64, AUDIT_AARCH64 = 0xC000003E, 0xC00000B7
+CHMOD_FAMILY = {
+    AUDIT_X86_64: [90, 91, 92, 93, 94, 260, 268, 452],  # chmod fchmod chown fchown lchown fchownat fchmodat fchmodat2
+    AUDIT_AARCH64: [52, 53, 54, 55, 452],  # fchmod fchmodat fchownat fchown fchmodat2
+}
+
+
+def machine_audit_arch():
+    m = os.uname().machine
+    return AUDIT_X86_64 if m == "x86_64" else AUDIT_AARCH64 if m in ("aarch64", "arm64") else None
+
+
+def deny_chmod_family():
+    """Install a seccomp filter: chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat return EPERM. no_new_privs is set.
+    shortcut: x86-64 and arm64 only (a 32-bit or x32 process gets EPERM for every syscall); elsewhere (or when the kernel has no seccomp filter) the hook's own check (unreadable state = deny) is the guard.
+    Cost: a fenced shell cannot `chmod +x` either, and `npm install` / `git checkout` of an executable file fail; use the Write tool and `git update-index --chmod=+x`."""
+    arch = machine_audit_arch()
+    if arch is None:
+        return False
+    nrs = CHMOD_FAMILY[arch]
+    BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x06
+    ALLOW, EPERM = 0x7FFF0000, 0x00050000 | 1
+    # layout: arch check, load nr, [x32 check], one JEQ per call, ALLOW, EPERM. A match jumps to the last instruction.
+    # A process of another ABI (32-bit `int 0x80`, the x32 ABI on x86-64: nr >= 0x40000000) would name the same calls with other numbers: EPERM for all of it.
+    head = [("ld", 4), ("jeq_arch", arch), ("ret", EPERM), ("ld", 0)]
+    if arch == AUDIT_X86_64:
+        head.append(("jge", 0x40000000))
+    body = [("jeq", nr) for nr in nrs]
+    seq = head + body + [("ret", ALLOW), ("ret", EPERM)]
+    last = len(seq) - 1
+    prog = []
+    for idx, (kind, val) in enumerate(seq):
+        if kind == "ld":
+            prog.append(SockFilter(BPF_LD_W_ABS, 0, 0, val))
+        elif kind == "jeq_arch":
+            prog.append(SockFilter(BPF_JEQ_K, 1, 0, val))  # right arch: skip the EPERM that follows
+        elif kind in ("jeq", "jge"):
+            prog.append(SockFilter(BPF_JEQ_K if kind == "jeq" else BPF_JGE_K, last - idx - 1, 0, val))
+        else:
+            prog.append(SockFilter(BPF_RET_K, 0, 0, val))
+    arr = (SockFilter * len(prog))(*prog)
+    fp = SockFprog(len(prog), arr)
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+    return libc.prctl(22, 2, ctypes.byref(fp), 0, 0) == 0  # PR_SET_SECCOMP, SECCOMP_MODE_FILTER
+
+
 def landlock_exec(denies, cmd):
     abi = landlock_abi()
     libc = ctypes.CDLL(None, use_errno=True)
@@ -141,6 +198,7 @@ def landlock_exec(denies, cmd):
         sys.stderr.write("beads-fence: landlock_restrict_self failed (errno %d)\n" % ctypes.get_errno())
         sys.exit(126)
     os.close(fd)
+    deny_chmod_family()
     os.execvp(cmd[0], cmd)
 
 

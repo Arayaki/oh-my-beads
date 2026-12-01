@@ -14,7 +14,7 @@
  *   DEFAULT_MODELS      — Default model mapping for all agent roles.
  */
 
-import { readFileSync, existsSync } from "fs";
+import { readFileSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
 
@@ -83,7 +83,8 @@ function getSystemRoot() {
 /**
  * Load user configuration from config.json.
  * Returns `{ models, supervisor, enforce, review }` with user values merged over defaults.
- * Returns defaults if file is missing or invalid; an invalid value keeps its default.
+ * Returns defaults if the file is missing (ENOENT) or not valid JSON; an invalid value keeps its default.
+ * A file or directory that exists but cannot be read returns `enforce.fence: "on"` and `doneGate: "deny"` (fail closed).
  *
  * @returns {{ models: Record<string, string>, supervisor: object, enforce: object, review: object }}
  */
@@ -97,9 +98,18 @@ export function loadConfig() {
   });
 
   try {
-    if (!existsSync(configPath)) return defaults();
-    const raw = readFileSync(configPath, "utf8");
-    const parsed = JSON.parse(raw);
+    let raw;
+    try {
+      raw = readFileSync(configPath, "utf8");
+    } catch (e) {
+      if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return defaults(); // no config: the defaults
+      // r3-verify P1-1: the file or its directory exists but cannot be read (chmod 000, EACCES, EPERM, a loop): do not fall back to
+      // `fence: off`. A Peer that could not write the config could still make it unreadable. Fail closed.
+      const out = defaults();
+      out.enforce = { ...out.enforce, fence: "on", doneGate: "deny" };
+      return out;
+    }
+    const parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
     if (!parsed || typeof parsed !== "object") return defaults();
 
     const out = defaults();

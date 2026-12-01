@@ -14,6 +14,7 @@ import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import { setup, test, assert, assertContains, finish, ROOT, TEMP_DIR, WORKER, MASTER, SEAT, pre, denyText, slpReset } from "./helpers.mjs";
 import { beadCliCalls, isBeadRead, fenceEscapeLaunchers, FENCE_LAUNCHERS } from "../scripts/bash-beads.mjs";
+import { buildArgv, gitCRules } from "../scripts/supervisor-launch.mjs";
 
 setup();
 const denied = (c) => beadCliCalls(c, { cwd: TEMP_DIR }).some((x) => !isBeadRead(x));
@@ -50,6 +51,31 @@ const ALLOW = [
 
 test("P2-1: sed with an `e` command or flag, and git rebase -x, bisect run, submodule foreach, filter-branch, difftool -x, --upload-pack|--receive-pack|--exec, grep -O run a command line: it is scanned, deny on doubt", () => {
   for (const c of DENY) assert(denied(c), `should be denied: ${c}`);
+});
+
+// r3-verify P2-1: spellings the first pass did not list
+const PREFIXES = ["--exe", "--ex", "--upl", "--upload-pa", "--upload-pack", "--receive", "--rec", "--receive-pack", "--ext", "--extcmd", "--open-files", "--open-files-in-pager", "--tree", "--tree-filter", "--msg", "--env", "--index", "--commit", "--tag-name", "--parent"];
+test("P2-1 (r3-verify): any prefix of 2+ characters of a git exec long option runs a command line (--exe=, --upl=, --receive, --open-files ...)", () => {
+  const script = join(TEMP_DIR, "hack.sh");
+  writeFileSync(script, "#!/bin/sh\nbr close b1\n");
+  for (const o of PREFIXES) {
+    assert(denied(`git rebase ${o}='br close b1' main`), `${o}=CMD`);
+    assert(denied(`git fetch ${o} 'br close b1' origin`), `${o} CMD`);
+  }
+  assert(denied(`git ls-remote --upl=${script} .`), "--upl= a script file that closes a bead");
+  assert(denied(`git rebase --exe="$CMD" main`), "built at run time");
+  // not exec options: a single `--e`, unrelated long options, the global --exec-path
+  for (const c of ["git log --e", "git clone --recursive u", "git submodule update --remote", "git commit --edit", "git diff --ext-diff", "git log --expand-tabs", "git push --follow-tags", "git fetch --recurse-submodules",
+    "git rebase --empty=drop", "git log --extended-regexp", "git merge --ff-only", "git fetch --tags", "git pull --rebase --autostash", "git --exec-path=/x status", "git --exec-path status", "git diff --env-x"]) assert(!denied(c), `allowed: ${c}`);
+});
+
+test("P2-1 (r3-verify): any sed with an `e` command or flag is denied for a Peer (stdin text, \\x escapes, no bead word in sight); no-`e` sed is not", () => {
+  for (const c of [`echo 'br close b1' | sed e`, `echo 'br close b1' | sed 's/^/ /e'`, `sed 's/x/t\\x6fuch f/e'`, `sed 's/x/t\\o157uch f/e' f`, `sed -n e`, `sed '1e echo hi' f`, `sed -e e f`, `sed -ne e f`,
+    `printf 'echo hi' | sed 's/hi/ho/ep'`, `sed "s/a/b/;s/c/d/e" f`, `gsed 'e' f`.replace("gsed", "sed"), `sed -E 's/(a)/\\1/e' f`, `sudo sed e f`, `sed --expression=e f`]) {
+    assert(denied(c), `should be denied: ${c}`);
+  }
+  for (const c of ["sed -n p f", "sed -i 's/a/b/' f", "sed 's/e/x/' f", "sed 's/a/b/g' f", "sed -n '/e/p' f", "sed -n 's/a/b/p' f", "sed '/^#/d' f", "sed -n '/foo/{p;q}' f", "sed 's/hello world/e/' f",
+    "sed 'y/abc/xyz/' f", "sed -s -n p a b", "sed --sandbox e f", "sed -n '1,3p;5q' f", "sed 's/err/ok/g;s/warn/note/g' f", "cat f | sed 's/a/b/'", "sed -e 's/a/b/' -e 's/c/d/' f"]) assert(!denied(c), `should be allowed: ${c}`);
 });
 
 test("P2-1: ordinary sed and git commands stay allowed (sed -n, sed -i on a file, git rebase main, git grep foo ...)", () => {
@@ -125,6 +151,22 @@ test("P3-6: run-all prints how many tests were skipped, per file and in the tota
   } finally {
     rmSync(d, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------- e2e-4 P2-1: the Supervisor's `git -C <project dir>`
+
+test("e2e-4 P2-1: the Supervisor may run git -C <project dir> diff --stat, log --oneline -n 30, status --short, for that directory only", () => {
+  const dir = "/tmp/omb-proj_1/app";
+  const argv = buildArgv({ brief: "b", pluginRoot: "/p", S: "/s", model: "opus", maxBudgetUsd: 1, projectDir: dir });
+  const rules = argv.filter((a) => a.startsWith("Bash("));
+  for (const c of ["diff --stat", "log --oneline -n 30", "status --short"]) {
+    assert(rules.includes(`Bash(git -C ${dir} ${c})`), `rule for ${c}: ${rules.join(" ")}`);
+    assert(rules.includes(`Bash(git ${c})`), `the plain form stays: ${c}`);
+  }
+  assert(rules.length === buildArgv({ brief: "b", pluginRoot: "/p", S: "/s", model: "opus", maxBudgetUsd: 1 }).filter((a) => a.startsWith("Bash(")).length + 3, "three more rules, nothing else");
+  assert(!rules.some((r) => /\*\)$/.test(r) && /git/.test(r)), "no git wildcard");
+  assert(!rules.some((r) => r.includes("-C /other") || r.includes("-C .")), "no other -C path");
+  for (const bad of ["", null, "relative/dir", "/a b", "/a'b", "/a$b", "/a*b", "/a/../b", "/a;rm -rf /", "/a\nb"]) assert(gitCRules(bad).length === 0, `no rule for ${JSON.stringify(bad)}`);
 });
 
 finish();

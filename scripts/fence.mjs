@@ -40,7 +40,7 @@ export function shq(s) {
  * Paths a fence keeps read-only: `<cwd>/.beads`, every existing `.beads` above cwd (`br` walks up to find one), `$BEADS_DIR`,
  * and what the hooks read on every call, so a Peer cannot switch the fence off or rewrite the guard:
  * all of the OMB system root (`getSystemRoot()`: `config.json` holds `enforce.fence`), the plugin (`CLAUDE_PLUGIN_ROOT`),
- * `~/.claude` (and `$CLAUDE_CONFIG_DIR`), `<cwd>/.mcp.json` and `<cwd>/.claude/settings*.json`. A root that holds cwd is skipped (`--plugin-dir <this repo>`).
+ * `~/.claude` (and `$CLAUDE_CONFIG_DIR`), `<cwd>/.mcp.json` and `<cwd>/.claude/settings*.json` (also under `$CLAUDE_PROJECT_DIR`). A root that holds cwd is skipped (`--plugin-dir <this repo>`).
  * A path that does not exist yet is listed too: Landlock then refuses to create it; bwrap cannot bind a missing path and skips it.
  */
 export function fenceTargets(cwd) {
@@ -58,11 +58,14 @@ export function fenceTargets(cwd) {
     const root = resolve(r);
     if (here !== root && !here.startsWith(root + sep)) out.add(root);
   }
-  out.add(join(cwd, ".mcp.json"));
-  const claudeDir = join(cwd, ".claude");
-  const settings = new Set(["settings.json", "settings.local.json"]);
-  try { for (const f of readdirSync(claudeDir)) if (/^settings.*\.json$/i.test(f)) settings.add(f); } catch { /* no .claude dir */ }
-  for (const f of settings) out.add(join(claudeDir, f));
+  // the project the settings belong to: cwd, and CLAUDE_PROJECT_DIR when it is another directory (the hook reads the project rules from there)
+  for (const dir of new Set([cwd, process.env.CLAUDE_PROJECT_DIR].filter(Boolean))) {
+    out.add(join(dir, ".mcp.json"));
+    const claudeDir = join(dir, ".claude");
+    const settings = new Set(["settings.json", "settings.local.json"]);
+    try { for (const f of readdirSync(claudeDir)) if (/^settings.*\.json$/i.test(f)) settings.add(f); } catch { /* no .claude dir */ }
+    for (const f of settings) out.add(join(claudeDir, f));
+  }
   return [...out];
 }
 

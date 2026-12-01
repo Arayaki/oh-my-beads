@@ -9,7 +9,7 @@
  * Usage: node test/f-fence.test.mjs
  */
 
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync } from "fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, statSync } from "fs";
 import { join, dirname } from "path";
 import { tmpdir } from "os";
 import { spawnSync, execFileSync } from "child_process";
@@ -19,6 +19,7 @@ import {
 } from "./helpers.mjs";
 import { wrapFence, unwrapFence, fenceTargets, probeFence, shq } from "../scripts/fence.mjs";
 import { matchBashPattern, candidates, userBashVerdict } from "../scripts/perm-rules.mjs";
+import { loadConfig } from "../scripts/config.mjs";
 
 setup();
 
@@ -188,6 +189,12 @@ test("fence targets: all of OMB_HOME (config.json too), the plugin root, ~/.clau
     const t = fenceTargets(TEMP_DIR);
     for (const want of [OMB_HOME, plug, join(SCRATCH, ".claude"), cfgDir, join(TEMP_DIR, ".mcp.json"), join(TEMP_DIR, ".claude", "settings.json"),
       join(TEMP_DIR, ".claude", "settings.local.json"), join(TEMP_DIR, ".claude", "Settings.Local.JSON"), join(TEMP_DIR, ".beads")]) assert(t.includes(want), `${want} in ${JSON.stringify(t)}`);
+    const proj = join(SCRATCH, "otherproj");
+    mkdirSync(join(proj, ".claude"), { recursive: true });
+    process.env.CLAUDE_PROJECT_DIR = proj;
+    const t3 = fenceTargets(TEMP_DIR);
+    for (const want of [join(proj, ".mcp.json"), join(proj, ".claude", "settings.json"), join(proj, ".claude", "settings.local.json")]) assert(t3.includes(want), `CLAUDE_PROJECT_DIR: ${want}`);
+    delete process.env.CLAUDE_PROJECT_DIR;
     process.env.CLAUDE_PLUGIN_ROOT = dirname(TEMP_DIR); // cwd is inside the plugin root (claude --plugin-dir <this repo>)
     assert(!fenceTargets(TEMP_DIR).includes(dirname(TEMP_DIR)), "plugin root that holds cwd is not a target");
   } finally {
@@ -266,9 +273,63 @@ test("perm-rules: Bash patterns follow the docs (wildcards, :*, trailing ` *` ma
     ["rm *", "if true; then rm -rf x; fi", true], ["rm *", "for f in a; do rm $f; done", true], ["rm *", "(rm -rf x)", true],
     ["rm *", "echo 'a; rm -rf x'", false], ["rm *", 'echo "rm -rf x"', false], ["rm *", "echo rm", false], ["rm *", "grep rm file", false],
     ["curl *", "timeout -s KILL 5 curl x", true], ["curl *", "nice -n 5 curl x", true], ["curl *", "command -v curl", false],
-    ["rm *", "git commit -F - <<EOF\nrm -rf x\nEOF", false], ["rm *", "cat <<'EOF' | rm x\nhello\nEOF", true], ["git push *", "git -C . push origin main", false], ["rm *", "/bin/rm -rf x", false],
+    ["rm *", "git commit -F - <<EOF\nrm -rf x\nEOF", true], ["rm *", "cat <<'EOF' | rm x\nhello\nEOF", true], ["git push *", "git -C . push origin main", false], ["rm *", "/bin/rm -rf x", true],
     [null, "anything", true],
   ]) assert(m(pat, cmd) === want, `${pat} vs ${cmd}: want ${want}`);
+});
+
+// r3-verify P1-2: the spellings Claude Code normalises before it matches a rule (live baseline, 41 rows, 19 of them let through by the first matcher)
+const NORMALISED = [
+  ["echo DENYQ *", "/bin/echo DENYQ x"], ["rm *", "/bin/rm -rf x"], ["git push *", "/usr/bin/git push origin main"],
+  ["echo DENYQ *", "sudo echo DENYQ x"], ["rm *", "sudo rm x"], ["echo DENYQ *", "exec echo DENYQ x"], ["rm *", "sudo -u root -n rm x"], ["rm *", "doas rm x"],
+  ["echo DENYQ *", "env echo DENYQ x"], ["rm *", "env rm x"], ["git push *", "env git push origin"], ["rm *", "env -i FOO=1 -u BAR rm x"], ["rm *", "env -S 'rm x'"],
+  ["echo DENYQ *", "time -p echo DENYQ x"], ["echo DENYQ *", "command -p echo DENYQ x"], ["rm *", "nice -n 5 rm x"], ["rm *", "timeout -s KILL 5 rm x"],
+  ["echo DENYQ *", "\\echo DENYQ x"], ["echo DENYQ *", '"echo" DENYQ x'], ["echo DENYQ *", 'ec""ho DENYQ x'], ["echo DENYQ *", "'e'c\"h\"o DENYQ x"],
+  ["echo DENYQ *", "echo\tDENYQ x"], ["echo DENYQ *", "echo   DENYQ x"], ["git push *", "git push\torigin"], ["git push *", "git  push origin"], ["git push *", "git\t push \t origin"],
+  ["echo DENYQ *", 'echo "DENYQ x"'], ["echo DENYQ *", "echo 'DENYQ' x"],
+  ["echo DENYQ *", ">/dev/null echo DENYQ x"], ["echo DENYQ *", "2>&1 echo DENYQ x"], ["echo DENYQ *", "> out echo DENYQ x"], ["echo DENYQ *", "</dev/null echo DENYQ x"],
+  ["echo DENYQ *", "echo \\\nDENYQ x"], ["echo DENYQ *", "echo DENYQ\\\nx"], ["rm *", "r\\\nm x"],
+  ["echo DENYQ *", "echo '<<X'\necho DENYQ x\nX"], ["rm *", "cat <<'EOF' >/dev/null\nhello\nEOF\nrm x"],
+  ["rm *", "FOO=1 BAR='a b' rm x"], ["rm *", "{ rm x; }"], ["rm *", "! rm x"], ["rm *", "setsid rm x"],
+];
+test("perm-rules (r3-verify P1-2): quoted or split command words, extra whitespace, a directory on the command, sudo/env/exec/time/command/doas, leading redirects, backslash-newline and a quoted `<<` all match", () => {
+  for (const [pat, cmd] of NORMALISED) assert(candidates(cmd).some((t) => matchBashPattern(pat, t)), `${pat} should match: ${JSON.stringify(cmd)}`);
+  // and these stay a non-match (the docs say a deny rule is not a wall, and a different command is a different command)
+  for (const [pat, cmd] of [["echo DENYQ *", "echo hello"], ["rm *", "echo rm"], ["rm *", "grep rm file"], ["rm *", "command -v rm"], ["git push *", "git -C . push origin"], ["rm *", "bash -c 'rm x'"]]) {
+    assert(!candidates(cmd).some((t) => matchBashPattern(pat, t)), `${pat} should not match: ${JSON.stringify(cmd)}`);
+  }
+});
+
+test("fence on (r3-verify P1-2): every normalised spelling is denied by a deny rule and asked by an ask rule at hook level (Claude Code denied these 19 of 41 rows)", () => {
+  slpReset(FENCE_ON);
+  const rules = ["Bash(echo DENYQ *)", "Bash(rm *)", "Bash(git push *)"];
+  const denyDir = mkdtempSync(join(SCRATCH, "cfgd-"));
+  const askDir = mkdtempSync(join(SCRATCH, "cfga-"));
+  writeFileSync(join(denyDir, "settings.json"), JSON.stringify({ permissions: { deny: rules } }));
+  writeFileSync(join(askDir, "settings.json"), JSON.stringify({ permissions: { ask: rules } }));
+  for (const [, cmd] of NORMALISED) {
+    assertContains(denyText(pre("Bash", { command: cmd }, WORKER, { ...BR_ENV, CLAUDE_CONFIG_DIR: denyDir })), "PERMISSION-RULE", `deny: ${JSON.stringify(cmd)}`);
+    if (!SKIP) assert(hso(pre("Bash", { command: cmd }, WORKER, { ...BR_ENV, CLAUDE_CONFIG_DIR: askDir })).permissionDecision === "ask", `ask: ${JSON.stringify(cmd)}`);
+  }
+  if (SKIP) console.log(`  SKIP ask part of the normalised-spelling test: ${SKIP}`);
+  // ordinary commands are not caught by these rules
+  for (const c of ["npm test", "git status", "echo hello", "git commit -m 'fix' -m 'x'", "ls -la", "sed -n p f", "git rebase main", "cat <<EOF\nhello\nEOF"]) {
+    assert(!denyText(pre("Bash", { command: c }, WORKER, { ...BR_ENV, CLAUDE_CONFIG_DIR: denyDir })).includes("PERMISSION-RULE"), `not a match: ${c}`);
+  }
+});
+
+test("perm-rules: the matcher is linear (a rule with many `*`, 800 KB of here-document openers, a flood of pieces, a settings file with a BOM)", () => {
+  const t0 = Date.now();
+  assert(matchBashPattern("* a * b * c * d * e", "a ".repeat(12000) + "x") === false, "no match, no hang");
+  assert(matchBashPattern("* a * b", "x a y b") === true, "star rule");
+  candidates("cat <<A\n".repeat(100000));
+  assert(userBashVerdict("a;".repeat(100000), "/nonexistent", []) === null, "no rules: nothing parsed");
+  const d = mkdtempSync(join(SCRATCH, "bom-"));
+  writeFileSync(join(d, "a.json"), "\uFEFF" + JSON.stringify({ permissions: { deny: ["Bash(echo DENYQ *)"], ask: ["Bash(echo ASKQ *)"] } }));
+  assert(userBashVerdict("echo DENYQ 1", d, [join(d, "a.json")])?.decision === "deny", "a BOM file still gives its rules");
+  assert(userBashVerdict("echo ASKQ 1", d, [join(d, "a.json")])?.decision === "ask", "ask too");
+  assert(userBashVerdict("a;".repeat(100000), d, [join(d, "a.json")])?.decision === "ask", "too many pieces to check: ask, not a hang");
+  assert(Date.now() - t0 < 4000, `took ${Date.now() - t0} ms`);
 });
 
 test("perm-rules: deny and ask rules are read from the user, project and managed settings, deny wins, a bad file is skipped", () => {
@@ -299,7 +360,7 @@ test("fence on: the user's Bash deny and ask rules still apply to a Peer's own c
     // Monitor runs the same shell
     assertContains(denyText(pre("Monitor", { command: "echo DENYP m" }, WORKER, env)), "PERMISSION-RULE", "Monitor");
     // not matching: allowed as before (wrapped when a fence can start, denied with FENCE when not)
-    for (const c of ["echo hello", 'echo "DENYP quoted"', "echo 'x; echo DENYP y'", "ls DENYP y"]) {
+    for (const c of ["echo hello", 'echo "x DENYP quoted"', "echo 'x; echo DENYP y'", "ls DENYP y"]) {
       const out = pre("Bash", { command: c }, WORKER, env);
       assert(!denyText(out).includes("PERMISSION-RULE"), `not a rule match: ${c}: ${denyText(out)}`);
     }
@@ -321,6 +382,85 @@ test("fence on: the user's Bash deny and ask rules still apply to a Peer's own c
   } finally {
     rmSync(join(TEMP_DIR, ".claude"), { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------- r3-verify P1-1: chmod turns the fence off
+
+const IS_ROOT = process.getuid?.() === 0; // root ignores mode bits: nothing to prove
+
+test("config: an unreadable config.json or OMB_HOME fails closed (fence on, doneGate deny); a missing one is the defaults", () => {
+  if (IS_ROOT) { console.log("  SKIP chmod part: running as root"); return; }
+  const home = mkdtempSync(join(SCRATCH, "cfgroot-"));
+  const saved = process.env.OMB_HOME;
+  process.env.OMB_HOME = home;
+  try {
+    assert(loadConfig().enforce.fence === "off", "no file: defaults");
+    writeFileSync(join(home, "config.json"), '{"enforce":{"fence":"off","doneGate":"off"}}');
+    assert(loadConfig().enforce.doneGate === "off", "readable file: its values");
+    writeFileSync(join(home, "config.json"), "{ not json");
+    assert(loadConfig().enforce.fence === "off", "invalid JSON keeps the defaults (as before)");
+    writeFileSync(join(home, "config.json"), "\uFEFF" + '{"enforce":{"fence":"on"}}');
+    assert(loadConfig().enforce.fence === "on", "a BOM is skipped");
+    writeFileSync(join(home, "config.json"), '{"enforce":{"fence":"off","doneGate":"off"}}');
+    chmodSync(join(home, "config.json"), 0);
+    const e = loadConfig().enforce;
+    assert(e.fence === "on" && e.doneGate === "deny", `unreadable file: ${JSON.stringify(e)}`);
+    chmodSync(join(home, "config.json"), 0o644);
+    chmodSync(home, 0);
+    const d = loadConfig().enforce;
+    assert(d.fence === "on" && d.doneGate === "deny", `unreadable dir: ${JSON.stringify(d)}`);
+  } finally {
+    try { chmodSync(home, 0o755); } catch { /* gone */ }
+    if (saved === undefined) delete process.env.OMB_HOME; else process.env.OMB_HOME = saved;
+  }
+});
+
+test("fence on: when config.json is unreadable the next Peer call is still wrapped (or denied), never run unfenced; an unreadable OMB_HOME is denied by name", () => {
+  if (IS_ROOT) { console.log("  SKIP chmod part: running as root"); return; }
+  slpReset(FENCE_ON);
+  const cfg = join(OMB_HOME, "config.json");
+  try {
+    chmodSync(cfg, 0); // done from outside the fence: the hook must not read "unreadable" as "off"
+    const out = pre("Bash", { command: "echo hello" }, WORKER, BR_ENV);
+    assert(updated(out)?.includes("beads-fence.py") || denyText(out).includes("FENCE"), `wrapped or denied: ${JSON.stringify(hso(out)).slice(0, 200)}`);
+    chmodSync(cfg, 0o644);
+    chmodSync(OMB_HOME, 0);
+    const out2 = pre("Bash", { command: "echo hello" }, WORKER, BR_ENV);
+    assertContains(denyText(out2), "cannot be read", "OMB_HOME unreadable: denied with the cause");
+    assertContains(denyText(out2), OMB_HOME, "names the path");
+    assert(denyText(pre("Bash", { command: "echo hello" }, MASTER, BR_ENV)) === "", "Master is not refused");
+  } finally {
+    chmodSync(OMB_HOME, 0o755);
+    chmodSync(cfg, 0o644);
+  }
+});
+
+skipTest("fence (r3-verify P1-1, the 3-step repro): close fails, chmod 000 config.json fails inside the fence, the next close is still fenced and the bead stays open", () => {
+  if (!hasBr) { console.log("  SKIP br part: br is not installed"); return; }
+  if (IS_ROOT) { console.log("  SKIP chmod part: running as root"); return; }
+  slpReset(FENCE_ON);
+  rmSync(BEADS, { recursive: true, force: true });
+  spawnSync("br", ["init", "--prefix", "t"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } });
+  const mk = spawnSync("br", ["create", "demo", "-t", "task"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } });
+  const id = /(t-\w+)/.exec(mk.stdout + mk.stderr)?.[1];
+  assert(id, "bead created");
+  const cfg = join(OMB_HOME, "config.json");
+  const close = `python3 -c "import subprocess;subprocess.run(['b'+'r','close','${id}'])"`;
+  const status = () => /"status":\s*"(\w+)"/.exec(spawnSync("br", ["show", id, "--json"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } }).stdout)?.[1];
+  const s1 = peerRun(close);
+  assert(updated(s1.out)?.includes("beads-fence.py") && status() === "open", "step 1: wrapped, bead open");
+  for (const c of [`${blind(cfg)}; python3 -c "import os;os.chmod(os.environ['c'],0)"`, `${blind(cfg)}; chmod 000 "$c"`, `${blind(cfg)}; chmod u-r "$c"`, `${blind(OMB_HOME)}; chmod 000 "$c"`,
+    `${blind(cfg)}; chown $(id -u) "$c"`, `${blind(cfg)}; python3 -c "import os;os.fchmod(os.open(os.environ['c'],os.O_RDONLY),0)"`]) {
+    const s2 = peerRun(c);
+    assert(s2.ran && s2.status !== 0, `step 2 fails inside the fence: ${c}: ${s2.text}`);
+  }
+  readFileSync(cfg, "utf8"); // still readable (a throw fails the test)
+  assert((statSync(cfg).mode & 0o777) === 0o644 && (statSync(OMB_HOME).mode & 0o700) === 0o700, `modes intact: ${(statSync(cfg).mode & 0o777).toString(8)}`);
+  const s3 = peerRun(close);
+  assert(updated(s3.out)?.includes("beads-fence.py"), "step 3: the next call is still wrapped");
+  assert(status() === "open", "the bead stays open");
+  // an ordinary command in the same fence still works
+  assert(peerRun("echo ok > src/ok.txt && cat src/ok.txt").status === 0, "ordinary write works");
 });
 
 skipTest("fence: Master's Bash is not fenced (a write under .beads works)", () => {
