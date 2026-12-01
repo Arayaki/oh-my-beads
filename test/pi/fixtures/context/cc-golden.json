@@ -1,0 +1,360 @@
+{
+ "kw-omb-request": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"omb build me a REST API\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: oh-my-beads]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:master\\n\\nUser request:\\nomb build me a REST API\\n\\nInspect relevant files and dependencies first. Validate with the narrowest useful checks before broadening scope.\\nUnderstand the problem broadly first, then go deep where risk is highest. Use first-principles reasoning before proposing changes.\\nConcise summary, concrete changes or code, validation notes, and any remaining risks.\\nVerify: code compiles/passes lint, tests cover the change, no regressions introduced, edge cases considered.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-mrfast-turbo": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"mr.fast remove console.log in auth.ts:42\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: mr-fast]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:executor\\n\\nIntent: turbo\\n\\nUser request:\\nmr.fast remove console.log in auth.ts:42\\n\\nTrace the problem systematically. Read actual code/data before forming hypotheses.\\nRoot cause analysis with evidence, affected scope, and recommended action.\\nCheck correctness, completeness, and edge cases. Improve obvious weaknesses if a better approach is available within scope.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-mrfast-standard": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"mr.fast fix the login validation bug\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: mr-fast]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:fast-scout\\n\\nIntent: standard\\n\\nUser request:\\nmr.fast fix the login validation bug\\n\\nInspect relevant files and dependencies first. Validate with the narrowest useful checks before broadening scope.\\nConcise summary, concrete changes or code, validation notes, and any remaining risks.\\nVerify: code compiles/passes lint, tests cover the change, no regressions introduced, edge cases considered.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-mrfast-complex": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"mr.fast refactor the entire auth module\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: mr-fast]\\n\\nThe request appears too complex for Mr.Fast (detected: large-scope work). Consider using Mr.Beads instead for full planning and multi-agent execution:\\n\\n  omb refactor the entire auth module\\n\\nIf you still want Mr.Fast, rephrase with a narrower scope.\"}}"
+ },
+ "kw-cancel-omb": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"cancel omb\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/session.json": "{\n  \"active\": true,\n  \"mode\": \"mr.beads\",\n  \"current_phase\": \"phase_5_execution\",\n  \"started_at\": \"<ISO>\",\n  \"reinforcement_count\": 0\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: cancel-omb]\\n\\nYou MUST cancel the active oh-my-beads session. Clear state and report.\"}}"
+ },
+ "kw-cancel-omb-clean": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"cancel omb\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: cancel-omb]\\n\\nYou MUST cancel the active oh-my-beads session. Clear state and report.\"}}"
+ },
+ "kw-cancel-mrfast": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"cancel mrfast\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/session.json": "{\n  \"active\": true,\n  \"mode\": \"mr.fast\",\n  \"current_phase\": \"fast_execution\",\n  \"started_at\": \"<ISO>\",\n  \"failure_count\": 2,\n  \"feature_slug\": \"fix-login\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: cancel-omb]\\n\\nYou MUST cancel the active oh-my-beads session. Clear state and report.\"}}"
+ },
+ "kw-informational": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"what is omb?\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "kw-negated": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"do not use omb here, just fix it\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "kw-skip-to-omb": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"skip ahead to omb and build it\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: oh-my-beads]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:master\\n\\nUser request:\\nskip ahead to omb and build it\\n\\nTrace the problem systematically. Read actual code/data before forming hypotheses.\\nUnderstand the problem broadly first, then go deep where risk is highest. Use first-principles reasoning before proposing changes.\\nRoot cause analysis with evidence, affected scope, and recommended action.\\nCheck correctness, completeness, and edge cases. Improve obvious weaknesses if a better approach is available within scope.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-directive": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"always use pnpm for installs\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "kw-subagent-guard": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"omb build me a REST API\", \"cwd\": \"{{PROJECT}}\", \"agent_id\": \"a-1\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "kw-mode-conflict": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"omb build me a REST API\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/session.json": "{\n  \"active\": true,\n  \"mode\": \"mr.fast\",\n  \"current_phase\": \"fast_execution\",\n  \"started_at\": \"<ISO>\",\n  \"failure_count\": 2,\n  \"feature_slug\": \"fix-login\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MODE CONFLICT] Cannot start Mr.Beads \u2014 an active Mr.Fast session is in progress (phase: fast_execution). Cancel the current session first with \\\"cancel mrfast\\\", or wait for it to complete.\"}}"
+ },
+ "kw-setup": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"setup omb\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: setup-omb]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:setup\\n\\nUser request:\\nsetup omb\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-doctor": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"doctor omb\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: doctor-omb]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:doctor\\n\\nUser request:\\ndoctor omb\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-learn": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"learn this\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: learn-omb]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:learner\\n\\nUser request:\\nlearn this\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-update": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"update omb\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: update-omb]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:update-plugin\\n\\nUser request:\\nupdate omb\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-external": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"fetch docs for the Stripe API\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: external-context]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:external-context\\n\\nUser request:\\nfetch docs for the Stripe API\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-plain-text": {
+  "script": "keyword-detector.mjs",
+  "stdin": "omb build me a CLI",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: oh-my-beads]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:master\\n\\nUser request:\\nomb build me a CLI\\n\\nTrace the problem systematically. Read actual code/data before forming hypotheses.\\nUnderstand the problem broadly first, then go deep where risk is highest. Use first-principles reasoning before proposing changes.\\nRoot cause analysis with evidence, affected scope, and recommended action.\\nCheck correctness, completeness, and edge cases. Improve obvious weaknesses if a better approach is available within scope.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+ },
+ "kw-invalid-json": {
+  "script": "keyword-detector.mjs",
+  "stdin": "not json at all",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "kw-empty": {
+  "script": "keyword-detector.mjs",
+  "stdin": "",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "kw-quiet2": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"omb build me a REST API\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: oh-my-beads]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:master\\n\\nUser request:\\nomb build me a REST API\\n\\nInspect relevant files and dependencies first. Validate with the narrowest useful checks before broadening scope.\\nUnderstand the problem broadly first, then go deep where risk is highest. Use first-principles reasoning before proposing changes.\\nConcise summary, concrete changes or code, validation notes, and any remaining risks.\\nVerify: code compiles/passes lint, tests cover the change, no regressions introduced, edge cases considered.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}",
+  "env": {
+   "OMB_QUIET": "2"
+  }
+ },
+ "kw-quiet2-cancel": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"cancel omb\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: cancel-omb]\\n\\nYou MUST cancel the active oh-my-beads session. Clear state and report.\"}}",
+  "env": {
+   "OMB_QUIET": "2"
+  }
+ },
+ "kw-no-match": {
+  "script": "keyword-detector.mjs",
+  "stdin": "{\"prompt\": \"fix the tests please\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "ss-fresh": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\"}}"
+ },
+ "ss-resume-restores": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"resume\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{\n  \"active\": false,\n  \"mode\": \"mr.beads\",\n  \"current_phase\": \"phase_5_execution\",\n  \"deactivated_reason\": \"session_ended\",\n  \"started_at\": \"<ISO>\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded. Active: Mr.Beads [phase_5_execution] (<ELAPSED> elapsed)\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\n[oh-my-beads] Mr.Beads session s1 restored after session end (phase phase_5_execution); gates are ON again.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n\\nACTIVE SESSION DETECTED \u2014 Mode: Mr.Beads, Phase: phase_5_execution, started: <ISO>.\\nResume by saying \\\"omb\\\" or start fresh with \\\"cancel omb\\\" first.\"}}"
+ },
+ "ss-startup-inactive": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{\n  \"active\": false,\n  \"mode\": \"mr.beads\",\n  \"current_phase\": \"phase_5_execution\",\n  \"deactivated_reason\": \"session_ended\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nOMB-STATE: INACTIVE session_id=s1 phase=phase_5_execution reason=session_ended (source=startup). Mr.Beads gates are OFF for this session. Resume it with `claude --continue` (same session) or say \\\"cancel omb\\\" to drop it.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\"}}"
+ },
+ "ss-clear-inactive": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"clear\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{\n  \"active\": false,\n  \"mode\": \"mr.beads\",\n  \"current_phase\": \"phase_2_planning\",\n  \"deactivated_reason\": \"cancelled\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nOMB-STATE: INACTIVE session_id=s1 phase=phase_2_planning reason=cancelled (source=clear). Mr.Beads gates are OFF for this session. Resume it with `claude --continue` (same session) or say \\\"cancel omb\\\" to drop it.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\"}}"
+ },
+ "ss-terminal-phase": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{\n  \"active\": false,\n  \"mode\": \"mr.beads\",\n  \"current_phase\": \"complete\",\n  \"deactivated_reason\": \"session_ended\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\"}}"
+ },
+ "ss-fast-active": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{\n  \"active\": true,\n  \"mode\": \"mr.fast\",\n  \"current_phase\": \"fast_execution\",\n  \"started_at\": \"<ISO>\",\n  \"failure_count\": 3,\n  \"feature_slug\": \"login\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded. Active: Mr.Fast [fast_execution] (<ELAPSED> elapsed)\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n\\nACTIVE Mr.Fast SESSION \u2014 Phase: fast_execution (<ELAPSED> ago) | Retries: 3 | Task: login\\nOptions:\\n  1. Resume \u2014 say \\\"mr.fast\\\" to continue from fast_execution\\n  2. Restart \u2014 say \\\"mr.fast restart\\\" to clear state and start fresh\\n  3. Cancel \u2014 say \\\"cancel omb\\\" to deactivate session\"}}"
+ },
+ "ss-beads-active": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{\n  \"active\": true,\n  \"mode\": \"mr.beads\",\n  \"current_phase\": \"phase_5_execution\",\n  \"started_at\": \"<ISO>\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded. Active: Mr.Beads [phase_5_execution] (<ELAPSED> elapsed)\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n\\nACTIVE SESSION DETECTED \u2014 Mode: Mr.Beads, Phase: phase_5_execution, started: <ISO>.\\nResume by saying \\\"omb\\\" or start fresh with \\\"cancel omb\\\" first.\"}}"
+ },
+ "ss-compact": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"compact\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/handoffs/phase_5.md": "# Handoff\nDo the next thing.\n",
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/checkpoint.json": "{\n  \"phase\": \"phase_5_execution\",\n  \"feature\": \"login\",\n  \"checkpointed_at\": \"<ISO>\",\n  \"reinforcement_count\": 2,\n  \"active_subagents\": [\n    {\n      \"role\": \"worker\",\n      \"id\": \"w-1\"\n    }\n  ],\n  \"worker_prompt_file\": \".oh-my-beads/plans/worker-bd-1.md\"\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"oh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n\\n[oh-my-beads] POST-COMPACTION RESUME\\nPhase: phase_5_execution | Feature: login\\nCheckpointed at: <ISO>\\nReinforcements: 2\\nActive subagents that may need re-spawning: worker(w-1)\\n\\n[WORKER PROMPT RECOVERY] Re-read your bead assignment from: .oh-my-beads/plans/worker-bd-1.md\\nIf you are a Worker and lost context about your assigned bead, read this file immediately.\\n\\n### Last Handoff\\n# Handoff\\nDo the next thing.\\n\\n\\nRESUME STEPS:\\n1. Run: node scripts/state-tools/state-bridge.cjs status (for current phase)\\n2. Read AGENTS.md for workflow rules\\n3. Check beads_village ls(status=\\\"ready\\\") for next work\\n4. Continue from the phase indicated above\"}}"
+ },
+ "ss-compact-empty": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"compact\", \"session_id\": \"s1\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"oh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\"}}"
+ },
+ "ss-compact-phase5-fallback": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"compact\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/checkpoint.json": "{\n  \"phase\": \"phase_5_execution\",\n  \"feature\": \"login\"\n}",
+   "{{PROJECT}}/.oh-my-beads/plans/worker-bd-2.md": "# worker\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"oh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n\\n[oh-my-beads] POST-COMPACTION RESUME\\nPhase: phase_5_execution | Feature: login\\nCheckpointed at: unknown\\nReinforcements: 0\\n\\n[WORKER PROMPT RECOVERY] Worker prompt files found in .oh-my-beads/plans/:\\n  - .oh-my-beads/plans/worker-bd-2.md\\nIf you are a Worker and lost context, read the relevant file to recover your bead assignment.\\n\\nRESUME STEPS:\\n1. Run: node scripts/state-tools/state-bridge.cjs status (for current phase)\\n2. Read AGENTS.md for workflow rules\\n3. Check beads_village ls(status=\\\"ready\\\") for next work\\n4. Continue from the phase indicated above\"}}"
+ },
+ "ss-memory": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\"}",
+  "setup": {
+   "{{OMB_HOME}}/projects/{{HASH}}/project-memory.json": "{\n  \"lastScanned\": \"<ISO>\",\n  \"techStack\": {\n    \"languages\": [\n      \"typescript\"\n    ]\n  },\n  \"hotPaths\": {},\n  \"userDirectives\": [],\n  \"notes\": []\n}",
+   "{{PROJECT}}/.oh-my-beads/history/working-memory.md": "<ISO> note one\n---\n<ISO> note two\n",
+   "{{PROJECT}}/.oh-my-beads/priority-context.md": "Always run migrations first.",
+   "{{PROJECT}}/AGENTS.md": "# AGENTS\n",
+   "{{PROJECT}}/package.json": "{\n  \"name\": \"x\",\n  \"devDependencies\": {\n    \"typescript\": \"5\"\n  }\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Priority Context]\\nAlways run migrations first.\\n[Working Memory (Recent)]\\n<ISO> note one\\n---\\n<ISO> note two\\n[Project Memory]\\n[Environment] JavaScript, TypeScript | npm\\n[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n\\nOrchestration rules: see AGENTS.md in project root.\"}}"
+ },
+ "ss-first-run": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\"}}"
+ },
+ "ss-damaged-state": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\", \"session_id\": \"s1\"}",
+  "setup": {
+   "{{OMB_HOME}}/config.json": "{broken",
+   "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{broken"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\nSTATE: {{OMB_HOME}}/config.json does not parse as JSON, so the hooks read it as missing (config: the defaults, fence off; session: no session, gates off). Fix or delete it before closing beads.\\nSTATE: {{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json does not parse as JSON, so the hooks read it as missing (config: the defaults, fence off; session: no session, gates off). Fix or delete it before closing beads.\"}}"
+ },
+ "ss-model-config": {
+  "script": "session-start.mjs",
+  "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\"}",
+  "setup": {
+   "{{OMB_HOME}}/config.json": "{\n  \"models\": {\n    \"master\": \"sonnet\",\n    \"worker\": \"opus\"\n  }\n}"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n[Model Config] Custom model overrides active: master=sonnet, worker=opus\"}}"
+ },
+ "ss-invalid": {
+  "script": "session-start.mjs",
+  "stdin": "not json",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\"}}"
+ },
+ "ss-empty": {
+  "script": "session-start.mjs",
+  "stdin": "",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\"}}"
+ },
+ "si-none": {
+  "script": "skill-injector.mjs",
+  "stdin": "{\"query\": \"fix the auth token issue\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {},
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "si-project": {
+  "script": "skill-injector.mjs",
+  "stdin": "{\"query\": \"fix the auth token issue\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{PROJECT}}/.oh-my-beads/skills/auth-fix.md": "---\nname: auth-fix\ndescription: Fix common auth token issues\ntriggers:\n  - auth\n  - token\n  - jwt\nsource: project\ntags:\n  - security\n---\n# Problem\nAuth tokens expire silently.\n\n# Solution\nCheck token expiry before API calls.\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[oh-my-beads] Injected 1 learned skill(s): auth-fix\\n\\n<omb-learned-skills>\\n### auth-fix\\nFix common auth token issues\\n\\n# Problem\\nAuth tokens expire silently.\\n\\n# Solution\\nCheck token expiry before API calls.\\n\\n_(Report issues: `<skill-feedback name=\\\"auth-fix\\\" useful=\\\"false\\\">reason</skill-feedback>`)_\\n</omb-learned-skills>\"}}"
+ },
+ "si-global": {
+  "script": "skill-injector.mjs",
+  "stdin": "{\"query\": \"fix the auth token issue\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{OMB_HOME}}/skills/auth-fix.md": "---\nname: auth-fix\ndescription: Fix common auth token issues\ntriggers:\n  - auth\n  - token\n  - jwt\nsource: project\ntags:\n  - security\n---\n# Problem\nAuth tokens expire silently.\n\n# Solution\nCheck token expiry before API calls.\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[oh-my-beads] Injected 1 learned skill(s): auth-fix\\n\\n<omb-learned-skills>\\n### auth-fix\\nFix common auth token issues\\n\\n# Problem\\nAuth tokens expire silently.\\n\\n# Solution\\nCheck token expiry before API calls.\\n\\n_(Report issues: `<skill-feedback name=\\\"auth-fix\\\" useful=\\\"false\\\">reason</skill-feedback>`)_\\n</omb-learned-skills>\"}}"
+ },
+ "si-override": {
+  "script": "skill-injector.mjs",
+  "stdin": "{\"query\": \"fix the auth token issue\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{OMB_HOME}}/skills/auth-fix.md": "---\nname: auth-fix\ndescription: Fix common auth token issues\ntriggers:\n  - auth\n  - token\n  - jwt\nsource: project\ntags:\n  - security\n---\n# Problem\nGLOBAL body.\n\n# Solution\nCheck token expiry before API calls.\n",
+   "{{PROJECT}}/.oh-my-beads/skills/auth-fix.md": "---\nname: auth-fix\ndescription: Fix common auth token issues\ntriggers:\n  - auth\n  - token\n  - jwt\nsource: project\ntags:\n  - security\n---\n# Problem\nPROJECT body.\n\n# Solution\nCheck token expiry before API calls.\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[oh-my-beads] Injected 1 learned skill(s): auth-fix\\n\\n<omb-learned-skills>\\n### auth-fix\\nFix common auth token issues\\n\\n# Problem\\nPROJECT body.\\n\\n# Solution\\nCheck token expiry before API calls.\\n\\n_(Report issues: `<skill-feedback name=\\\"auth-fix\\\" useful=\\\"false\\\">reason</skill-feedback>`)_\\n</omb-learned-skills>\"}}"
+ },
+ "si-cap": {
+  "script": "skill-injector.mjs",
+  "stdin": "{\"query\": \"fix the common-trigger issue\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{PROJECT}}/.oh-my-beads/skills/s1.md": "---\nname: s1\ndescription: one\ntriggers:\n  - common-trigger\n---\nbody one\n",
+   "{{PROJECT}}/.oh-my-beads/skills/s2.md": "---\nname: s2\ndescription: two\ntriggers:\n  - common-trigger\n---\nbody two\n",
+   "{{PROJECT}}/.oh-my-beads/skills/s3.md": "---\nname: s3\ndescription: three\ntriggers:\n  - common-trigger\n---\nbody three\n",
+   "{{PROJECT}}/.oh-my-beads/skills/s4.md": "---\nname: s4\ndescription: four\ntriggers:\n  - common-trigger\n---\nbody four\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[oh-my-beads] Injected 3 learned skill(s): s1, s2, s3\\n\\n<omb-learned-skills>\\n### s1\\none\\n\\nbody one\\n\\n_(Report issues: `<skill-feedback name=\\\"s1\\\" useful=\\\"false\\\">reason</skill-feedback>`)_\\n\\n---\\n\\n### s2\\ntwo\\n\\nbody two\\n\\n_(Report issues: `<skill-feedback name=\\\"s2\\\" useful=\\\"false\\\">reason</skill-feedback>`)_\\n\\n---\\n\\n### s3\\nthree\\n\\nbody three\\n\\n_(Report issues: `<skill-feedback name=\\\"s3\\\" useful=\\\"false\\\">reason</skill-feedback>`)_\\n</omb-learned-skills>\"}}"
+ },
+ "si-quiet": {
+  "script": "skill-injector.mjs",
+  "stdin": "{\"query\": \"fix the auth token issue\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{PROJECT}}/.oh-my-beads/skills/auth-fix.md": "---\nname: auth-fix\ndescription: Fix common auth token issues\ntriggers:\n  - auth\n  - token\n  - jwt\nsource: project\ntags:\n  - security\n---\n# Problem\nAuth tokens expire silently.\n\n# Solution\nCheck token expiry before API calls.\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}",
+  "env": {
+   "OMB_QUIET": "2"
+  }
+ },
+ "si-word-boundary": {
+  "script": "skill-injector.mjs",
+  "stdin": "{\"query\": \"fix the authorize function\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{PROJECT}}/.oh-my-beads/skills/auth-fix.md": "---\nname: auth-fix\ndescription: Fix common auth token issues\ntriggers:\n  - auth\n  - token\n  - jwt\nsource: project\ntags:\n  - security\n---\n# Problem\nAuth tokens expire silently.\n\n# Solution\nCheck token expiry before API calls.\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ },
+ "si-invalid": {
+  "script": "skill-injector.mjs",
+  "stdin": "fix the auth token issue",
+  "setup": {
+   "{{PROJECT}}/.oh-my-beads/skills/auth-fix.md": "---\nname: auth-fix\ndescription: Fix common auth token issues\ntriggers:\n  - auth\n  - token\n  - jwt\nsource: project\ntags:\n  - security\n---\n# Problem\nAuth tokens expire silently.\n\n# Solution\nCheck token expiry before API calls.\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[oh-my-beads] Injected 1 learned skill(s): auth-fix\\n\\n<omb-learned-skills>\\n### auth-fix\\nFix common auth token issues\\n\\n# Problem\\nAuth tokens expire silently.\\n\\n# Solution\\nCheck token expiry before API calls.\\n\\n_(Report issues: `<skill-feedback name=\\\"auth-fix\\\" useful=\\\"false\\\">reason</skill-feedback>`)_\\n</omb-learned-skills>\"}}"
+ },
+ "si-bad-frontmatter": {
+  "script": "skill-injector.mjs",
+  "stdin": "{\"query\": \"fix the auth token issue\", \"cwd\": \"{{PROJECT}}\"}",
+  "setup": {
+   "{{PROJECT}}/.oh-my-beads/skills/broken.md": "no frontmatter here\n"
+  },
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"}}"
+ }
+}
