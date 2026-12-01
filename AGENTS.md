@@ -756,7 +756,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── cancel/SKILL.md               # Cancel active session
 │   └── doctor/SKILL.md               # Diagnose workspace health
 ├── test/
-│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (734 tests)
+│   ├── run-all.mjs                    # `npm test`: runs every test file in parallel (753 tests)
 │   ├── helpers.mjs                    # Shared test harness and fixtures
 │   ├── run-tests.mjs                  # Hook simulation tests (388)
 │   ├── guard.test.mjs                 # Enforcer, Bash guard, done gate, candidate hash (133)
@@ -767,8 +767,9 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── h-residuals.test.mjs           # Flow residuals of PR #3: BUG-2..5, PR3-03, doctor Step B1, late-phase-seat, skip-to negator (22)
 │   ├── g4-bash-guard.test.mjs         # Bash guard structure: N1-N7, git config allowlist, stdin redirects, env prefixes, speed (32)
 │   ├── e-enforcer.test.mjs            # Peer PowerShell, Peer file-tool paths, N8 keyword, F4 state-bridge `ignored` (11)
-│   ├── f-fence.test.mjs               # Fence, `onFailure: block`, manifest hosts, Stop-hook audit, launcher deny, fence targets (OMB_HOME, plugin, ~/.claude), the user's Bash permission rules, normalised spellings, chmod/ACL/xattr and unreadable-state fail-closed, size cap (39)
+│   ├── f-fence.test.mjs               # Fence, `onFailure: block`, manifest hosts, Stop-hook audit, launcher deny, fence targets (OMB_HOME, plugin, ~/.claude), the user's Bash permission rules, normalised spellings, chmod/ACL/xattr and unreadable-state fail-closed, size cap, direct-path fence rows on the test state (40)
 │   ├── r2-int.test.mjs                # Pinned `.mcp.json` (beads-village@2.1.0), session-start warning, `mcp-probe.mjs`, hook crash blocks (7)
+│   ├── npm210.test.mjs                # beads-village 2.1.0 upgrade: batch gate, Peer allowlist, Master-only reclaim/update, docs rules (inbox all=true, resume, cancel, reserve paths), rows 20-24 (18)
 │   └── r3-fix.test.mjs                # PR #5 fix round: `sed`/`git` runners, git-key deny reason and yes/no keys, D-Bus launchers, `run-all` skip count, abbreviated git exec options, `sed e`, Supervisor `git -C`, `sed --e...`/`-f` (12)
 ├── .oh-my-beads/                       # Project workspace (committed to repo)
 │   ├── priority-context.md             # Critical context loaded every session (max 500 chars)

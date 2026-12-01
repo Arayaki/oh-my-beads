@@ -206,7 +206,7 @@ test("row 24: a FIFO as session.json, config.json or hook-health.json never hang
   }
 });
 
-test("row 24: a FIFO as session.json, hook-health.json or config.json is `cannot be read` for a Peer (deny, never no-session) and a STATE warning for Master", () => {
+test("row 24: a FIFO as session.json, hook-health.json or config.json is refused for a Peer (deny, never no-session) and a STATE warning for Master", () => {
   for (const name of ["session.json", "hook-health.json", "config.json"]) {
     slpReset();
     const target = name === "config.json" ? join(OMB_HOME, name) : join(STATE_DIR, name);
