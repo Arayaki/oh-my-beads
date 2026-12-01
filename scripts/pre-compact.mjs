@@ -1,160 +1,25 @@
 #!/usr/bin/env node
 
 /**
- * oh-my-beads pre-compact hook — fires before context compaction.
+ * oh-my-beads pre-compact — CC shell (PreCompact).
  *
- * Persists critical state to disk so the session can resume after compaction:
- * 1. Writes a checkpoint with current phase, progress, and active subagents
- * 2. Creates a handoff document summarizing what was happening
- * 3. Ensures session.json is up-to-date
- *
- * This prevents context loss when Claude compacts the conversation window.
+ * The behavior lives in scripts/core/pre-compact.mjs: this shell reads the hook
+ * payload from stdin, hands it to the core with a CC host, and writes the text
+ * the core returns. Claude Code discards `systemMessage`/`continue` for
+ * PreCompact and uses plain stdout as extra instructions for the compaction
+ * summary (REF hooks.md "PreCompact").
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdirSync } from "fs";
-import { join, dirname } from "path";
-import { resolveStateDir, resolveHandoffsDir } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic } from "./helpers.mjs";
+import { ccHost } from "./core/host.mjs";
+import { handle } from "./core/pre-compact.mjs";
 
-// --- Helpers ---
-function writeTextFile(path, content) {
-  try {
-    const dir = dirname(path);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    writeFileSync(path, content, "utf8");
-  } catch { /* best effort */ }
-}
-
-// PreCompact: Claude Code discards `systemMessage`/`continue`, and uses plain stdout
-// as extra instructions for the compaction summary (REF hooks.md "PreCompact").
-// Post-compaction re-injection is done by session-start.mjs (source === "compact").
-const emitCompactionInstructions = (text) => {
-  if (text) process.stdout.write(text);
-};
-
-// --- Main ---
 let input = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (input += chunk));
-process.stdin.on("end", () => {
-  let data;
-  try {
-    data = JSON.parse(input.trim());
-  } catch {
-    return;
-  }
-
-  const directory = data.cwd || process.cwd();
-  const { stateDir } = resolveStateDir(directory, data);
-  const handoffsDir = resolveHandoffsDir(directory);
-
-  // Read current session state
-  const sessionFile = join(stateDir, "session.json");
-  const session = readJson(sessionFile);
-
-  if (!session || !session.active) {
-    return;
-  }
-
-  const phase = session.current_phase || "unknown";
-  const feature = session.feature_slug || "unknown";
-  const now = new Date().toISOString();
-
-  // Read tool tracking for context
-  const tracking = readJson(join(stateDir, "tool-tracking.json")) || {};
-  const subagents = readJson(join(stateDir, "subagent-tracking.json")) || { agents: [] };
-
-  // 1. Write checkpoint
-  const checkpoint = {
-    checkpointed_at: now,
-    session: { ...session },
-    tool_tracking: {
-      files_modified: tracking.files_modified || [],
-      tool_count: tracking.tool_count || 0,
-      failure_count: (tracking.failures || []).length,
-    },
-    active_subagents: (subagents.agents || [])
-      .filter(a => a.status === "running")
-      .map(a => ({ id: a.id, role: a.role, started_at: a.started_at })),
-    reason: "pre_compaction",
-  };
-
-  // Include worker prompt file path during execution phase for Worker recovery
-  if ((session.mode || "mr.beads") === "mr.beads" && phase === "phase_5_execution") {
-    const activeWorker = checkpoint.active_subagents.find(a => a.role === "worker");
-    if (activeWorker) {
-      // Extract bead-id from the worker's agent id (format: worker-{timestamp} or bd-N)
-      const beadId = activeWorker.id;
-      const promptFile = `.oh-my-beads/plans/worker-${beadId}.md`;
-      checkpoint.worker_prompt_file = promptFile;
-    }
-    // Also scan plans directory for the most recent worker prompt file
-    try {
-      const plansDir = join(directory, ".oh-my-beads", "plans");
-      if (existsSync(plansDir)) {
-        const workerFiles = readdirSync(plansDir)
-          .filter(f => f.startsWith("worker-") && f.endsWith(".md"))
-          .sort()
-          .reverse();
-        if (workerFiles.length > 0 && !checkpoint.worker_prompt_file) {
-          checkpoint.worker_prompt_file = `.oh-my-beads/plans/${workerFiles[0]}`;
-        }
-      }
-    } catch { /* best effort */ }
-  }
-
-  writeJsonAtomic(join(stateDir, "checkpoint.json"), checkpoint);
-
-  // 2. Write handoff document
-  const activeAgents = checkpoint.active_subagents;
-  const filesModified = checkpoint.tool_tracking.files_modified;
-
-  const handoff = [
-    `## Handoff: Pre-Compaction Checkpoint`,
-    ``,
-    `**Phase:** ${phase}`,
-    `**Feature:** ${feature}`,
-    `**Checkpointed at:** ${now}`,
-    `**Reinforcements:** ${session.reinforcement_count || 0}`,
-    `**Failures:** ${session.failure_count || 0}`,
-    ``,
-    `### Files Modified`,
-    filesModified.length > 0
-      ? filesModified.map(f => `- ${f}`).join("\n")
-      : "- (none yet)",
-    ``,
-    `### Active Subagents`,
-    activeAgents.length > 0
-      ? activeAgents.map(a => `- ${a.role} (${a.id}), started ${a.started_at}`).join("\n")
-      : "- (none)",
-    ``,
-    `### Resume Instructions`,
-    `1. Read this handoff to understand where work left off`,
-    `2. Check session.json for current phase`,
-    `3. Check beads_village ls(status="ready") for next work`,
-    `4. If subagents were active, they may need to be re-spawned`,
-    ``,
-  ].join("\n");
-
-  writeTextFile(join(handoffsDir, `pre-compact-${Date.now()}.md`), handoff);
-
-  // 3. Update session state
-  session.last_checked_at = now;
-  session.last_compaction = now;
-  writeJsonAtomic(sessionFile, session);
-
-  // 4. Plain-text instructions for the compaction summary (what it must preserve).
-  // Project memory + priority context + checkpoint are re-injected by the SessionStart
-  // `compact` branch, so they are not duplicated here.
-  const mode = session.mode || "mr.beads";
-  const modeLabel = mode === "mr.fast" ? "Mr.Fast" : "Mr.Beads";
-  emitCompactionInstructions([
-    `[oh-my-beads] When summarizing, preserve these facts verbatim:`,
-    `Mode: ${modeLabel} | Phase: ${phase} | Feature: ${feature}`,
-    activeAgents.length > 0 ? `Active subagents: ${activeAgents.map(a => `${a.role}(${a.id})`).join(", ")}` : "",
-    filesModified.length > 0 ? `Files modified: ${filesModified.join(", ")}` : "",
-    checkpoint.worker_prompt_file ? `Worker prompt file: ${checkpoint.worker_prompt_file}` : "",
-    `A checkpoint and handoff were saved under .oh-my-beads/ (state/checkpoint.json, handoffs/).`,
-    mode === "mr.beads" ? `Next step after compaction: check beads_village ls(status="ready") for next work.` : `Next step after compaction: continue the Mr.Fast workflow.`,
-  ].filter(Boolean).join("\n"));
+process.stdin.on("end", async () => {
+  const host = ccHost();
+  let data = null;
+  try { data = JSON.parse(input.trim()); } catch { /* unparseable: the core writes nothing */ }
+  const instructions = await handle(data, host);
+  if (instructions) process.stdout.write(instructions);
 });
