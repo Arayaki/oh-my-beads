@@ -28,6 +28,7 @@ import { getSystemRoot, getProjectStateRoot, resolveHandoffsDir, ensureRuntimeDi
 import { readJson, writeJsonAtomic, hookOutput as _hookOutput } from "./helpers.mjs";
 import { loadMemory, needsRescan, rescan, saveMemory, formatSummary } from "./project-memory.mjs";
 import { loadConfig, DEFAULT_MODELS } from "./config.mjs";
+import { fenceTargets, probeFence } from "./fence.mjs";
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // Last-resort banner version, used only when neither .claude-plugin/plugin.json nor package.json is readable.
@@ -129,22 +130,22 @@ function checkNodeVersion() {
 }
 
 /**
- * Check if beads-village MCP server is available.
+ * Check what the beads-village MCP server needs to start. `.mcp.json` runs the Arayaki fork from GitHub, pinned to a commit
+ * (`npx -y github:Arayaki/mcp-beads-village#<sha>`): npx fetches it with git and runs it with python3 (3.10+), and its
+ * tools call `br`. The server itself is not started here (a cold start takes seconds); `doctor omb` runs the real probe.
  * Returns a warning string or null.
  */
 function checkBeadsVillage() {
-  try {
-    execFileSync("which", ["beads-village"], { stdio: "ignore", timeout: 2000 });
-    return null;
-  } catch {
-    // Try npx as fallback
+  const missing = ["npx", "git", "python3", "br"].filter((bin) => {
     try {
-      execFileSync("npx", ["beads-village", "--version"], { stdio: "ignore", timeout: 2000 });
-      return null;
+      execFileSync("which", [bin], { stdio: "ignore", timeout: 2000 });
+      return false;
     } catch {
-      return `[WARNING] beads-village MCP not found in PATH. Task tracking (beads_village tools) will be unavailable. Install: npm install -g beads-village`;
+      return true;
     }
-  }
+  });
+  if (!missing.length) return null;
+  return `[WARNING] beads-village MCP (Arayaki/mcp-beads-village, pinned to a commit) needs ${missing.join(", ")} on PATH and it is missing. Task tracking (beads_village tools) will be unavailable. It needs npx, git, python3 3.10+ and br; run 'doctor omb'.`;
 }
 
 /**
@@ -314,6 +315,16 @@ process.stdin.on("end", () => {
     }
     if (overrides.length > 0) {
       parts.push(`[Model Config] Custom model overrides active: ${overrides.join(", ")}`);
+    }
+  } catch { /* best effort */ }
+
+  // Lane F pre-flight: with enforce.fence on, say now whether a Peer's Bash can run (the enforcer denies it when no fence starts).
+  try {
+    if (loadConfig().enforce.fence === "on") {
+      const f = probeFence(fenceTargets(cwd));
+      parts.push(f.ok
+        ? `[oh-my-beads] fence: on (${f.backend}). A Peer's Bash runs with .beads and the OMB state root read-only; cd does not persist between its Bash calls.`
+        : `[oh-my-beads] fence: unavailable (${f.reason}). enforce.fence is on, so a Peer's Bash is refused. Set enforce.fence to "off" in ~/.oh-my-beads/config.json or run on a host with Landlock or bwrap.`);
     }
   } catch { /* best effort */ }
 

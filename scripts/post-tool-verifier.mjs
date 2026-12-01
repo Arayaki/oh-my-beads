@@ -26,6 +26,7 @@ import {
 import { getSupervisorConfig } from "./config.mjs";
 import { startRun, readSupervisor, findRun } from "./supervisor-launch.mjs";
 import { loadMemory, saveMemory, addHotPath } from "./project-memory.mjs";
+import { unwrapFence } from "./fence.mjs";
 
 // --- Constants ---
 const MAX_OUTPUT_CHARS = parseInt(process.env.OMB_MAX_OUTPUT_CHARS || "12000", 10);
@@ -422,7 +423,7 @@ process.stdin.on("end", async () => {
 
     // Track hot paths from Bash tool commands (extract file paths from command string)
     if (toolName === BASH_TOOL) {
-      const bashCmd = data.tool_input?.command ?? "";
+      const bashCmd = unwrapFence(data.tool_input?.command ?? ""); // lane F: PostToolUse sees the fence form
       if (bashCmd) {
         // Match file paths with common code extensions (avoid node_modules, /tmp, etc.)
         const filePathPattern = /(?:^|\s)((?:\.\/|\.\.\/|\/)?(?:[\w./-]+\/)*[\w.-]+\.(?:ts|js|mjs|cjs|py|go|rs|md|json|yaml|yml|tsx|jsx|css|scss|html|vue|svelte|rb|java|kt|swift|c|cpp|h|hpp))\b/g;
@@ -439,7 +440,7 @@ process.stdin.on("end", async () => {
 
     // Learn build/test commands from Bash output
     if (toolName === BASH_TOOL && toolResult) {
-      const bashInput = data.tool_input?.command ?? "";
+      const bashInput = unwrapFence(data.tool_input?.command ?? "");
       if (!memory.build) memory.build = { test: "", build: "", lint: "", dev: "", scripts: {} };
       // Detect common build/test command patterns running successfully (no failure detected)
       if (bashInput && !failureDetected) {

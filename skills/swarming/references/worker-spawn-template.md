@@ -192,6 +192,7 @@ mcp__beads-village__reserve(
 - Do NOT wait silently if blocked — always report via msg() with thread
 - One bead. Finish, report, release, stop writing.
 - Prefer mode="shared" with a region when file scope overlaps
+- With `enforce.fence` on, each Bash call runs in its own fenced shell: `cd` and exported variables do not persist between calls. Use absolute paths or `cd <dir> && <cmd>` in one call. The fenced shell also cannot `chmod`, `chown` or set extended attributes and ACLs (EPERM: `cp -a`, `tar --xattrs`, `setfacl` fail): write a script with the Write tool and set its exec bit with `git update-index --chmod=+x`, or ask Master.
 
 ## Startup Hint
 <STARTUP_HINT>

@@ -58,7 +58,7 @@ the gap between what was said and what happened, as evidence the Human can check
 <Tool_Usage>
 - Read, Grep, Glob: state files, transcripts, bead files, history
 - Write: only the report path `.oh-my-beads/history/<feature>/supervisor-<n>.md`
-- Bash: exactly `git diff --stat`, `git log --oneline -n 30`, `git status --short`, plus `br list`, `br show` (read-only; no other git flags)
+- Bash: exactly `git diff --stat`, `git log --oneline -n 30`, `git status --short`, plus `br list`, `br show` (read-only; no other git flags). The same three also with `git -C <the project directory>` (that one directory only; any other `-C` path is denied)
 - Never quote credentials, tokens or env values from a transcript or file; write `[redacted]` (the report is committed)
 - beads_village `msg`, `inbox`: only in the user-run skill, which has the beads server
 - In a headless run the beads server is not loaded: use `.beads/issues.jsonl`

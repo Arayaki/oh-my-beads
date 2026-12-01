@@ -59,6 +59,13 @@ copy registers its hooks. Warn if both exist.
 
 **Self-repair:** `/reload-plugins`, or run 'setup omb'.
 
+**A hook failure blocks tool calls.** The PreToolUse entry for `Bash|Monitor|PowerShell|mcp__.*beads.*` has `onFailure: "block"` (fail
+closed on purpose, so a broken guard cannot let a bead write through). With the plugin enabled, a hook that crashes or hits its 5 s
+timeout (a missing or old `node`, a damaged plugin cache, a very slow host) blocks every Bash, Monitor, PowerShell and beads call in
+any project, not only in a Mr.Beads session. If calls are refused with a hook error: run `/reload-plugins`, check `node --version`
+(18+), run Step A8 (script syntax), or disable the plugin for the project (`/plugin`) until it is fixed. `Write`, `Edit`, `Agent`
+and `AskUserQuestion` are not affected (they fail open).
+
 ### Step A3: Check beads_village Tools Present and Reachable
 
 Look through the available tools for beads-village under either prefix:
@@ -82,7 +89,11 @@ mcp__plugin_oh-my-beads_beads-village__status()
 ```
 1. Run /mcp and look for plugin:oh-my-beads:beads-village
 2. Run /reload-plugins
-3. Verify `npx -y beads-village --version` works (network, npm registry)
+3. Run the start probe (`initialize` + `tools/list`, 30 s timeout; `--version` is not a check, the server prints nothing for it):
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-probe.mjs" --timeout 30
+   Expect `"ok":true`, server `beads-village` and a tools count. The server is the Arayaki fork of beads-village, fetched from GitHub
+   and pinned to a commit in `.mcp.json`: it needs `npx`, `git`, `python3` 3.10+, `br` and access to `github.com` and
+   `codeload.github.com`. On `"ok":false` show `reason` and name the missing program or host.
 ```
 
 ### Step A4: Check Environment Switches
@@ -178,7 +189,7 @@ The command prints one JSON line: `{"ok":true|false,"bin":"...","test":"auth-sta
 
 ### Step A11: Check the beads Server Name Matches the Hook Matcher
 
-The PreToolUse hook (`hooks/hooks.json`) fires on tool names that match `Write|Edit|MultiEdit|NotebookEdit|Bash|Agent|AskUserQuestion|mcp__.*beads.*`.
+The PreToolUse hook (`hooks/hooks.json`) fires on tool names that match `Bash|Monitor|PowerShell|mcp__.*beads.*` (this entry has `onFailure: "block"`) or `Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion`.
 An MCP tool is named `mcp__<server>__<tool>`, so the **server name must contain `beads`**. A beads server with another
 name (for example `bv`, `tasks` or `village`) is not seen by the hook: `done()`, `add()` and `msg()` run with no done gate,
 no bead-authority check and no `[REVIEW-PLAN]`/`[ACCEPT]` tracking.
@@ -194,7 +205,7 @@ at the project root and `~/.claude.json`.
   `mcp__.*beads.*`; the done gate and bead-authority checks do not run for it".
 
 **Fix to tell the user:** rename the server so the name contains `beads`. Remove the entry (`claude mcp remove <name>`, or
-delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y beads-village`, or the
+delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y github:Arayaki/mcp-beads-village#<commit>`, copy the pinned commit from the plugin's `.mcp.json`, or the
 `mcpServers` key in `.mcp.json`), or use the plugin's own server. Then run `/reload-plugins` and rerun 'doctor omb'.
 Do not edit the plugin's `hooks/hooks.json` in the plugin cache: an update overwrites it.
 
@@ -211,6 +222,25 @@ command -v bv || which bv
   priority alignment and execution tracks will be skipped." Fix to tell the user: install `bv` (beads viewer, shipped with the
   beads tooling: `br`/`bd` and `bv` are separate binaries) and make sure its directory is on PATH, then restart Claude Code.
   This is WARN, not ERROR: Mr.Beads still runs, and `ls`, `claim`, `done` and `graph` do not need it.
+
+### Step A13: Check the Peer Bash Fence
+
+`enforce.fence` in `~/.oh-my-beads/config.json` (`off` default, `on`) runs a Peer's Bash inside an OS fence that keeps `.beads` and the
+OMB state root read-only (bwrap when it works, else Landlock). This check runs the fence once in a scratch project. WARN only, never ERROR.
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/fence.mjs" --check "$PWD"
+```
+
+It prints one JSON line: `{"fence":"on|off|unavailable","config":"on|off","backend":"bwrap|landlock|none","write_denied":..,"write_ok":..,"br_list":"ok|failed|skipped","reason":".."}`.
+Show it as `fence: on`, `fence: off` or `fence: unavailable`.
+- `on`: PASS. The fence works (`touch .beads/x` denied, a write elsewhere allowed). Show `backend` and `br_list`.
+  `br_list: failed` is WARN: `br list` did not run inside the fence in this project (check `br` and `BEADS_DIR`).
+- `off`: PASS, informational. The fence is available (show `backend`) but not enabled. To enable it, set `enforce.fence` to `"on"`.
+- `unavailable`: WARN with `reason`. If `config` is `on`, say that a Peer's Bash is refused until the fence is turned off or the host
+  supports Landlock (Linux 5.13+) or bwrap with user namespaces. macOS and Windows have no fence: the Bash blocklist is the only guard there.
+- With the fence on, a Worker's `cd` does not persist between Bash calls, and the Landlock backend cannot create, remove or rename an entry
+  directly inside the project root (use the Write tool for a new top-level file).
 
 ---
 
@@ -327,6 +357,7 @@ Present a structured health report:
 | A10 | Supervisor pre-flight | OK/WARN | which test passed, `supervisor.at` |
 | A11 | beads server name vs hook matcher | OK/ERROR | server names, matcher `mcp__.*beads.*` |
 | A12 | `bv` binary on PATH | OK/WARN | path, or "bv_insights/bv_plan/bv_priority need bv" |
+| A13 | Peer Bash fence | OK/WARN | `fence: on/off/unavailable`, backend |
 
 ### Session Diagnostics
 | # | Check | Status | Details |
@@ -357,7 +388,7 @@ If critical session issues found, recommend `cancel omb` as last resort for sess
 <Tool_Usage>
 - Read: Check state files, `hook-health.json`, CLAUDE.md, plugin.json, marketplace.json, setup.json
 - Glob: Verify directory structure, find scripts
-- Bash: Run `node --check` on scripts, `node --version`, `claude plugin list --json`, `claude mcp list`, `printenv`
+- Bash: Run `node --check` on scripts, `node --version`, `node scripts/fence.mjs --check`, `claude plugin list --json`, `claude mcp list`, `printenv`
 - mcp__plugin_oh-my-beads_beads-village__status / __doctor / __reservations (or the legacy `mcp__beads-village__*` names): connectivity, health, file locks
 - AskUserQuestion: Offer auto-repair via setup wizard
 </Tool_Usage>

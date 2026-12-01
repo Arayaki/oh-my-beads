@@ -129,6 +129,8 @@ function cmdWrite(args) {
     existing = readJson(resolvePath(cwd, projectRoot, sessionId, "session.json")) || {};
   }
 
+  // F4: the keys a --data merge dropped (PR-07), so the caller sees that `active`/`mode` were not set.
+  const ignored = [];
   // Merge provided fields
   if (args.phase) existing.current_phase = args.phase;
   if (args.active !== undefined) existing.active = args.active === "true";
@@ -138,7 +140,9 @@ function cmdWrite(args) {
       const extra = JSON.parse(args.data);
       // PR-07: `mode` and `active` decide whether the gates run; set them through the
       // dedicated hooks or `--active`, not by a free-form --data merge (unless --allow-mode).
-      if (!args["allow-mode"]) { delete extra.mode; delete extra.active; }
+      if (!args["allow-mode"]) {
+        for (const k of ["mode", "active"]) if (extra && typeof extra === "object" && k in extra) { ignored.push(k); delete extra[k]; }
+      }
       Object.assign(existing, extra);
     } catch { /* ignore bad JSON */ }
   }
@@ -154,6 +158,7 @@ function cmdWrite(args) {
     path,
     data: existing,
   };
+  if (ignored.length) out.ignored = ignored;
   // BUG-4: warn (never refuse) when a Mr.Beads session is set to complete without Phase 6.5.
   if (args.phase === "complete" && existing.mode === "mr.beads") {
     // No hook-health.json: the hooks never saw this session id (BUG-4: a --session-id that differs from the hook's), so nothing can be checked.

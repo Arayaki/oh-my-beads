@@ -126,7 +126,7 @@ Two steps, zero gates. Designed for bug fixes, small changes, and root cause ana
 
 ## Installation
 
-Requires Claude Code 2.1.323 or later.
+Requires Claude Code 2.1.323 or later. The `network.hosts` entry in `plugin.json` needs 2.1.328 or later; older versions strip it with a warning and the plugin still works.
 
 ### One-step install
 
@@ -183,7 +183,9 @@ OMB is not a prompt-only plugin. When enabled it executes code with your user pe
 (not sandboxed; see [plugin security](https://code.claude.com/docs/en/plugins/security.md)):
 
 - **Hooks (10 events)**, Node scripts in `scripts/` started from `hooks/hooks.json`: `UserPromptSubmit`, `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `PreCompact`, `SubagentStart`, `SubagentStop`, `SessionEnd`. They detect keywords, enforce per-role tool limits, gate `done()` on a recorded verdict, check each Peer's handback block, track subagents and write session state under `~/.oh-my-beads/`. With `supervisor.at` containing `round` or `gate`, a hook also starts a detached `claude -p --agent oh-my-beads:supervisor` process (read-only tools, one report file, budget from `supervisor.maxBudgetUsd`); set `supervisor.at` to `[]` to prevent it.
-- **MCP server**: `npx -y beads-village` (from `.mcp.json`), which downloads the `beads-village` package from the npm registry and runs it with `BEADS_WORKING_DIR` set to your project directory. It provides task tracking and file locks.
+- **MCP server**: `npx -y github:Arayaki/mcp-beads-village#<commit>` (from `.mcp.json`), the Arayaki fork of beads-village, from GitHub, pinned to a commit; needs git, python3 3.10+, br. It runs with `BEADS_WORKING_DIR` set to your project directory and provides task tracking and file locks. Check that it starts with `node scripts/mcp-probe.mjs` (`doctor omb` runs it).
+- **Hook failure blocks tool calls.** The PreToolUse hook for `Bash`, `Monitor`, `PowerShell` and the beads tools is fail-closed (`onFailure: "block"`, needs Claude Code 2.1.295+), so a broken guard cannot let a bead write through. With the plugin enabled, a hook crash or a 5 s timeout (a missing or old `node`, a damaged plugin cache, a very slow host) blocks every Bash, Monitor, PowerShell and beads call in any project, not only in a Mr.Beads session. If calls are refused with a hook error: run `/reload-plugins`, check `node --version` (18+), run `doctor omb`, or disable the plugin for the project (`/plugin`) until it is fixed. `Write`, `Edit`, `Agent` and `AskUserQuestion` are not affected.
+- **Peer Bash fence** (off by default): with `enforce.fence` set to `on` in `~/.oh-my-beads/config.json`, a Peer's Bash call in an active Mr.Beads session runs inside an OS fence (bwrap, else Landlock; Linux 5.13+) that keeps `.beads`, the whole OMB system root (`config.json` included), the plugin directory, `~/.claude`, `.mcp.json` and `.claude/settings*.json` read-only, whatever the spelling of the command. With no fence available a Peer's Bash is refused. Claude Code checks permission rules against the rewritten command, so the hook reads your Bash `deny` and `ask` rules from the user, project and managed settings itself and applies them to the Peer's own command (`PERMISSION-RULE:`); rules given on the command line are not seen. Any other call is allowed without a prompt. `doctor omb` reports `fence: on/off/unavailable`. Without the fence, the Bash guard is a blocklist for an honest model, not a sandbox.
 - **Statusline copy** (optional): `SessionStart` copies `statusline.mjs` into the plugin data directory `~/.claude/plugins/data/oh-my-beads-oh-my-beads/`.
 
 ## Configuration
@@ -239,8 +241,8 @@ Session state is stored under `~/.oh-my-beads/projects/<hash>/` (runtime only, n
 ## Prerequisites
 
 - **Node.js 18+** -- all scripts are zero-dependency
-- **beads_village MCP server** -- task tracking and concurrency management
-- **Claude Code 2.1.323+** -- the plugin host environment (`engines` in `plugin.json`)
+- **beads_village MCP server** -- task tracking and concurrency management. It is the Arayaki fork, fetched from GitHub with `npx`, so the machine needs `npx`, `git`, `python3` 3.10+ and `br`, and access to `github.com` and `codeload.github.com`
+- **Claude Code 2.1.323+** -- the plugin host environment (`engines` in `plugin.json`); 2.1.328+ for the `network.hosts` declaration
 
 ## Troubleshooting
 
@@ -250,7 +252,7 @@ Run the doctor skill to diagnose workspace issues:
 /oh-my-beads:doctor
 ```
 
-This checks plugin load state, beads_village connectivity, state file integrity, environment switches, and agent definitions. It also checks the Supervisor pre-flight, that the beads server name matches the hook matcher (`beads` must be in the name), that `bv` is on PATH, and the `gate-blind` hook-health fact.
+This checks plugin load state, beads_village connectivity (including the start probe `node scripts/mcp-probe.mjs`), the Peer Bash fence, state file integrity, environment switches, and agent definitions. It also checks the Supervisor pre-flight, that the beads server name matches the hook matcher (`beads` must be in the name), that `bv` is on PATH, and the `gate-blind` hook-health fact.
 
 ## Testing
 
@@ -258,7 +260,7 @@ This checks plugin load state, beads_village connectivity, state file integrity,
 npm test
 ```
 
-`npm test` runs `test/run-tests.mjs` and every `test/*.test.mjs` in parallel (630 tests, about 105 s). One file: `node test/<file>`. The tests cover keyword detection, persistent mode, tool enforcement, state management, handback verification, the done gate and review state, Supervisor launch and gate handshake, prompt leverage, failure tracking, session lifecycle, and context guards.
+`npm test` runs `test/run-tests.mjs` and every `test/*.test.mjs` in parallel (734 tests, about 105 s). One file: `node test/<file>`. The tests cover keyword detection, persistent mode, tool enforcement, state management, handback verification, the done gate and review state, Supervisor launch and gate handshake, prompt leverage, failure tracking, session lifecycle, and context guards.
 
 ## License
 

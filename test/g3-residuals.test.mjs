@@ -149,7 +149,7 @@ test("P2-3: a Peer cannot reach a git alias through GIT_CONFIG_PARAMETERS, inclu
     "export FOO='!br close b1'; git --config-env=alias.x=FOO x", "git --config-env=alias.x=FOO x", "git --config-env alias.x=FOO x", "FOO='!br close b1'; export FOO; git --config-env=ALIAS.x=FOO x", "git -C /tmp --config-env=alias.x=FOO x",
   ]) assert(peerDenied(cmd), `denied: ${cmd}`);
   for (const cmd of ["GIT_CONFIG_GLOBAL=/dev/null git commit -m x", "GIT_CONFIG_SYSTEM=/dev/null git status", "git --config-env=user.name=NAME commit -m x", "git -c core.pager=cat log", "git commit -m 'include.path'", "git log --grep=include.path",
-    "git config --get include.path", "echo GIT_CONFIG_GLOBAL=/tmp/gc", "git commit -m 'GIT_CONFIG_GLOBAL=/tmp/gc'", "GIT_CONFIG_PARAMETERS=\"'user.name=x'\" git commit -m y", "git -c include.x=y log", "git config --get-all alias.x"]) {
+    "git config --get include.path", "echo GIT_CONFIG_GLOBAL=/tmp/gc", "git commit -m 'GIT_CONFIG_GLOBAL=/tmp/gc'", "GIT_CONFIG_PARAMETERS=\"'user.name=x'\" git commit -m y", "git -c user.name=x log", "git config --get-all alias.x"]) {
     assert(!peerDenied(cmd), `allowed: ${cmd}`);
   }
 });

@@ -1,6 +1,6 @@
 # Phase 1: Requirements & Clarification (Two-Spawn Pattern)
 
-Moved from `skills/master/SKILL.md`. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
+Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
    Phase 1 pattern: Explorers map → Scout explores → Master runs Q&A → Scout synthesizes. The Scout cannot spawn;
    Master spawns the Explorers and passes their findings.

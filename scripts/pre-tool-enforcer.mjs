@@ -36,14 +36,16 @@
  */
 
 import { join, resolve, sep, dirname, basename } from "path";
-import { statSync, lstatSync, realpathSync, readlinkSync } from "fs";
+import { statSync, lstatSync, realpathSync, readlinkSync, accessSync, constants as FS } from "fs";
 import { homedir } from "os";
-import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
+import { resolveStateDir, getProjectStateRoot, getSystemRoot } from "./state-tools/resolve-state-dir.mjs";
 import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "./helpers.mjs";
 import { getEnforceConfig, getSupervisorConfig } from "./config.mjs";
 import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "./review-state.mjs";
 import { gateCheck } from "./supervisor-launch.mjs";
-import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget } from "./bash-beads.mjs";
+import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget, fenceEscapeLaunchers } from "./bash-beads.mjs";
+import { fenceTargets, probeFence, wrapFence } from "./fence.mjs";
+import { userBashVerdict, hasBashRules } from "./perm-rules.mjs";
 
 // --- Role Restrictions ---
 // Canonical beads-village tool name. Incoming names are canonicalised with
@@ -58,6 +60,7 @@ function canonicalToolName(toolName) {
 // Only Master (main thread) closes, creates, assigns, defers or deletes beads (PR-01, RR2-08). Every Peer
 // role carries these in its deny list; runGates denies them for any subagent as a second layer.
 // #17: also `sync` (flushes and imports the JSONL) and `doctor` (may repair the database).
+const MAX_PEER_COMMAND = 1_000_000;
 const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer"), BV("sync"), BV("doctor")];
 
 const ROLE_RESTRICTIONS = {
@@ -327,12 +330,37 @@ function runGates(data, rawToolName, toolName) {
     }
   }
 
+  // 1-peer. P2-3: a Peer file tool may not write the hook's own configuration or the user's Claude settings: the state
+  //    home (all of OMB_HOME: config.json, doneGate off), ~/.claude, the plugin itself, `<cwd>/.claude/settings*.json`
+  //    and `<cwd>/.mcp.json`. Wider than the project state root on purpose, for a Peer only; Master is not touched.
+  if (FILE_WRITE_TOOLS.has(toolName) && data.agent_id) {
+    const fp = extractFilePath(data);
+    if (fp) {
+      const abs = resolve(cwd, fp);
+      const real = realResolve(abs);
+      const roots = [getSystemRoot(), join(homedir(), ".claude"), process.env.CLAUDE_PLUGIN_ROOT].filter(Boolean);
+      const claudeDir = realResolve(join(cwd, ".claude"));
+      if (roots.some((r) => insideReal(abs, r))
+        || (dirname(real) === claudeDir && /^settings.*\.json$/.test(basename(real)))
+        || real === realResolve(join(cwd, ".mcp.json"))) {
+        return { type: "deny", reason: "STATE-OWNER: a Peer may not write hook state, hook config, Claude settings or the plugin" };
+      }
+    }
+  }
+
   // 1a. RR2-06: a Peer never edits the bead database (`<cwd>/.beads`) with a file tool; Master may.
   if (FILE_WRITE_TOOLS.has(toolName) && data.agent_id) {
     const fp = extractFilePath(data);
     if (fp && insideReal(resolve(cwd, fp), join(cwd, ".beads"))) {
       return { type: "deny", reason: "BEAD-AUTHORITY: .beads is Master-only" };
     }
+  }
+
+  // 1c. P2-2: PowerShell is not bash and the bead parser cannot read it, so a Peer gets no PowerShell at all; Master is warned.
+  if (toolName === "PowerShell") {
+    return data.agent_id
+      ? { type: "deny", reason: "BEAD-AUTHORITY: a Peer may not use PowerShell (the bead guards read bash only); use Bash" }
+      : { type: "warn", reason: "PowerShell: the bead guards (CLOSE-BYPASS, state owner) read bash only and do not check this call." };
   }
 
   // 1b. State owner through Bash (PR-07): a subagent may not write or clear hook-owned state.
@@ -360,9 +388,15 @@ function runGates(data, rawToolName, toolName) {
   if (isShellTool(toolName)) {
     const calls = beadCliCalls(extractBashCommand(data), { cwd });
     if (data.agent_id) {
-      if (calls.some((c) => !isBeadRead(c))) {
-        return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
+      const bad = calls.find((c) => !isBeadRead(c));
+      if (bad?.sub === "config-doubt") {
+        const what = bad.key ? `git key or variable ${bad.key} is not on the allowlist` : "this git command sets a config key, a program name or a config file the guard cannot read";
+        return { type: "deny", reason: `BEAD-AUTHORITY: only Master closes, creates or assigns beads. This command was refused on doubt: ${what}. A Peer may set user.name, user.email, color.*, core.quotepath and a few yes/no keys (commit.gpgsign, pull.ff, rerere.enabled ...); ask Master for another, or use the flag form of the command` };
       }
+      if (bad?.sub === "exec-doubt") {
+        return { type: "deny", reason: `BEAD-AUTHORITY: only Master closes, creates or assigns beads. This command was refused on doubt: this ${bad.cli} command runs a command line the guard cannot read (built at run time, too many, or a sed e command or flag). Write the command out, or ask Master` };
+      }
+      if (bad) return { type: "deny", reason: "BEAD-AUTHORITY: only Master closes, creates or assigns beads" };
     } else if (calls.some((c) => !isHelpCall(c) && (MASTER_BASH_DENY_SUBS.has(c.sub) || (c.sub === "update" && c.rest.some((x) => /^(?:--status=|-s=?)?closed$/i.test(x)))))) {
       return { type: "deny", reason: "CLOSE-BYPASS: use done() after ACCEPT" };
     }
@@ -486,6 +520,79 @@ function masterScopeCheck(data, toolName) {
   return { type: mode === "deny" ? "deny" : "warn", reason };
 }
 
+/**
+ * r3-verify P1-1, r4-verify P1-1: the hook's state (config, session, reviews, hook health) lives under the OMB system root. A Peer that makes
+ * any of it unreadable (chmod, `setfacl`, `setxattr`) would switch every gate and the fence off, because an unreadable session reads as "no
+ * session". So an existing path that cannot be read is not "no session": the first one is returned as `{ path, why }`; a missing one (ENOENT)
+ * is the defaults or no session. Deny for a subagent (any tool), a warning for the main thread.
+ */
+function unreadableState(data) {
+  const root = getSystemRoot();
+  try {
+    if (!statSync(root).isDirectory()) return { path: root, why: "exists but is not a directory" };
+  } catch (e) {
+    return e?.code === "EACCES" || e?.code === "EPERM" ? { path: root, why: "cannot be read" } : null; // ENOENT: nothing to read
+  }
+  const { projectRoot, stateDir } = resolveStateDir(data?.cwd || process.cwd(), data);
+  const rd = FS.R_OK, dir = FS.R_OK | FS.X_OK;
+  const checks = [[root, dir], [join(root, "config.json"), rd], [projectRoot, dir], [join(projectRoot, "session.json"), rd], [join(projectRoot, "sessions"), dir],
+    [stateDir, dir], [join(stateDir, "session.json"), rd], [join(stateDir, "reviews"), dir], [join(stateDir, "hook-health.json"), rd]];
+  for (const [p, mode] of checks) {
+    try { accessSync(p, mode); } catch (e) { if (e?.code === "EACCES" || e?.code === "EPERM") return { path: p, why: "cannot be read" }; }
+  }
+  return null;
+}
+
+// --- OS fence for a Peer's Bash (lane F, `enforce.fence: "on"`, default off) ---
+// A Peer's Bash/Monitor command runs inside scripts/beads-fence.py (Landlock or bwrap): no write under `.beads` or the OMB
+// project state root, whatever the spelling. The blocklist above still runs first and stays the friendly message.
+// Master (no agent_id) is never wrapped. Active Mr.Beads session only, like every gate. No fence can start: the call is
+// denied, never run unfenced. Claude Code evaluates the user's permission rules against the REWRITTEN command, so the user's
+// Bash deny and ask rules would never match the fence form: the hook reads them itself (perm-rules.mjs) and answers deny or
+// ask on the ORIGINAL command first. Any other call gets `allow` with `updatedInput`, which skips the prompt that an allow
+// rule or the mode would have raised. shortcut: the probe runs on every call (about 40 ms), not cached.
+/** @returns {null | {type:"deny", reason:string} | {updatedInput:object, backend:string, ask?:string}} */
+function fenceStep(data, toolName) {
+  if (!isShellTool(toolName) || !data.agent_id || process.env.OMB_SUPERVISOR_RUN === "1") return null;
+  const command = extractBashCommand(data);
+  if (typeof command !== "string" || !command) return null;
+  if (getEnforceConfig().fence !== "on") return null;
+  if (!sessionContext(data).beads) return null;
+  const cwd = data.cwd || process.cwd();
+  const rule = userBashVerdict(command, process.env.CLAUDE_PROJECT_DIR || cwd);
+  if (rule?.decision === "deny") {
+    return { type: "deny", reason: `PERMISSION-RULE: your settings deny this command (${rule.rule} in ${rule.file}); the fence rewrite would hide it from Claude Code's own check, so the hook applies the rule` };
+  }
+  // The fence covers what the Peer's own shell starts, not a service manager, container runtime, scheduler or remote shell.
+  const escapes = fenceEscapeLaunchers(command, { cwd });
+  if (escapes.length) {
+    return { type: "deny", reason: `FENCE: a Peer may not run ${escapes.join(", ")} while enforce.fence is on: it starts work outside the fence (.beads and the OMB state root would be writable there)` };
+  }
+  const targets = fenceTargets(cwd);
+  const p = probeFence(targets);
+  if (!p.ok) {
+    return { type: "deny", reason: `FENCE: enforce.fence is on but no fence can start (${p.reason}). A Peer's Bash is refused rather than run unfenced. Use the Write/Edit tools, or ask the user to set enforce.fence to off.` };
+  }
+  return { updatedInput: { ...data.tool_input, command: wrapFence(command, targets, p.backend) }, backend: p.backend,
+    ask: rule ? `your settings ask before this command (${rule.rule} in ${rule.file})` : undefined };
+}
+
+function emitFenced(step, warn) {
+  const out = {
+    continue: true,
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: step.ask ? "ask" : "allow",
+      permissionDecisionReason: step.ask
+        ? `[oh-my-beads] PERMISSION-RULE: ${step.ask}. The command shown is the fence form of the Peer's command`
+        : `[oh-my-beads] FENCE (${step.backend}): this Peer command runs with .beads and the OMB state root read-only`,
+      updatedInput: step.updatedInput,
+    },
+  };
+  if (warn && getQuietLevel() < 2) out.hookSpecificOutput.additionalContext = `WARNING: ${warn}`;
+  process.stdout.write(JSON.stringify(out));
+}
+
 // --- Main ---
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -503,6 +610,35 @@ process.stdin.on("end", () => {
   const toolName = canonicalToolName(rawToolName);
 
   let pendingWarn = null;
+
+  // r4-verify P1-1: state that exists and cannot be read is never "no session". A subagent's call (every tool, not only shell) is refused with the
+  // path; the main thread (Master) gets a warning line only.
+  if (process.env.OMB_SUPERVISOR_RUN !== "1") {
+    let bad = null;
+    try { bad = unreadableState(data); } catch { /* a hook bug (a non-string cwd) is not a permission problem: the existing hook-error path decides */ }
+    if (bad) {
+      const msg = `${bad.path} ${bad.why}, so the hook cannot tell which gates and fence apply (an unreadable session reads as none)`;
+      if (data.agent_id) {
+        emitDecision("block", `FENCE: ${msg}; a subagent's call is refused until it is fixed (chmod u+rx on the directory, u+r on the file; check \`getfacl\`)`);
+        return;
+      }
+      pendingWarn = `STATE: ${msg}; the gates may be off. Fix the permissions (chmod, getfacl) before closing beads.`;
+    }
+  }
+
+  // r4-verify P3-2: a subagent's shell command over 1 MB is not tokenised (the hook has 5 s; a timeout blocks the call anyway).
+  if (isShellTool(toolName) && data.agent_id && process.env.OMB_SUPERVISOR_RUN !== "1") {
+    const len = String(extractBashCommand(data) ?? "").length;
+    if (len > MAX_PEER_COMMAND) {
+      const reason = `SIZE: a subagent's shell command of ${len} characters is over the ${MAX_PEER_COMMAND} limit the hook can check in time; write the data to a file with the Write tool`;
+      if (hasBashRules(process.env.CLAUDE_PROJECT_DIR || data.cwd || process.cwd())) { // the user has Bash rules: ask, since the command cannot be read against them
+        process.stdout.write(JSON.stringify({ continue: true, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `[oh-my-beads] ${reason}` } }));
+        return;
+      }
+      emitDecision("block", reason);
+      return;
+    }
+  }
 
   // --- Bash safety checks (all roles, always active; Monitor runs the same shell) ---
   if (isShellTool(toolName)) {
@@ -536,7 +672,16 @@ process.stdin.on("end", () => {
     }
     if (gate) pendingWarn = pendingWarn ? `${pendingWarn} ${gate.reason}` : gate.reason; // a warning still lets the role table deny
   }
-  const allow = () => (pendingWarn ? emitDecision("warn", pendingWarn) : emitDecision("allow"));
+  const allow = () => {
+    let step = null;
+    try { step = fenceStep(data, toolName); } catch (err) {
+      process.stderr.write(`[oh-my-beads] fence error: ${err?.message}\n`);
+      step = { type: "deny", reason: "FENCE: the fence check failed, so the Peer's Bash is refused rather than run unfenced" };
+    }
+    if (step?.type === "deny") return emitDecision("block", step.reason);
+    if (step) return emitFenced(step, pendingWarn);
+    return pendingWarn ? emitDecision("warn", pendingWarn) : emitDecision("allow");
+  };
 
   // --- Role detection ---
   // Subagent roles come from hook input agent_type (OMB_AGENT_ROLE is a fallback).

@@ -91,6 +91,11 @@ Pass the model alias from `getModelForRole(role)`; the column below is the defau
 | 6.5 | Learnings Synthesizer | `reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: learnings`, `PHASE-REVIEW` |
 | 7 | 4 compounding analysts | `explorer` | sonnet | `DISPOSITION: Scout`, `MODE: analysis` |
 
+Cross-skill files: a Peer's agent or skill file may name a file of another skill, and a relative path does not resolve in a user project. Master passes the absolute path as a prompt line, built from this skill's directory:
+`SEAT-INSTRUCTIONS: ${CLAUDE_SKILL_DIR}/../reviewer/references/review-agent-prompts.md` in every Phase 6.5 seat prompt (`code-reviewer`, `security-reviewer`, `reviewer` with `MODE: learnings`);
+`LEARNINGS-PROTOCOL: ${CLAUDE_SKILL_DIR}/../compounding/references/learnings-retrieval-protocol.md` in the Phase 2 `architect` prompt;
+`SKILL-TEMPLATE: ${CLAUDE_SKILL_DIR}/../learner/references/skill-template.md` when a skill file is written from a learning (Phase 7).
+
 Every Peer ends with `HANDBACK: <Disposition> <RESULT>` followed by its fields. Peers may also return
 `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED`; Master answers each (spawn the research, fix the premise, decide).
 </Spawn_Table>

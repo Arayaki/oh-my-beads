@@ -108,7 +108,7 @@ Why bad: Over-specified. A simple fix needs Light intensity with minimal scaffol
 <Advanced>
 ## Framework Reference
 
-The framework blocks follow the synthesis from `references/framework.md`:
+The framework blocks follow the synthesis from `${CLAUDE_SKILL_DIR}/references/framework.md`:
 
 ```
 Goal → Context → Work Style → Tool Rules → Output Contract → Verification → Done

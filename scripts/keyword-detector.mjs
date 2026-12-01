@@ -107,7 +107,7 @@ function isInformational(text, keyword) {
 // BUG-2: among the invoke keywords (mr.fast, mr.beads, omb) the earliest one wins,
 // and one that sits within three words after a negator is ignored.
 // A comma, semicolon, colon, period or ! or ? ends the window. shortcut: lexical test, no grammar; "not only omb" counts as a negation. Upgrade if it misfires.
-const NEGATOR = /(?:^|[^\w'\u2019])(?:not|no|never|avoid|skip(?!\s+(?:straight\s+)?to\b)|without|don['\u2019]?t|can['\u2019]?t|instead\s+of)(?:[\s(]+[^\s,;:!?]+(?<!\.)){0,2}[\s(]+$/i;
+const NEGATOR = /(?:^|[^\w'\u2019])(?:not|no|never|avoid|skip(?!\s+(?:(?:straight|ahead|directly|right|over)\s+)?to\b)|without|don['\u2019]?t|can['\u2019]?t|instead\s+of)(?:[\s(]+[^\s,;:!?]+(?<!\.)){0,2}[\s(]+$/i;
 
 function firstEffectiveIndex(text, pattern) {
   const re = new RegExp(pattern.source, "gi");

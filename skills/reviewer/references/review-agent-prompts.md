@@ -8,10 +8,10 @@ git diff + CONTEXT.md + plan.md. No session history, no expected outcome.
 Master pastes the Shared Context Block and the seat's lens prompt into the spawn prompt, with the
 labels `DISPOSITION: Reviewer`, `MODE: specialist` (seats 1-2) or `MODE: learnings` (seat 3), `PHASE-REVIEW: <slug> <k>`.
 A seat returns its findings in the handback block (`HANDBACK: Reviewer APPROVE|FINDINGS`, see
-`skills/reviewer/SKILL.md`). Seats never call `add()`; Master creates the review beads from the findings
-using `skills/reviewer/references/review-bead-template.md`.
+the reviewer skill's SKILL.md). Seats never call `add()`; Master creates the review beads from the findings
+using `review-bead-template.md` (same folder).
 
-Referenced by: `skills/reviewer/SKILL.md` (Specialist Seats, Phase 6.5)
+Referenced by: the reviewer skill's SKILL.md (Specialist Seats, Phase 6.5)
 
 ---
 
@@ -187,4 +187,4 @@ subagent_type="oh-my-beads:reviewer"           model=sonnet  labels: DISPOSITION
 ```
 
 Which seats run depends on the round risk: all R0 skips the phase seats (Master records `[ROUND-REVIEW] <slug> <k>`),
-max R1 runs `code-reviewer` and the learnings seat, R2 or R3 runs all three. Full table: `skills/reviewer/SKILL.md`.
+max R1 runs `code-reviewer` and the learnings seat, R2 or R3 runs all three. Full table: the reviewer skill's SKILL.md.
