@@ -951,13 +951,16 @@ function scan(src, out, depth, ctx) {
 
 /**
  * All bead CLI calls found in `command`: `[{ cli, sub, rest }]`. `sub` is null for `br` or `br --help`.
- * `opts.cwd` resolves relative script paths. Parser errors fall back to the loose whole-text scan.
+ * `opts.cwd` resolves relative script paths; `opts.host` (the core host) supplies `projectDir`
+ * as the default for it, so a pi shell never has to read process.cwd() itself.
+ * `opts.launchers` collects FENCE_LAUNCHERS instead of calls (fenceEscapeLaunchers).
+ * Parser errors fall back to the loose whole-text scan.
  */
 export function beadCliCalls(command, opts = {}) {
   const out = [];
   badKey = null;
   const text = String(command || "");
-  const ctx = { cwd: opts.cwd || process.cwd(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null, launchers: opts.launchers || null };
+  const ctx = { cwd: opts.cwd ?? opts.host?.projectDir ?? process.cwd(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null, launchers: opts.launchers || null };
   try {
     scan(text, out, 0, ctx);
     // R5 P2-4: HOME, XDG_CONFIG_HOME or GIT_CONFIG_GLOBAL|SYSTEM was set and git runs somewhere in the command (maybe in another segment): deny on doubt.

@@ -4,10 +4,20 @@
  * oh-my-beads Supervisor launcher (spec 2.2, 2.3, W4, W5, W9).
  *
  * Library (imported by hooks):
- *   preflight(bin)        synchronous check: binary resolves and a login exists (2 s limit)
+ *   preflight(bin, host?)  synchronous check: binary resolves and a login exists (2 s limit)
  *   startRun(opts)        allocate a run, write facts, spawn the detached wrapper
  *   gateCheck(opts)       the AskUserQuestion gate handshake (bounded wait, 2.3)
- *   killRuns(S, reason)   kill running children, mark runs FAILED (session end, cancel)
+ *   runWrapper(n, tr, host?) the detached wrapper body; returns an exit code, never calls process.exit itself
+ *   killRuns(cwd, S, reason, host?) kill running children, mark runs FAILED (session end, cancel)
+ *
+ * `host` is the optional core host (scripts/core/host.mjs). When given, its `env` is
+ * the only env read, `now` replaces Date.now, `spawn`/`spawnSync` replace the real
+ * ones, and `exit` replaces process.exit, so a pi shell can run the same wrapper under
+ * its own cancellation and clock. Without a host every function behaves exactly as
+ * before. Nothing here knows about pi.
+ *
+ * No exported function calls process.exit: the only exits are the ones a host is given
+ * (`host.exit`, defaulting to exitProcess below) and the CLI block at the bottom.
  *
  * CLI:
  *   node supervisor-launch.mjs --run <n> [--transcript <path>]   detached wrapper (W9)
@@ -31,6 +41,18 @@ import { withLock, readAllReviews, readHealth } from "./review-state.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = dirname(SELF);
+
+// --- Host seams (scripts/core/host.mjs) ---
+// Every default is the old behaviour, so a caller that passes no host is unchanged.
+const envOf = (host) => host?.env ?? process.env;
+const spawnOf = (host) => host?.spawn ?? spawn;
+const spawnSyncOf = (host) => host?.spawnSync ?? spawnSync;
+const nowOf = (host) => (typeof host?.now === "function" ? host.now() : Date.now());
+/** Additive, like host.exit: a shell whose node lives elsewhere sets it; the CC shell never does. */
+const execPathOf = (host) => host?.execPath ?? process.execPath;
+/** The one real process.exit, kept out of the exported helpers so a host can replace it. */
+const exitProcess = (code) => process.exit(code);
+const exitOf = (host) => (typeof host?.exit === "function" ? host.exit : exitProcess);
 
 export const TERMINAL = new Set(["COMPLETE", "PARTIAL", "FAILED", "TIMEOUT"]);
 export const BRIEF_SENTENCE = "Report observations and open questions. Do not give a verdict, do not instruct Peers.";
@@ -68,12 +90,13 @@ export const findRun = (sup, trigger) => sup.runs.find((r) => r.trigger === trig
 
 // --- Slug and paths ---
 
-export function resolveSlug(cwd, S) {
+export function resolveSlug(cwd, S, host) {
+  const env = envOf(host);
   const session = readJson(join(S, "session.json"));
   // PR-14: the slug becomes a path segment; accept only a plain name (no `/`, no `..`).
   const plain = (x) => /^[A-Za-z0-9._-]+$/.test(x) && x !== "." && x !== ".." && !x.includes("..");
   if (session?.feature_slug && plain(String(session.feature_slug))) return String(session.feature_slug);
-  if (process.env.OMB_FEATURE && plain(process.env.OMB_FEATURE)) return process.env.OMB_FEATURE;
+  if (env.OMB_FEATURE && plain(env.OMB_FEATURE)) return env.OMB_FEATURE;
   const hist = join(cwd, ".oh-my-beads", "history");
   try {
     let best = null;
@@ -93,23 +116,32 @@ export const reportRel = (slug, n) => `.oh-my-beads/history/${slug}/supervisor-$
 
 // --- Pre-flight (2.3 step 2) ---
 
-function resolveBin(bin) {
+function resolveBin(bin, host) {
   const ok = (p) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile(); } catch { return false; } };
   if (isAbsolute(bin) || bin.includes("/")) return ok(bin) ? bin : null;
-  for (const dir of (process.env.PATH || "").split(delimiter)) {
+  for (const dir of (envOf(host).PATH || "").split(delimiter)) {
     if (dir && ok(join(dir, bin))) return join(dir, bin);
   }
   return null;
 }
 
-/** @returns {{ ok: boolean, test?: string, reason?: string, bin: string, resolved?: string }} */
-export function preflight(bin) {
-  const resolved = resolveBin(bin);
+/**
+ * The pre-flight: the binary must resolve and `auth status` must succeed (or a token be set).
+ * A probe that cannot run at all (ENOENT, EACCES, the 2 s timeout) is reported as such, not as
+ * "not logged in": a pi shell needs to tell a broken probe from a logged-out user.
+ * @param {string} bin
+ * @param {object} [host] — `env` (PATH, the token vars) and `spawnSync` are the host's when given.
+ * @returns {{ ok: boolean, test?: string, reason?: string, bin: string, resolved?: string }}
+ */
+export function preflight(bin, host) {
+  const env = envOf(host);
+  const resolved = resolveBin(bin, host);
   if (!resolved) return { ok: false, bin, reason: `binary not found: ${bin}` };
   for (const v of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]) {
-    if (process.env[v]) return { ok: true, bin, resolved, test: `env:${v}` };
+    if (env[v]) return { ok: true, bin, resolved, test: `env:${v}` };
   }
-  const r = spawnSync(resolved, ["auth", "status"], { timeout: 2000, stdio: "ignore" });
+  const r = spawnSyncOf(host)(resolved, ["auth", "status"], { timeout: 2000, stdio: "ignore" });
+  if (r?.error) return { ok: false, bin, resolved, reason: `auth status probe failed: ${r.error.code || r.error.message}` };
   if (r.status === 0) return { ok: true, bin, resolved, test: "auth-status" };
   return { ok: false, bin, resolved, reason: "not logged in: `auth status` failed and neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set" };
 }
@@ -117,7 +149,16 @@ export function preflight(bin) {
 /** #11: an ok pre-flight is reused for this long (the probe can take 2 s inside a 5 s hook). */
 export const PREFLIGHT_TTL_MS = 60_000;
 
-/** Cached ok pre-flight of supervisor.json for `bin`, or null. Failed probes are never cached. */
+/**
+ * Cached ok pre-flight of supervisor.json for `bin`, or null. Failed probes are never cached.
+ * The cache lives in the PERSISTED `supervisor.json` of the project's own state dir
+ * (`~/.oh-my-beads/projects/{hash}/`), never in a module global: it survives a hook process
+ * and is keyed to the one project whose state dir holds it, so two projects cannot cross-serve
+ * each other's probe and a fresh process inherits nothing.
+ * @param {object} sup — the parsed supervisor.json
+ * @param {string} bin
+ * @param {number} [now] — the host clock (host.now()); Date.now only when no host is given.
+ */
 export function cachedPreflight(sup, bin, now = Date.now()) {
   const c = sup.preflight;
   if (c && c.ok === true && c.bin === bin && Number.isFinite(c.at) && now - c.at >= 0 && now - c.at < PREFLIGHT_TTL_MS) return c;
@@ -274,9 +315,9 @@ export function buildArgv({ brief, pluginRoot, transcriptsDir: tdir, S, model, m
   return argv;
 }
 
-function runEnv(n, slug, S, token) {
+function runEnv(n, slug, S, token, host) {
   return {
-    ...process.env,
+    ...envOf(host),
     OMB_SUPERVISOR_RUN: "1", OMB_AGENT_ROLE: "supervisor",
     OMB_SUPERVISOR_N: String(n), OMB_FEATURE: slug, OMB_STATE_DIR: S, OMB_RUN_TOKEN: token,
   };
@@ -287,16 +328,18 @@ function runEnv(n, slug, S, token) {
 /**
  * Allocate a run for `trigger`, write the facts file and start the detached wrapper.
  * Pre-flight failure writes a FAILED stub and starts nothing.
+ * @param {{cwd: string, S: string, trigger: string, transcript?: string, cfg?: object, host?: object}} opts
+ *   `host` supplies env, clock, spawn and exit (see the header); without it nothing changes.
  * @returns {{ run: object, started: boolean } | null} null when the lock could not be taken
  */
-export function startRun({ cwd, S, trigger, transcript, cfg }) {
-  cfg = cfg || getSupervisorConfig();
-  const slug = resolveSlug(cwd, S);
-  const cached = cachedPreflight(readSupervisor(S), cfg.bin);
-  const pf = cached ? { ok: true, bin: cfg.bin, test: cached.test } : preflight(cfg.bin);
+export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
+  cfg = cfg || getSupervisorConfig(host);
+  const slug = resolveSlug(cwd, S, host);
+  const cached = cachedPreflight(readSupervisor(S), cfg.bin, nowOf(host));
+  const pf = cached ? { ok: true, bin: cfg.bin, test: cached.test } : preflight(cfg.bin, host);
   const now = new Date().toISOString();
   const res = updateSupervisor(S, (sup) => {
-    if (pf.ok && !cached) sup.preflight = { ok: true, bin: cfg.bin, test: pf.test, at: Date.now() };
+    if (pf.ok && !cached) sup.preflight = { ok: true, bin: cfg.bin, test: pf.test, at: nowOf(host) };
     let n = sup.next_n || 1;
     // A user-run /oh-my-beads:supervise report may already hold this number: never overwrite it.
     while (existsSync(join(cwd, reportRel(slug, n)))) n++;
@@ -320,8 +363,8 @@ export function startRun({ cwd, S, trigger, transcript, cfg }) {
     writeJsonAtomic(join(S, "supervisor", `${run.n}.facts.json`), buildFacts(S, run.n, trigger, slug));
     const args = [SELF, "--run", String(run.n)];
     if (transcript) args.push("--transcript", transcript);
-    const child = spawn(process.execPath, args, {
-      detached: true, stdio: "ignore", cwd, env: runEnv(run.n, slug, S, run.token),
+    const child = spawnOf(host)(execPathOf(host), args, {
+      detached: true, stdio: "ignore", cwd, env: runEnv(run.n, slug, S, run.token, host),
     });
     child.unref();
   } catch (err) {
@@ -354,43 +397,44 @@ function finishRun(cwd, S, n, { status, reason, slug, trigger, p1, token }) {
 }
 
 /** Command line of `pid`: /proc (Linux), else `ps -o command=`. null when neither can be read. */
-export function childCommand(pid, procRoot = "/proc") {
+export function childCommand(pid, procRoot = "/proc", host) {
   try {
     const c = readFileSync(`${procRoot}/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
     if (c) return c;
   } catch { /* no /proc: try ps */ }
-  const r = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
+  const r = spawnSyncOf(host)("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
   const c = r.status === 0 && typeof r.stdout === "string" ? r.stdout.trim() : "";
   return c || null;
 }
 
 /** #9: true only when `pid` is a Supervisor child (`... --agent oh-my-beads:supervisor ...`), never a reused pid. */
-export function isSupervisorChild(pid, procRoot) {
-  const c = childCommand(pid, procRoot);
+export function isSupervisorChild(pid, procRoot, host) {
+  const c = childCommand(pid, procRoot, host);
   return !!c && c.includes("--agent oh-my-beads:supervisor");
 }
 
 /** Kill the process group (then the pid) of a run. Returns true when a signal was delivered. */
-function killChild(S, run) {
+function killChild(S, run, host) {
+  const kill = typeof host?.kill === "function" ? host.kill : process.kill;
   let pid = run.pid;
   if (!pid) {
     try { pid = parseInt(readFileSync(join(S, "supervisor", `${run.n}.pid`), "utf8"), 10); } catch { /* none */ }
   }
   if (!(pid > 0)) return false;
-  if (!isSupervisorChild(pid)) return false; // pid reused by a foreign process, dead, or unreadable: do not kill
+  if (!isSupervisorChild(pid, undefined, host)) return false; // pid reused by a foreign process, dead, or unreadable: do not kill
   for (const target of [-pid, pid]) {
-    try { process.kill(target, "SIGKILL"); return true; } catch { /* not alive */ }
+    try { kill(target, "SIGKILL"); return true; } catch { /* not alive */ }
   }
   return false;
 }
 
 /** Kill every running child of the session and mark its run FAILED (session end, cancel). */
-export function killRuns(cwd, S, reason) {
+export function killRuns(cwd, S, reason, host) {
   let killed = 0;
   for (const run of readSupervisor(S).runs) {
     if (TERMINAL.has(run.status)) continue;
-    if (killChild(S, run)) killed++;
-    finishRun(cwd, S, run.n, { status: "FAILED", reason, slug: resolveSlug(cwd, S), trigger: run.trigger });
+    if (killChild(S, run, host)) killed++;
+    finishRun(cwd, S, run.n, { status: "FAILED", reason, slug: resolveSlug(cwd, S, host), trigger: run.trigger });
   }
   return killed;
 }
@@ -433,8 +477,8 @@ export function parseGate(text) {
 /**
  * @returns {{ allow: true } | { allow: false, reason: string }}  reason is the W7 text
  */
-export function gateCheck({ cwd, S, toolInput, transcript, cfg }) {
-  cfg = cfg || getSupervisorConfig();
+export function gateCheck({ cwd, S, toolInput, transcript, cfg, host }) {
+  cfg = cfg || getSupervisorConfig(host);
   const gate = parseGate(questionText(toolInput));
   if (!gate || !cfg.at.includes("gate")) return { allow: true };
   const retry = (run) => ({
@@ -445,7 +489,7 @@ export function gateCheck({ cwd, S, toolInput, transcript, cfg }) {
   let sup = readSupervisor(S);
   let run = findRun(sup, gate.key);
   if (!run) {
-    const started = startRun({ cwd, S, trigger: gate.key, transcript, cfg });
+    const started = startRun({ cwd, S, trigger: gate.key, transcript, cfg, host });
     if (!started) return { allow: true }; // lock failure: never strand the gate
     if (!started.started) return { allow: true }; // pre-flight failed: FAILED stub, allow at once
     run = started.run;
@@ -458,9 +502,9 @@ export function gateCheck({ cwd, S, toolInput, transcript, cfg }) {
     // #8: the cap is elapsed time since started_at (timeoutSec plus a grace so the wrapper's own kill wins),
     // not a denial count. An unreadable started_at counts as elapsed: never strand the gate.
     const startedMs = Date.parse(run.started_at);
-    if (!(Date.now() - startedMs < cfg.timeoutSec * 1000 + GATE_WAIT_GRACE_MS)) {
-      killChild(S, run);
-      finishRun(cwd, S, run.n, { status: "TIMEOUT", reason: `gate wait cap of ${cfg.timeoutSec}s elapsed`, slug: resolveSlug(cwd, S), trigger: run.trigger });
+    if (!(nowOf(host) - startedMs < cfg.timeoutSec * 1000 + GATE_WAIT_GRACE_MS)) {
+      killChild(S, run, host);
+      finishRun(cwd, S, run.n, { status: "TIMEOUT", reason: `gate wait cap of ${cfg.timeoutSec}s elapsed`, slug: resolveSlug(cwd, S, host), trigger: run.trigger });
     } else {
       updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === run.n); if (r) r.denials = (r.denials || 0) + 1; });
       return retry(run);
@@ -494,8 +538,8 @@ export function gateCheck({ cwd, S, toolInput, transcript, cfg }) {
  * next_n moves past it before the lock is released, and a number whose report file exists is skipped.
  * @returns {{ n: number, report: string } | null} null when the lock could not be taken
  */
-export function reserveNumber(cwd, S) {
-  const slug = resolveSlug(cwd, S);
+export function reserveNumber(cwd, S, host) {
+  const slug = resolveSlug(cwd, S, host);
   // The lock waits only ~100 ms; several user-run skills may race, so retry before giving up.
   for (let i = 0; i < 30; i++) {
     const res = updateSupervisor(S, (sup) => {
@@ -516,21 +560,29 @@ function argValue(argv, flag) {
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
 }
 
-function runWrapper(n, transcript) {
-  const cwd = process.cwd();
-  const S = process.env.OMB_STATE_DIR;
-  const slug = process.env.OMB_FEATURE || "unknown";
-  if (!S) process.exit(1);
-  const cfg = getSupervisorConfig();
-  const token = process.env.OMB_RUN_TOKEN || null;
+/**
+ * The detached wrapper (`--run <n>`): spawn the Supervisor child, kill its group at
+ * `cfg.timeoutSec`, map the exit to a status. Exported so a test or a pi shell can drive
+ * it with its own host; it never calls process.exit itself — every exit goes through
+ * `host.exit` (default exitProcess), so the CC CLI below behaves exactly as before.
+ */
+export function runWrapper(n, transcript, host = {}) {
+  const env = envOf(host);
+  const exit = exitOf(host);
+  const cwd = host.projectDir ?? process.cwd();
+  const S = env.OMB_STATE_DIR;
+  const slug = env.OMB_FEATURE || "unknown";
+  if (!S) return exit(1);
+  const cfg = getSupervisorConfig(host);
+  const token = env.OMB_RUN_TOKEN || null;
   const run = readSupervisor(S).runs.find((r) => r.n === n);
-  if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) process.exit(0);
+  if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) return exit(0);
 
-  const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT || dirname(SCRIPT_DIR);
+  const pluginRoot = env.CLAUDE_PLUGIN_ROOT || dirname(SCRIPT_DIR);
   const copied = copyTranscripts(S, n, transcriptPaths(S, transcript));
   const brief = buildBrief({ cwd, S, n, trigger: run.trigger, slug, transcripts: copied });
   const argv = buildArgv({
-    brief, pluginRoot, transcriptsDir: copied.length ? transcriptsDir(S, n) : null, S, model: getModelForRole("supervisor"), maxBudgetUsd: cfg.maxBudgetUsd, projectDir: cwd,
+    brief, pluginRoot, transcriptsDir: copied.length ? transcriptsDir(S, n) : null, S, model: getModelForRole("supervisor", host), maxBudgetUsd: cfg.maxBudgetUsd, projectDir: cwd,
   });
   mkdirSync(join(S, "supervisor"), { recursive: true });
   const logFd = openSync(join(S, "supervisor", `${n}.log`), "a");
@@ -553,19 +605,19 @@ function runWrapper(n, transcript) {
       finishRun(cwd, S, n, { token, status: "FAILED", reason: `child exited early (code ${code}, signal ${signal})`, slug, trigger: run.trigger });
     }
     try { closeSync(logFd); } catch { /* ignore */ }
-    process.exit(0);
+    exit(0);
   };
 
   let child;
   try {
-    child = spawn(cfg.bin, argv, { detached: true, stdio: ["ignore", logFd, logFd], env: process.env, cwd });
+    child = spawnOf(host)(cfg.bin, argv, { detached: true, stdio: ["ignore", logFd, logFd], env, cwd });
   } catch (err) {
     finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger });
-    process.exit(0);
+    return exit(0);
   }
   child.on("error", (err) => {
     finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger });
-    process.exit(0);
+    exit(0);
   });
   if (child.pid) {
     // A stale wrapper (its supervisor.json was deleted and recreated, same n, new token) must not
@@ -575,9 +627,11 @@ function runWrapper(n, transcript) {
   }
   timer = setTimeout(() => {
     timedOut = true;
-    try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
+    const kill = typeof host.kill === "function" ? host.kill : process.kill;
+    try { kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
   }, cfg.timeoutSec * 1000);
   child.on("exit", (code, signal) => conclude(code, signal));
+  return undefined; // the run ends in `conclude`, which exits through the host
 }
 
 function isMain() {
@@ -595,6 +649,7 @@ if (isMain()) {
     if (!r) { process.stderr.write("reserve failed: need --state-dir <S> and the supervisor.json lock\n"); process.exit(1); }
     process.stdout.write(JSON.stringify(r) + "\n");
   } else if (argv.includes("--run")) {
-    runWrapper(parseInt(argValue(argv, "--run"), 10), argValue(argv, "--transcript"));
+    const code = runWrapper(parseInt(argValue(argv, "--run"), 10), argValue(argv, "--transcript"));
+    if (typeof code === "number") process.exit(code);
   }
 }

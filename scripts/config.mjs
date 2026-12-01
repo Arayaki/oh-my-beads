@@ -7,11 +7,15 @@
  * Provides default model assignments for each agent role, overridable by user config.
  *
  * Exports:
- *   loadConfig()        — Read config.json, returns defaults if missing/invalid.
- *   getModelForRole(role) — Returns the configured model for a given agent role.
- *   getSupervisorConfig() — `supervisor` keys (at, timeoutSec, maxBudgetUsd, bin), validated.
- *   getEnforceConfig()    — `enforce` keys (doneGate, masterScope: deny|warn|off; fence: off|on), validated.
+ *   loadConfig(host?)   — Read config.json, returns defaults if missing/invalid.
+ *   getModelForRole(role, host?) — Returns the configured model for a given agent role.
+ *   getSupervisorConfig(host?) — `supervisor` keys (at, timeoutSec, maxBudgetUsd, bin), validated.
+ *   getEnforceConfig(host?)    — `enforce` keys (doneGate, masterScope: deny|warn|off; fence: off|on), validated.
  *   DEFAULT_MODELS      — Default model mapping for all agent roles.
+ *
+ * `host` is the optional core host (scripts/core/host.mjs). When given, its `env` is
+ * the only env read, so a caller can point the config root somewhere else without
+ * touching process.env. Without it the module behaves exactly as before.
  */
 
 import { readFileSync, statSync } from "fs";
@@ -74,10 +78,12 @@ function mergeReview(user) {
 /**
  * Get the OMB system root directory.
  * Respects OMB_HOME env override, otherwise ~/.oh-my-beads/
+ * @param {object} [host] — Core host; its `env` replaces process.env when given.
  * @returns {string} Absolute path to system root.
  */
-function getSystemRoot() {
-  return process.env.OMB_HOME || join(homedir(), ".oh-my-beads");
+function getSystemRoot(host) {
+  const env = host?.env ?? process.env;
+  return env.OMB_HOME || join(homedir(), ".oh-my-beads");
 }
 
 /**
@@ -86,10 +92,11 @@ function getSystemRoot() {
  * Returns defaults if the file is missing (ENOENT) or not valid JSON; an invalid value keeps its default.
  * A file or directory that exists but cannot be read returns `enforce.fence: "on"` and `doneGate: "deny"` (fail closed).
  *
+ * @param {object} [host] — Core host; its `env` is the only env read when given.
  * @returns {{ models: Record<string, string>, supervisor: object, enforce: object, review: object }}
  */
-export function loadConfig() {
-  const configPath = join(getSystemRoot(), "config.json");
+export function loadConfig(host) {
+  const configPath = join(getSystemRoot(host), "config.json");
   const defaults = () => ({
     models: { ...DEFAULT_MODELS },
     supervisor: mergeSupervisor(null),
@@ -129,14 +136,20 @@ export function loadConfig() {
   }
 }
 
-/** @returns {{ at: string[], timeoutSec: number, maxBudgetUsd: number, bin: string }} */
-export function getSupervisorConfig() {
-  return loadConfig().supervisor;
+/**
+ * @param {object} [host] — Core host; see loadConfig().
+ * @returns {{ at: string[], timeoutSec: number, maxBudgetUsd: number, bin: string }}
+ */
+export function getSupervisorConfig(host) {
+  return loadConfig(host).supervisor;
 }
 
-/** @returns {{ doneGate: "deny"|"warn"|"off", masterScope: "deny"|"warn"|"off", fence: "off"|"on" }} */
-export function getEnforceConfig() {
-  return loadConfig().enforce;
+/**
+ * @param {object} [host] — Core host; see loadConfig().
+ * @returns {{ doneGate: "deny"|"warn"|"off", masterScope: "deny"|"warn"|"off", fence: "off"|"on" }}
+ */
+export function getEnforceConfig(host) {
+  return loadConfig(host).enforce;
 }
 
 /**
@@ -147,9 +160,10 @@ export function getEnforceConfig() {
  * (https://code.claude.com/docs/en/sub-agents.md#choose-a-model).
  *
  * @param {string} role — Agent role name (e.g., "master", "worker", "fast-scout").
+ * @param {object} [host] — Core host; see loadConfig().
  * @returns {string} Model alias (a user-configured value is returned as-is, unvalidated).
  */
-export function getModelForRole(role) {
-  const config = loadConfig();
+export function getModelForRole(role, host) {
+  const config = loadConfig(host);
   return config.models[role] || DEFAULT_MODELS[role] || "sonnet";
 }
