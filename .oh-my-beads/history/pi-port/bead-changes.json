@@ -1,0 +1,374 @@
+{
+  "update": [
+    {
+      "id": "ohmybeads-0lz",
+      "description": "Port OMB to pi with the shared CC-shaped core and separate host shells. Revision 1 CONTRACTS.md controls pi scope and release; no CC regression, auto Supervisor, native/direct MCP route, or pre-model preventive guarantee for an OMB-less stock child. Master has no supported model shell; close only through its private guarded MCP route.",
+      "acceptance_add": [
+        "Require a recorded P0 CC baseline and independent green npm test and npm run test:pi; run explicit installed/live tests and record evidence separately. Require Running on pi docs, no unresolved blocker in the supported profile, and no expansion of the existing npm test suite."
+      ]
+    },
+    {
+      "id": "ohmybeads-0lz.4",
+      "description": "Revision 1 specifies C1-C6 with an authoritative pi event map and closes every gate-review disposition in two English artifacts. Proposed tracker changes only; no tracker mutation during the revision.",
+      "acceptance_add": [
+        "The final disposition table lists all 13 gate findings. Parse bead-changes.json and validate the effective live blocking graph plus new beads and edges."
+      ]
+    },
+    {
+      "id": "ohmybeads-p8w",
+      "title": "P0 gate: review S1-S11, N4 and Revision 1 contracts",
+      "description": "Review S1-S11, the N4 pinned integration probe and revised C1-C6 before V1. Expect detection/refusal, not prevention, when the child lacks OMB. Resolve required N4 assumptions or return to P0; do not infer approval from this revision.",
+      "acceptance_add": [
+        "REPLACE EXACT \"SPIKES.md has all 8 entries\" WITH The gate record links the eleven individual spike reports (S1-S11) and N4 evidence.",
+        "REPLACE EXACT \"pi-port.md updated from the results\" WITH CONTRACTS.md and the gate record capture evidence-driven changes without rewriting pi-port.md.",
+        "Record a human yes/no on shipping the manual-only Supervisor cut; absent or negative approval leaves the gate pending. Re-review every Revision 1 disposition before closing or enabling V1."
+      ]
+    },
+    {
+      "id": "ohmybeads-0lz.5",
+      "description": "Run the live vertical slice after P0 and before P1. Use disposable clean pinned pi 1.7.0 / pi-subagents 0.34.0 / beads-village 2.1.0 and the exact stock-runner adapter/event scheme. Build only enough isolated scaffolding to prove C1-C6; do not wait for production N1-N3/P1. No supported Master model shell or alternate close path.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Real MCP declaration and child launch mode\" WITH Prove private same-connection MCP bootstrap init before OMB release and before the first protected assignment dispatch in the loaded child, without claiming prevention of the stock child receiving its prompt or first model request. Assert identity, workspace, authority and zero non-bootstrap server receipts before release. Prove the approved Master owns the claim, a separate Worker reserves and sends DONE (partial grant respected), and close uses the original Master connection. Refuse wrong workspace, duplicate config and fresh NOT_OWNER.",
+        "Exercise foreground admission through the exact preallocated sessionDir/run-0/session.jsonl with a permitted checked call and real init receipt before terminal tool_result; then exercise background and detached correction with a second pending run, grouped/out-of-order display, duplicates, and wrong/missing/stale evidence. Restart the same root session, prove a new epoch rejects old late completion and retains quarantine until reconciliation. Reject duplicate OMB, prove intercom/contact_supervisor absent from model declarations and denied at dispatch, and show Turbo has zero connection/init. Child shutdown never ends the root; a missing ack blocks credit/close, not model startup.",
+        "Prove real root continuation plus independent next request, exact nested batch and missing issuer refusal, candidate guard contention using a lease-backed fixture writer, approved and rejected close, and coordinator death with delayed outcome/competing process and verified recovery; repeat real production writer coverage in P3.6.",
+        "REPLACE EXACT \"Re-estimate written into the plan\" WITH Record separate revised tool/cancellation, live enforcement regression, and manual Supervisor estimates with evidence in the vertical-slice report; do not edit the plan."
+      ]
+    },
+    {
+      "id": "ohmybeads-weo",
+      "description": "Create scripts/core/host.mjs and pure output builders alongside the old helpers. Inject env, clock, paths, transcript and process IO; include C6 abortable exec as a pi capability and preserve CC wrapper serialization and existing sync helper behavior. Migrate builders with each hook rather than breaking unmigrated wrappers.",
+      "acceptance_add": [
+        "Run node --test test/pi/host.test.mjs and npm test. Verify explicit host isolation, abort/deadline propagation, golden CC success and error output, and no hooks configuration change."
+      ]
+    },
+    {
+      "id": "ohmybeads-8au",
+      "description": "Extract subagent-tracker, session-end, post-tool-use-failure and pre-compact into scripts/core/<hook>.mjs handle(input, host). Keep their CC shell paths, stdin/output and failure behavior. Inject C1 workflow identity and lifecycle rather than using peer exit as root shutdown; leave pi event wiring to the adapter.",
+      "acceptance_add": [
+        "Run node --test test/pi/core-lifecycle.test.mjs and npm test. Compare CC wrapper outputs including failure fixtures; call the core with peer and root events, verifying a peer exit does not deactivate the workflow."
+      ]
+    },
+    {
+      "id": "ohmybeads-hkw",
+      "description": "Extract skill-injector, session-start and keyword-detector into scripts/core/<hook>.mjs handle(input, host), retaining CC shells and output. On pi select the same C1 workflow as state-bridge; do not bootstrap or cancel a parent from a peer, and return context rather than printing or invoking CC Skill instructions from the core.",
+      "acceptance_add": [
+        "Run node --test test/pi/core-context.test.mjs and npm test. Verify CC keyword/resume/cancel fixtures, isolation across two explicit workflow selectors, and root-only pi workflow mutations."
+      ]
+    },
+    {
+      "id": "ohmybeads-cfe",
+      "description": "Extract persistent-mode to scripts/core/persistent-mode.mjs handle(input, host) without changing the CC CJS Stop entrypoint, output or suppression semantics. Separate policy from continuation delivery; pi root adaptation and logical-request limits belong to C6, and the core does not request peer continuation.",
+      "acceptance_add": [
+        "Run node --test test/pi/core-stop.test.mjs and npm test. Cover direct core outputs and CC Stop, already-suppressed Stop and error inputs; verify no direct core stdout or process exit."
+      ]
+    },
+    {
+      "id": "ohmybeads-ndt",
+      "description": "Extract the shared SubagentStop and transcript seam. pi uses a pure validateHandback(text, assignedRole, verifiedMode, binding) from the exact host-bound result or transcript; no guessing mode from CC transcript. CC retains existing write-before-validation behavior and text.",
+      "acceptance_add": [
+        "Run node --test test/pi/core-handback.test.mjs and npm test. Cover explicit mode/binding, missing, invalid and aborted first handback (no final stopped write), successful same-session correction, terminal blocked after invalid correction, seat Counts/digest binding, and unchanged CC accounting/output."
+      ]
+    },
+    {
+      "id": "ohmybeads-wpq",
+      "description": "Extract the PostToolUse core; move slpContext from module scope to the call (and test repeated/interleaved warnings). pi records server delivery and provisional seat receipts separately from parent-owned promotion. Preserve CC outcomes and outputs.",
+      "acceptance_add": [
+        "Run node --test test/pi/core-results.test.mjs and npm test. Test repeated and interleaved warnings, actual-vs-allowed input/issuer drift, partial reserve, and successful msg followed by invalid/aborted handback, missing Counts/digest, wrong peer/generation, and matching valid case. No delivery alone promotes a pi verdict."
+      ]
+    },
+    {
+      "id": "ohmybeads-d4h",
+      "description": "Extract the PreToolUse core without changing the CC shell, including CC error/output behavior and lock. pi-only protected evaluation uses the cancellable guard and returns GUARD_ERROR on inner policy error, not CC catch-and-ignore.",
+      "acceptance_add": [
+        "REPLACE EXACT \"npm test green (734 tests)\" WITH Record the green P0 CC baseline; existing npm test stays independently green with its expectations unchanged.",
+        "Run node --test test/pi/core-enforcer.test.mjs and npm test; assert zero protected server receipts on inner guard exception or timeout and unchanged CC failure and role behavior."
+      ]
+    },
+    {
+      "id": "ohmybeads-e7e",
+      "description": "Inject host dependencies throughout fence, supervisor-launch, config, bash-beads, review-state/Git hashing and reachable helpers such as resolve-state-dir. Keep CC CLI entrypoints and sync behavior; expose realpath target and cancellable probe/exec capabilities for C5/C6 without hard-coding pi paths in core. Keep the Supervisor 60-second cache in persisted state, not in module globals.",
+      "acceptance_add": [
+        "Run node --test test/pi/host-helpers.test.mjs and npm test. Exercise host-specific roots/clock, CC process behavior and probe errors, no exported helper process.exit, and propagation of async execution deadlines for pi consumers."
+      ]
+    },
+    {
+      "id": "ohmybeads-yp8",
+      "description": "Audit the extracted shared core and its reachable imports for call-scoped state, process globals and CC assumptions. Remove module-level request state, preserve only explicit host-owned/ledger state, and ensure shims take host-provided env, clock and paths instead of mixing profiles (C1/C6).",
+      "acceptance_add": [
+        "Run node --test test/pi/core-isolation.test.mjs and npm test. Interleave two projects and host kinds, reenter one project with different events, and assert no state, clock, path or diagnostics bleed."
+      ]
+    },
+    {
+      "id": "ohmybeads-ic3",
+      "description": "Keep new deterministic pi tests below test/pi/ and add separate npm run test:pi (node --test test/pi/*.test.mjs). Keep installed/live tests under test/pi/live/ with explicit commands. No test/pi-suite.test.mjs, top-level discovery bridge, or edit to test/run-all.mjs or the existing npm test command.",
+      "acceptance_add": [
+        "REPLACE EXACT \"734 existing tests pass unchanged\" WITH Record a green P0 CC baseline and later green npm test with existing expectations unchanged; require independent green npm run test:pi.",
+        "Run the static core seam checks and compare CC output/failure fixtures. Verify no pi test is newly discovered by npm test and git diff hooks/ is empty."
+      ]
+    },
+    {
+      "id": "ohmybeads-rv3",
+      "description": "Declare the OMB pi package entrypoints and generated agent/skill assets, exact pi-subagents version and its canonical entrypoint; include pi/bin/omb-pi and the isolated Supervisor entry. Retain CC package behavior and default npm test.",
+      "acceptance_add": [
+        "REPLACE EXACT \"pi install from the local directory picks up the package\" WITH Pack the artifact and verify install and execution outside the source tree on the controlled clean profile, resolving actual packed extension/runner/frontend paths.",
+        "Run node --test test/pi/package.test.mjs and the explicit installed package check; cover root/child effective allowlists and preserved CC discovery."
+      ]
+    },
+    {
+      "id": "ohmybeads-0s8",
+      "description": "Implement per-call host context, toolmap/role allowlists and authoritative candidate-effect classification. Canonicalize local tool input, nested issuer and generation; separate local cwd/session from workflow state. Remove exposure of raw runner, mutators, MCP, codemode and unsupported tool calls.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Unknown write tools return an unknown-write flag\" WITH Actually refuse dispatch of unclassified or disallowed writes for root and child, including a tool made reachable by nesting; no side-effect receipts.",
+        "Run node --test test/pi/host.test.mjs test/pi/toolmap.test.mjs. Round-trip oldText/newText and canonical keys, preserve physical and workflow IDs, and exercise exact per-mode Fast and Mr.Beads tool sets."
+      ]
+    },
+    {
+      "id": "ohmybeads-q1a",
+      "description": "Wire the authoritative CONTRACTS.md pi event map, physical/workflow IDs, non-model authenticated bootstrap and output sinks. Carry message_end issuer state into ordering; apply tool_result once for each structured result or isError path with nested provenance. Root-only settlement and shutdown ownership.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Every event in table 4.3 is registered\" WITH Exercise authoritative event map in test/pi/events.test.mjs: start/resume/reload/new/fork/switch/quit, child shutdown, input/context, tool call/failure/nesting, compaction and root settle; assert rebind/revoke behavior and correct model/TUI/headless/error sinks.",
+        "REPLACE EXACT \"Fail-closed for bash/beads has tests\" WITH Disallowed raw/bash/beads dispatch is refused; child bootstrap/ack checked on loaded child and missing ack leads to no promotion/close.",
+        "REPLACE EXACT \"pi -e ./pi/extension/index.ts starts without errors\" WITH Installed pinned profile starts through pi/bin/omb-pi; unsupported profile refuses readiness and reports reasons."
+      ]
+    },
+    {
+      "id": "ohmybeads-mhr",
+      "description": "Implement root-only omb_ask for OMB gates, mapping checked CC gate requests to pi UI confirmation while preserving the gate prompt header and C6 failure reporting. Return a typed blocked outcome when no UI exists rather than treating headless or cancellation as approval; do not change the CC AskUserQuestion path.",
+      "acceptance_add": [
+        "Run node --test test/pi/ask.test.mjs and npm test. Cover approve, revise/decline, cancel, missing UI and peer denial; no missing, failed or cancelled confirmation advances the gate."
+      ]
+    },
+    {
+      "id": "ohmybeads-trz",
+      "title": "P2.5: pi diagnostic command and shell smoke",
+      "description": "Expose a pi-native /omb-doctor diagnostic and installed smoke; no CC slash command bridge or new npm test discovery.",
+      "acceptance_add": [
+        "REPLACE EXACT \"pi-shell.test.mjs runs in npm test\" WITH Run node --test test/pi/shell.test.mjs and unchanged npm test independently.",
+        "Use the pinned real pi smoke to verify the operator-only diagnostic and keyword injection."
+      ]
+    },
+    {
+      "id": "ohmybeads-fnf",
+      "description": "Enforce C3 positive per-role dispatch for an active Mr.Beads workflow using C1-bound role and stable child session identity, generated manifests and C4 wrapper origin. Preserve the narrower core role tables. Deny unclassified, task, arbitrary nested and alternate routes (only exact C4 internal permits authorize nested MCP), batch for everyone, and Master-only bead verbs, including server claim, for peers before server receipt. Reconcile checked vs executed input in tool_result; fault/invalidate without granting credit if they differ.",
+      "acceptance_add": [
+        "Run node --test test/pi/tool-surface.test.mjs and npm test. Verify root/child manifests, missing/wrong readiness, role and unsupported route blocks, Master policy path, zero forbidden MCP receipts, and a harmless later-handler drift test with no authorization credit. Later P3 mutator handlers may be represented by deniable test registrations here; P3.6 and P7 verify the real dispatch paths. Validate stable peer binding after resume."
+      ]
+    },
+    {
+      "id": "ohmybeads-inv",
+      "description": "Implement C2 on the only supported close route, the owning Master omb_beads_done. Use exact finalized assistant issuer including trusted nested caller map, provisional/promoted seats, current SHA-256 digest and held lease; persist quarantine before external dispatch. Unverifiable batch or inner guard errors refuse pre-dispatch; do not import CC blind/unhashed/warn behavior.",
+      "acceptance_add": [
+        "Run node --test test/pi/done.test.mjs test/pi/ordering.test.mjs test/pi/guard.test.mjs. Assert mixed/unavailable issuer and nested fixtures, no ACCEPT/missing seat/taint/unhashed/guard errors/rehash timeouts, and one real authorized receipt for unchanged candidate; successful msg with invalid, aborted, Count-less/digest-less, wrong-peer or wrong-generation handback gives no ACCEPT or close; prove valid generation can promote.",
+        "Kill the coordinator while a delayed fixture effect is in flight; restarted competing process cannot dispatch or receive accepted credit before authoritative outcome and local teardown reconcile quarantine. Test ordinary completed recovery and a permanently ambiguous case. V1 lease-backed fixture and P3.6 real writers must both cover exclusion and no second receipt."
+      ]
+    },
+    {
+      "id": "ohmybeads-a8h",
+      "description": "Implement canonical protectedPaths, actual target and permit checks for single-target omb_edit/omb_write and guarded peer shell. The supported Master has no shell; deny br/bd close through checked shell and reject unknown/multiple targets before effect. Do not claim protection against an unfenced Master, operator commands, untrusted code or an external client.",
+      "acceptance_add": [
+        "Run node --test test/pi/mutations.test.mjs test/pi/toolmap.test.mjs; assert no raw Master shell, no alternative CLI close, and that edits and executable peer work cannot alter protected canaries. Include real target/path and candidate lease checks."
+      ]
+    },
+    {
+      "id": "ohmybeads-md4",
+      "description": "Use the existing Linux fence directly for permitted Mr.Beads peer shell, fixed shell/cwd and no custom prefix. Verify effective settings with pinned SettingsManager.create(ctx.cwd, getAgentDir(), {projectTrusted: ctx.isProjectTrusted()}) and getShellPath()/getShellCommandPrefix(), using the effective global and project settings paths from C5. Refuse unknown trust/settings, settings errors or missing fence. No Master model shell; no assumption that pi tool_call rewrites are final. Keep CC and distinct Fast behavior unchanged.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Test: Peer bash is wrapped when fence is on\" WITH Execute the real supported peer shell (not just rewrite); ordinary work succeeds while representative tracker, OMB state, agent-dir, project pi and candidate-scope canaries cannot be changed. Assert Master model shell unavailable.",
+        "Run node --test test/pi/fence.test.mjs and the installed canary check; deny unexpected shell/prefix/effective profile, invalid coverage, backend or protected path and check drift refusal. Exercise the same project override trusted (applies and denies) and untrusted (ignored; fixed dispatch succeeds), a conflicting global layer and unreadable or unverified settings."
+      ]
+    },
+    {
+      "id": "ohmybeads-wms",
+      "title": "P3.5: parent-owned pi handback and bounded root Stop",
+      "description": "Parent validates foreground tool_result and pinned structured subagent async events; presentation has no authority. Durable receipts bind exact parent/session, child session, run/index and generation. omb_wait waits only for the OMB receipt. Pure validator gets assigned role/mode; parent performs one same-session correction; root-only agent_before_settle returns {continue:true, entries:[{type:\"custom_message\", customType:\"omb-stop\", content:<reason>, display:false}]} at most once per logical request.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Test: Engineer DONE without Commands is asked to continue once\" WITH Missing Commands permits one parent-owned same-session correction, never a child settle continuation; invalid first attempt leaves final stopped pending.",
+        "REPLACE EXACT \"Test: the second time does not block\" WITH A second invalid result ends in BLOCKED, never acceptance or a third run.",
+        "Run node --test test/pi/handback.test.mjs test/pi/settle.test.mjs and explicit live checks. Test detached correction with another pending run, out-of-order/grouped display, duplicate/missing/wrong structured receipt; provisional msg plus invalid/aborted/missing Counts or digest/wrong peer or generation cannot promote; explicit valid match can. Observe an actual root continuation and a new independent root request; abort/timeout must not continue."
+      ]
+    },
+    {
+      "id": "ohmybeads-te8",
+      "description": "Port applicable safety regressions without CC permission/Monitor/PowerShell/NotebookEdit parity; keep those branches unchanged. Run real P3.6 candidate exclusion and canaries with checked omb_write/omb_edit and real fenced peer shell; Master model shell unavailable, direct alternate close disabled, supported transport only.",
+      "acceptance_add": [
+        "REPLACE EXACT \"perm-rules has a pi-branch test\" WITH Document CC-only permissions; assert unsupported tool/extension paths are unavailable/diagnosed on the pinned profile, not implementation of a pi perm-rules branch.",
+        "Record P3-manual.md and explicit live tests for same-turn/nested/unknown batch, no-receipt timeout/error, actual concurrent candidate writers, authorized close and rejected alternate routes, effective shell/protected canaries, and child ack/async negative results."
+      ]
+    },
+    {
+      "id": "ohmybeads-93d",
+      "description": "Generate packages/roles with explicit OMB child extension/tool allowlists and trusted per-role soft runner turnBudget.maxTurns. No fixed role model in generated assets. Include real Mr.Fast Scout and Executor sets and explicit pinned foreground/background/revive routing. Resolve installed paths from the runtime package root.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Adapter applies model and budget to every launch (foreground, background, resume); turnBudget.maxTurns noted as a soft limit\" WITH Assert actual child model/thinking in real foreground/background/correction with distinct root, profile and prior child values; prove runner-applied soft budget for fresh launches and disclose no stock revival turn cap; refuse revival when exact model/thinking cannot be verified before dispatch.",
+        "Run node --test test/pi/agents.test.mjs test/pi/models.test.mjs and live installed launch evidence; confirm generation idempotence, no fixed model, and exact Standard Fast Scout/Executor tool exposure."
+      ]
+    },
+    {
+      "id": "ohmybeads-ots",
+      "description": "Use user-owned role -> default -> current actual root model and thinking; explicit empty role bypasses default. Adapter sends effective selection (even without a config override) and packaged per-role soft budget on fresh launches. Current selection takes precedence on revival, which refuses before dispatch when unsupported. No runner soft cap on stock revival; use a deadline for OMB receipt credit, not a process containment claim. CC aliases unchanged.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Test: order role => default => empty\" WITH Test role -> default -> actual root and explicit empty role bypassing default; do not let profile or previous child win.",
+        "REPLACE EXACT \"role => default => empty resolution with thinking suffix tested via captured launch input\" WITH Run node --test test/pi/models.test.mjs and installed launch evidence for real model/thinking across foreground, background and revival, and runner-applied budget on fresh launches. Include invalid/unavailable model and revoked/unsupported revival without fallback; test correction receipt timeout without claiming process termination.",
+        "Setup picker deferred; doctor validates the user-owned configuration."
+      ]
+    },
+    {
+      "id": "ohmybeads-wdh",
+      "description": "Generate pi skills using the exact OMB tools in C3, not CC pseudo APIs. Run bounded Mr.Fast Standard Scout -> Executor (optional Standard locks) and Turbo Executor only; no Fast done/accept/review powers or Mr.Beads gates.",
+      "acceptance_add": [
+        "Run node --test test/pi/skills.test.mjs and the installed Fast flow; assert no CC tool names/reference leakage, correct dispositions for setup, doctor, learner, external context, update, and idempotent generation."
+      ]
+    },
+    {
+      "id": "ohmybeads-vme",
+      "description": "Integrate master and mr-fast keyword skill context in the pi shell. Map or explicitly exclude setup, doctor, learner, external context, update and cancel on pi; unsupported paths give a clear capability diagnostic, never fall through to a CC Skill invocation. Maintain existing CC keyword routing.",
+      "acceptance_add": [
+        "Run node --test test/pi/skill-injection.test.mjs and npm test. Assert actual model context for omb and mr.fast, one explicit result for each secondary keyword, root-only cancel, and no CC-only instructions in pi context."
+      ]
+    },
+    {
+      "id": "ohmybeads-t21",
+      "description": "Manual-only operator /omb-supervise. Detached pinned private pi with exact evidence copies, prompt, report target, explicit resolved model/thinking, token governor, and pi.supervisor.timeoutSec (180 default, invalid explicit fails). Isolated entry, read/grep/find/ls for approved evidence and exact report-only writer, no MCP or model launch tool/relay/CC fork; gate/round automation inactive. Preserve CC behavior.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Tests for the buildArgv pi branch and isSupervisorChild with a pi command (fake host.spawn)\" WITH Verify pinned binary/argv, effective model/thinking, trusted launcher ownership/termination state, and protected evidence transfer in a real detached run.",
+        "REPLACE EXACT \"Without a proven spend cap, automatic Supervisor on pi is deferred (manual only) as an approved scope cut\" WITH Manual-only is the proposed release cut; record human yes/no at P0 before proceeding. Configured round/gate triggers launch nothing and never delay approval.",
+        "Run node --test test/pi/supervisor.test.mjs plus installed manual launch. Assert only scoped evidence/read tools, no MCP/model entry, report-only write, transcript preservation, token-boundary overshoot, BUDGET/TIMEOUT even with exit 0, FAILED for exit 0 without a complete report, and stale PID/token no-signal."
+      ]
+    },
+    {
+      "id": "ohmybeads-qrr",
+      "description": "Prepare the controlled installed profile and operator /omb-doctor; verify pinned versions and all canonical loaded entrypoints/paths, effective agent dir and project/global trust/settings, actual tools, fixed worker shell/prefix and Master shell unavailability. Reuse C4 private verified MCP connection or run the same bootstrap in a disposable approved scratch workspace. Setup model picker deferred; doctor validates user-owned pi.models.",
+      "acceptance_add": [
+        "S2 direct/model-codemode and setup-written pi config alternatives are not shipped; direct failed for restricted child and a second config would override/duplicate the sole extension-owned server. Guarded dispatch and startup init remain V1 proofs; assert workspace/authority receipts before protected dispatch, not pre-model prevention.",
+        "Run node --test test/pi/doctor.test.mjs and an installed probe: unknown extensions or ambient runner markers, direct MCP/config conflicts, wrong workspace/version/model, unfenced profile and Master shell availability refuse readiness with remediation. Report unsupported shell/external bypass rather than claiming protection."
+      ]
+    },
+    {
+      "id": "ohmybeads-nn6",
+      "description": "Document supported pinned profile, user-owned model config (setup picker deferred; doctor validates), separate test commands, operator-only /omb-supervise with pi.supervisor.timeoutSec, manual-only scope/cuts and unsupported profiles/hosts. Document detection-only child ack and after-effect drift, exclusive supported MCP close/no Master model shell, external bypass exclusions, and nonshipping native transport routes.",
+      "acceptance_add": [
+        "README/AGENTS Running on pi sections and docs checks pass. Describe Fast tool sets, operator privileges, no automatic Supervisor or dollar cap, and no CC permissions/Monitor/PowerShell/NotebookEdit parity."
+      ]
+    },
+    {
+      "id": "ohmybeads-1k9",
+      "description": "Produce live E2E on the installed pinned supported profile. Run successful Complex with 3 gates; exercise real Standard Fast Scout -> Executor and Turbo, without Mr.Beads gates. Repeat parallel/asynchronous/revival and failure cases, protected close/canaries and manual Supervisor; treat the setup/doctor/learner/external-context/update paths explicitly.",
+      "acceptance_add": [
+        "Record output and evidence for separate green npm test, npm run test:pi and explicit installed/live commands in E2E.md. Verify no new npm test discovery, validated receipt not display, no raw Master shell, async and crash failure matrix, ordinary authorized close and zero unauthorized receipts; require no outstanding supported-enforcement blockers."
+      ]
+    },
+    {
+      "id": "ohmybeads-0lz.1",
+      "description": "Preserve S9 as measured. Its old resume checklist wording is superseded: peer identity follows the stable child session; the runner handle (runId/index route) can rotate on revival and is generation-scoped (S6, S9). No tracker status change or spike rewrite.",
+      "acceptance_add": [
+        "REPLACE EXACT \"Resumed child keeps (runId, index) identity\" WITH Historical clarification: revival keeps the physical child session ID; the runner route can change and must be rebound. S9 is not proof of a preventive child barrier."
+      ]
+    }
+  ],
+  "create": [
+    {
+      "key": "N1",
+      "title": "Bind authenticated pi runner attempts and child acknowledgements",
+      "description": "Implement pi/extension/runner.ts on stock pinned pi-subagents 0.34.0 plus workflow.ts ledger and session_start acknowledgement. Gate supported dispatch and credit, not the stock runner pre-model start. Bind foreground before terminal completion using the preallocated private sessionDir/run-0/session.jsonl and child session_start. Verify exact runner correlation and generation, including the root epoch; use subagent:async-started and subagent:async-complete, not display. Use a fixture C4 bootstrap receipt or a transport-free readiness mode; N3 owns real transport and wms owns promotion.",
+      "acceptance": [
+        "Run node --test test/pi/workflow.test.mjs test/pi/events.test.mjs plus installed runner proof. Persist pending and prove a permitted checked call before foreground terminal using a fixture init receipt; reject wrong file/profile, duplicates and missing/stale ack. Test stable session, rotating handle, stale completion after same-session root rebind with new epoch and retained quarantine, no root deactivation on child exit, real detached correction and a second bound pending run; no first-model/preventive-barrier claim."
+      ],
+      "priority": 0,
+      "deps": [
+        "ohmybeads-0s8",
+        "N2"
+      ]
+    },
+    {
+      "key": "N2",
+      "title": "Build the cancellable pi guard, lease and durable recovery quarantine",
+      "description": "Implement C2/C6 cancellable guard helper and async cross-process workflow lease. Coordinator records durable external-dispatch intent before effect. Retain quarantine after crash/ambiguous timeout until authoritative receipt/outcome plus local teardown reconcile; never transfer authority by expiry/dead PID. Preserve CC lock/behavior.",
+      "acceptance": [
+        "Run node --test test/pi/guard.test.mjs. Kill helper and coordinator separately; with a delayed fixture effect, restart and race a competing process, assert no second dispatch or accepted credit until reconciliation and ordinary completed recovery; unknown outcomes stay blocked. GUARD_ERROR, rehash failure or timeout before dispatch produce zero receipts."
+      ],
+      "priority": 0,
+      "deps": [
+        "ohmybeads-ic3"
+      ]
+    },
+    {
+      "key": "N3",
+      "title": "Implement the single private guarded beads-village MCP transport",
+      "description": "One private OMB stdio MCP connection for each admitted pi participant/generation; beads-village 2.1.0. Non-model session_start bootstrapBeads with init-only permit after identity/workspace precheck, plus explicit disposable /omb-doctor probe. Checked model wrappers dispatch through the same connection. No native pi registration/config, user codemode, raw calls or batch. N3 owns delivery receipts, wpq records provisional state, wms promotes and inv authorizes close.",
+      "acceptance": [
+        "Run node --test test/pi/beads.test.mjs plus installed transport driver (independent of wms/inv): real init with the exact host permit, canonical workspace/authority receipts, zero pre-release non-bootstrap receipts, Turbo transport-free, disposable doctor/cleanup, Master-only claim and separate Worker reserve/DONE, partial grants, changed workspace and NOT_OWNER. A disposable transport fixture may stub final close authorization; V1 and downstream integration require the real guard and original Master connection.",
+        "Assert successful msg returns only a delivery receipt; N3 cannot promote any seat. Test zero real receipts for forged wrapper permits, unready connection and inner guard error. V1 and downstream wpq/wms/inv own integrated provisional-message promotion and governed close tests, not N3 acceptance."
+      ],
+      "priority": 0,
+      "deps": [
+        "N1"
+      ]
+    },
+    {
+      "key": "N4",
+      "title": "Probe pinned stock pi child and detached completion binding",
+      "description": "Tiny pre-gate disposable spike; no P1 or implementation dependencies. On pi 1.7.0 and pi-subagents 0.34.0, instrument child session_start and parent tool_result, subagent:async-started and subagent:async-complete. Foreground readiness uses the preallocated private sessionDir/run-0/session.jsonl, not the terminal tool_result. Verify controlled profile, the private non-model init seam using a fixture receipt, and exact pairing across foreground/background/correction. Document stdout/structured receipts, args and failure conditions; leave P0 pending if binding cannot be proved.",
+      "acceptance": [
+        "Record an S12 evidence file with runtime source/version/payload locators, exact parent/child/index/session correlation and deterministic test commands; prove a checked foreground sentinel before terminal result, wrong path denial, duplicate OMB refusal and no declared or callable intercom/contact_supervisor; exercise missing OMB (may run; zero authorized credit), no/incorrect acknowledgement, one detached correction with another bound pending run, duplicate/missing/wrong structured result and wait before presentation. Do not invent a runner barrier.",
+        "Capture actual child profile/model/thinking and fresh-launch soft budget. Run a matching same-session detached revival and a mismatch refusal; record the stock revival budget limitation. Show root raw runner absent from provider declarations but nested-callable only with the permit. Show where session_start can make non-model private SDK bootstrap, without adding native MCP, a hidden model/tool turn or a second transport. If any required binding is not achievable, return to P0 with evidence. Full private transport and guarded close stay V1 proofs."
+      ],
+      "priority": 1,
+      "deps": []
+    }
+  ],
+  "deps_add": [
+    {
+      "id": "ohmybeads-0lz.5",
+      "blocked_by": "ohmybeads-0lz.4"
+    },
+    {
+      "id": "ohmybeads-rv3",
+      "blocked_by": "ohmybeads-0s8"
+    },
+    {
+      "id": "ohmybeads-q1a",
+      "blocked_by": "N3"
+    },
+    {
+      "id": "ohmybeads-93d",
+      "blocked_by": "ohmybeads-rv3"
+    },
+    {
+      "id": "ohmybeads-93d",
+      "blocked_by": "N3"
+    },
+    {
+      "id": "ohmybeads-ots",
+      "blocked_by": "N1"
+    },
+    {
+      "id": "ohmybeads-wms",
+      "blocked_by": "ohmybeads-ots"
+    },
+    {
+      "id": "ohmybeads-fnf",
+      "blocked_by": "ohmybeads-93d"
+    },
+    {
+      "id": "ohmybeads-a8h",
+      "blocked_by": "ohmybeads-inv"
+    },
+    {
+      "id": "ohmybeads-t21",
+      "blocked_by": "ohmybeads-ots"
+    },
+    {
+      "id": "ohmybeads-qrr",
+      "blocked_by": "ohmybeads-rv3"
+    },
+    {
+      "id": "ohmybeads-1k9",
+      "blocked_by": "ohmybeads-nn6"
+    },
+    {
+      "id": "ohmybeads-p8w",
+      "blocked_by": "N4"
+    }
+  ],
+  "close_obsolete": []
+}
