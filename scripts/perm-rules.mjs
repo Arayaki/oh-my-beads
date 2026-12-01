@@ -76,6 +76,12 @@ export function matchBashPattern(pattern, text) {
 
 const SEP = new Set(["&", "|", ";", "\n", "(", ")", "{", "}"]);
 
+/** True when any settings file has a Bash deny or ask rule. */
+export function hasBashRules(projectDir, files) {
+  const r = bashRules(projectDir, files);
+  return r.deny.length + r.ask.length > 0;
+}
+
 /** Split on unquoted separators; return the pieces plus the bodies of `$(...)` and backticks (also inside double quotes). */
 function pieces(cmd, depth = 0) {
   const out = [];
@@ -151,6 +157,8 @@ function forms(piece) {
         if (x === "-v" || x === "-V") { if (first === "command") { k = w.length; break; } }
         if (x.startsWith("-") && x.length > 1) {
           if (first === "env" && (x === "-S" || x === "--split-string") && w[k + 1] !== undefined) { w = [first, ...words(w[k + 1]), ...w.slice(k + 2)]; k = 1; continue; } // the value is a command line
+          const att = first === "env" ? /^-[A-Za-z]*S(.+)$/s.exec(x) ?? /^--split-string=(.*)$/s.exec(x) : null; // `-S'rm x'`, `-iS'rm x'`, `--split-string='rm x'`
+          if (att) { w = [first, ...words(att[1]), ...w.slice(k + 1)]; k = 1; continue; }
           if (opts.has(x)) { k += 2; continue; }
           k++;
           continue;

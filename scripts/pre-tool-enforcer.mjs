@@ -45,7 +45,7 @@ import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } 
 import { gateCheck } from "./supervisor-launch.mjs";
 import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget, fenceEscapeLaunchers } from "./bash-beads.mjs";
 import { fenceTargets, probeFence, wrapFence } from "./fence.mjs";
-import { userBashVerdict } from "./perm-rules.mjs";
+import { userBashVerdict, hasBashRules } from "./perm-rules.mjs";
 
 // --- Role Restrictions ---
 // Canonical beads-village tool name. Incoming names are canonicalised with
@@ -60,6 +60,7 @@ function canonicalToolName(toolName) {
 // Only Master (main thread) closes, creates, assigns, defers or deletes beads (PR-01, RR2-08). Every Peer
 // role carries these in its deny list; runGates denies them for any subagent as a second layer.
 // #17: also `sync` (flushes and imports the JSONL) and `doctor` (may repair the database).
+const MAX_PEER_COMMAND = 1_000_000;
 const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer"), BV("sync"), BV("doctor")];
 
 const ROLE_RESTRICTIONS = {
@@ -519,11 +520,25 @@ function masterScopeCheck(data, toolName) {
   return { type: mode === "deny" ? "deny" : "warn", reason };
 }
 
-/** The OMB system root or its config.json when it exists and cannot be read or searched (EACCES, EPERM); a missing one is fine (the defaults). */
-function unreadableState() {
+/**
+ * r3-verify P1-1, r4-verify P1-1: the hook's state (config, session, reviews, hook health) lives under the OMB system root. A Peer that makes
+ * any of it unreadable (chmod, `setfacl`, `setxattr`) would switch every gate and the fence off, because an unreadable session reads as "no
+ * session". So an existing path that cannot be read is not "no session": the first one is returned as `{ path, why }`; a missing one (ENOENT)
+ * is the defaults or no session. Deny for a subagent (any tool), a warning for the main thread.
+ */
+function unreadableState(data) {
   const root = getSystemRoot();
-  for (const [p, mode] of [[root, FS.R_OK | FS.X_OK], [join(root, "config.json"), FS.R_OK]]) {
-    try { accessSync(p, mode); } catch (e) { if (e?.code === "EACCES" || e?.code === "EPERM") return p; }
+  try {
+    if (!statSync(root).isDirectory()) return { path: root, why: "exists but is not a directory" };
+  } catch (e) {
+    return e?.code === "EACCES" || e?.code === "EPERM" ? { path: root, why: "cannot be read" } : null; // ENOENT: nothing to read
+  }
+  const { projectRoot, stateDir } = resolveStateDir(data?.cwd || process.cwd(), data);
+  const rd = FS.R_OK, dir = FS.R_OK | FS.X_OK;
+  const checks = [[root, dir], [join(root, "config.json"), rd], [projectRoot, dir], [join(projectRoot, "session.json"), rd], [join(projectRoot, "sessions"), dir],
+    [stateDir, dir], [join(stateDir, "session.json"), rd], [join(stateDir, "reviews"), dir], [join(stateDir, "hook-health.json"), rd]];
+  for (const [p, mode] of checks) {
+    try { accessSync(p, mode); } catch (e) { if (e?.code === "EACCES" || e?.code === "EPERM") return { path: p, why: "cannot be read" }; }
   }
   return null;
 }
@@ -594,17 +609,36 @@ process.stdin.on("end", () => {
   const rawToolName = data.tool_name ?? "";
   const toolName = canonicalToolName(rawToolName);
 
-  // r3-verify P1-1: the hook's state (session, config) lives under the OMB system root. A Peer that made it unreadable (chmod 000) would
-  // switch every gate and the fence off, because an unreadable session reads as "no session". Fail closed for a subagent's shell call.
-  if (isShellTool(toolName) && data.agent_id && process.env.OMB_SUPERVISOR_RUN !== "1") {
-    const bad = unreadableState();
+  let pendingWarn = null;
+
+  // r4-verify P1-1: state that exists and cannot be read is never "no session". A subagent's call (every tool, not only shell) is refused with the
+  // path; the main thread (Master) gets a warning line only.
+  if (process.env.OMB_SUPERVISOR_RUN !== "1") {
+    let bad = null;
+    try { bad = unreadableState(data); } catch { /* a hook bug (a non-string cwd) is not a permission problem: the existing hook-error path decides */ }
     if (bad) {
-      emitDecision("block", `FENCE: ${bad} exists but cannot be read, so the hook cannot tell which gates and fence apply; a subagent's shell call is refused until it is fixed (chmod u+rx on the directory, u+r on config.json)`);
-      return;
+      const msg = `${bad.path} ${bad.why}, so the hook cannot tell which gates and fence apply (an unreadable session reads as none)`;
+      if (data.agent_id) {
+        emitDecision("block", `FENCE: ${msg}; a subagent's call is refused until it is fixed (chmod u+rx on the directory, u+r on the file; check \`getfacl\`)`);
+        return;
+      }
+      pendingWarn = `STATE: ${msg}; the gates may be off. Fix the permissions (chmod, getfacl) before closing beads.`;
     }
   }
 
-  let pendingWarn = null;
+  // r4-verify P3-2: a subagent's shell command over 1 MB is not tokenised (the hook has 5 s; a timeout blocks the call anyway).
+  if (isShellTool(toolName) && data.agent_id && process.env.OMB_SUPERVISOR_RUN !== "1") {
+    const len = String(extractBashCommand(data) ?? "").length;
+    if (len > MAX_PEER_COMMAND) {
+      const reason = `SIZE: a subagent's shell command of ${len} characters is over the ${MAX_PEER_COMMAND} limit the hook can check in time; write the data to a file with the Write tool`;
+      if (hasBashRules(process.env.CLAUDE_PROJECT_DIR || data.cwd || process.cwd())) { // the user has Bash rules: ask, since the command cannot be read against them
+        process.stdout.write(JSON.stringify({ continue: true, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `[oh-my-beads] ${reason}` } }));
+        return;
+      }
+      emitDecision("block", reason);
+      return;
+    }
+  }
 
   // --- Bash safety checks (all roles, always active; Monitor runs the same shell) ---
   if (isShellTool(toolName)) {

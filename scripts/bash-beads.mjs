@@ -683,11 +683,17 @@ function execClass(b, toks, i, out, depth, ctx) {
     for (let k = 0; k < args.length; k++) {
       const x = args[k];
       if (x === "--") { if (!haveE && args[k + 1] !== undefined) scripts.push(args[k + 1]); break; }
-      if (/^--expression=/.test(x)) { scripts.push(x.slice(13)); haveE = true; continue; }
-      if (x === "--expression") { if (args[k + 1] !== undefined) scripts.push(args[++k]); haveE = true; continue; }
+      const lo = /^--([a-z-]+)(?:=([\s\S]*))?$/.exec(x); // GNU sed takes any unambiguous prefix of a long option: --e, --expr=, --fi
+      if (lo && "expression".startsWith(lo[1])) { if (lo[2] !== undefined) scripts.push(lo[2]); else if (args[k + 1] !== undefined) scripts.push(args[++k]); haveE = true; continue; }
       if (/^-[A-Za-z]*e$/.test(x)) { if (args[k + 1] !== undefined) scripts.push(args[++k]); haveE = true; continue; }
       if (/^-[A-Za-z]*e./.test(x) && !/^-[A-Za-z]*[fl]/.test(x)) { scripts.push(x.replace(/^-[A-Za-z]*?e/, "")); haveE = true; continue; }
-      if (/^-[A-Za-z]*f$/.test(x) || x === "--file") { haveE = true; k++; continue; }
+      // r4-verify P2-1: a script file (`-f s.sed`, `--file=s.sed`, `--fi s.sed`, `-nf s.sed`) may hold an `e` command and is not read here: deny on doubt.
+      if (/^-[A-Za-z]*f.*$/.test(x) && !/^--/.test(x) || (lo && "file".startsWith(lo[1]))) {
+        out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true });
+        haveE = true;
+        if (lo ? lo[2] === undefined : /^-[A-Za-z]*f$/.test(x)) k++;
+        continue;
+      }
       if (x.startsWith("-")) continue;
       if (!haveE) { scripts.push(x); haveE = true; } // the first word that is not an option is the script
     }

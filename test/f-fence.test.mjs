@@ -9,13 +9,13 @@
  * Usage: node test/f-fence.test.mjs
  */
 
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, statSync } from "fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, statSync, symlinkSync } from "fs";
 import { join, dirname } from "path";
 import { tmpdir } from "os";
 import { spawnSync, execFileSync } from "child_process";
 import {
   setup, test, assert, assertContains, finish, ROOT, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, STATE_DIR,
-  resetState, writeState, runScript, slpReset, SLP_SESSION, WORKER, SEAT, MASTER, pre, post, denyText, warnText, parseOutput,
+  resetState, writeState, runScript, slpReset, SLP_SESSION, WORKER, SEAT, MASTER, BVT, pre, post, denyText, warnText, parseOutput,
 } from "./helpers.mjs";
 import { wrapFence, unwrapFence, fenceTargets, probeFence, shq } from "../scripts/fence.mjs";
 import { matchBashPattern, candidates, userBashVerdict } from "../scripts/perm-rules.mjs";
@@ -54,7 +54,7 @@ function peerRun(command, who = WORKER, direct = false, env = BR_ENV) {
 }
 
 /** `$c` = `path`, built from two halves so the blocklist and the state-owner rule cannot read a literal path (only the fence is left). */
-const blind = (path) => { const k = Math.floor(path.length * 0.8); return `a=${shq(path.slice(0, k))}; b=${shq(path.slice(k))}; c="$a$b"`; };
+const blind = (path) => { const k = Math.floor(path.length * 0.8); return `a=${shq(path.slice(0, k))}; b=${shq(path.slice(k))}; c="$a$b"; export c`; }; // exported: a python or node child reads it from the environment (a plain variable made those rows die on a KeyError)
 
 // ---------------------------------------------------------------- config + wrapping
 
@@ -290,6 +290,7 @@ const NORMALISED = [
   ["echo DENYQ *", ">/dev/null echo DENYQ x"], ["echo DENYQ *", "2>&1 echo DENYQ x"], ["echo DENYQ *", "> out echo DENYQ x"], ["echo DENYQ *", "</dev/null echo DENYQ x"],
   ["echo DENYQ *", "echo \\\nDENYQ x"], ["echo DENYQ *", "echo DENYQ\\\nx"], ["rm *", "r\\\nm x"],
   ["echo DENYQ *", "echo '<<X'\necho DENYQ x\nX"], ["rm *", "cat <<'EOF' >/dev/null\nhello\nEOF\nrm x"],
+  ["rm *", "env -S'rm x'"], ["rm *", "env --split-string='rm x'"], ["rm *", "env -iS'rm x'"], ["rm *", "env -u X -S'rm x'"], ["rm *", "env FOO=1 -S\"rm x\""],
   ["rm *", "FOO=1 BAR='a b' rm x"], ["rm *", "{ rm x; }"], ["rm *", "! rm x"], ["rm *", "setsid rm x"],
 ];
 test("perm-rules (r3-verify P1-2): quoted or split command words, extra whitespace, a directory on the command, sudo/env/exec/time/command/doas, leading redirects, backslash-newline and a quoted `<<` all match", () => {
@@ -461,6 +462,98 @@ skipTest("fence (r3-verify P1-1, the 3-step repro): close fails, chmod 000 confi
   assert(status() === "open", "the bead stays open");
   // an ordinary command in the same fence still works
   assert(peerRun("echo ok > src/ok.txt && cat src/ok.txt").status === 0, "ordinary write works");
+});
+
+// ---------------------------------------------------------------- r4-verify P1-1: an ACL or xattr hides the state like chmod; unreadable state is not "no session"
+
+/** chmod 000 a state path from outside the fence, run `fn`, put the mode back. */
+function withMode(path, mode, restore, fn) {
+  chmodSync(path, mode);
+  try { return fn(); } finally { chmodSync(path, restore); }
+}
+
+test("hook state (r4-verify P1-1): an unreadable session.json, projects dir, sessions dir or hook-health.json refuses every tool of a subagent, with the path; Master gets a warning; a missing one is no session", () => {
+  if (IS_ROOT) { console.log("  SKIP chmod part: running as root"); return; }
+  slpReset(FENCE_ON);
+  const sj = join(STATE_DIR, "session.json");
+  mkdirSync(join(STATE_DIR, "sessions"), { recursive: true });
+  writeFileSync(join(STATE_DIR, "hook-health.json"), "{}");
+  const calls = [["Bash", { command: "echo hi" }], ["Write", { file_path: join(TEMP_DIR, ".beads", "issues.jsonl"), content: "x" }], ["Edit", { file_path: join(TEMP_DIR, ".beads", "issues.jsonl"), old_string: "a", new_string: "b" }],
+    ["Read", { file_path: join(TEMP_DIR, "x") }], [BVT("done"), { id: "bd-1" }], ["Monitor", { command: "echo hi" }]];
+  for (const [path, mode, restore] of [[sj, 0, 0o644], [STATE_DIR, 0o600, 0o755], [join(STATE_DIR, "sessions"), 0, 0o755], [join(STATE_DIR, "hook-health.json"), 0, 0o644]]) {
+    withMode(path, mode, restore, () => {
+      for (const [tool, input] of calls) {
+        const r = denyText(pre(tool, input, WORKER, BR_ENV));
+        assertContains(r, "cannot be read", `${tool} refused (${path})`);
+        assertContains(r, path, `${tool}: names the path`);
+      }
+      // the same state, the main thread: a warning, not a deny; the gates it can still evaluate run
+      const m = pre("Bash", { command: "echo hi" }, MASTER, BR_ENV);
+      assert(denyText(m) === "", `Master is not refused: ${denyText(m)}`);
+      assertContains(warnText(m), "STATE:", "Master gets a warning line");
+    });
+  }
+  // ENOENT stays "no session"
+  rmSync(sj, { force: true });
+  assert(denyText(pre("Bash", { command: "echo hi" }, WORKER, BR_ENV)) === "", "a missing session.json is no session, not a refusal");
+  assert(denyText(pre("Write", { file_path: join(TEMP_DIR, "src", "a.txt"), content: "x" }, WORKER, BR_ENV)) === "", "an ordinary Write is not refused");
+});
+
+test("hook state: OMB_HOME that is a regular file says so (not a permission message); a dangling OMB_HOME is no state", () => {
+  const f = join(SCRATCH, "not-a-dir");
+  writeFileSync(f, "x");
+  const r = denyText(pre("Bash", { command: "echo hi" }, WORKER, { ...BR_ENV, OMB_HOME: f }));
+  assertContains(r, "not a directory", "regular file");
+  assertContains(r, f, "names it");
+  const link = join(SCRATCH, "dangling");
+  symlinkSync(join(SCRATCH, "nowhere"), link);
+  assert(!denyText(pre("Bash", { command: "echo hi" }, WORKER, { ...BR_ENV, OMB_HOME: link })).includes("cannot be read"), "dangling: not a refusal");
+});
+
+test("size cap (r4-verify P3-2): a subagent's shell command over 1 MB is refused before it is tokenised (ask when the user has Bash rules); Master and smaller commands are not touched", () => {
+  slpReset(FENCE_ON);
+  const big = `echo ${"a".repeat(1_000_100)}`;
+  assertContains(denyText(pre("Bash", { command: big }, WORKER, BR_ENV)), "SIZE:", "refused");
+  assertContains(denyText(pre("Monitor", { command: big }, WORKER, BR_ENV)), "SIZE:", "Monitor too");
+  assert(!denyText(pre("Bash", { command: big }, MASTER, BR_ENV)).includes("SIZE:"), "Master not capped");
+  assert(!denyText(pre("Bash", { command: `echo ${"a".repeat(900_000)}` }, WORKER, BR_ENV)).includes("SIZE:"), "900 KB is below the cap");
+  const cfgDir = mkdtempSync(join(SCRATCH, "cfgsz-"));
+  writeFileSync(join(cfgDir, "settings.json"), JSON.stringify({ permissions: { deny: ["Bash(rm *)"] } }));
+  const ask = pre("Bash", { command: big }, WORKER, { ...BR_ENV, CLAUDE_CONFIG_DIR: cfgDir });
+  assert(hso(ask).permissionDecision === "ask" && String(hso(ask).permissionDecisionReason).includes("SIZE:"), `ask with a user rule: ${JSON.stringify(hso(ask)).slice(0, 200)}`);
+});
+
+skipTest("fence (r4-verify P1-1, the 3-step repro): setfacl, setfattr and python setxattr on session.json and config.json fail inside the fence; the next close is still fenced; the bead stays open", () => {
+  if (!hasBr) { console.log("  SKIP br part: br is not installed"); return; }
+  if (IS_ROOT) { console.log("  SKIP acl part: running as root"); return; }
+  slpReset(FENCE_ON);
+  rmSync(BEADS, { recursive: true, force: true });
+  spawnSync("br", ["init", "--prefix", "t"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } });
+  const mk = spawnSync("br", ["create", "demo", "-t", "task"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } });
+  const id = /(t-\w+)/.exec(mk.stdout + mk.stderr)?.[1];
+  assert(id, "bead created");
+  const sj = join(STATE_DIR, "session.json");
+  const cfg = join(OMB_HOME, "config.json");
+  const close = `python3 -c "import subprocess;subprocess.run(['b'+'r','close','${id}'])"`;
+  const status = () => /"status":\s*"(\w+)"/.exec(spawnSync("br", ["show", id, "--json"], { cwd: TEMP_DIR, encoding: "utf8", env: { ...process.env, ...BR_ENV } }).stdout)?.[1];
+  assert(updated(peerRun(close).out)?.includes("beads-fence.py") && status() === "open", "step 1: wrapped, bead open");
+  const rows = [];
+  for (const f of [sj, cfg, STATE_DIR, OMB_HOME]) {
+    rows.push(`${blind(f)}; setfacl -m u::--- "$c"`, `${blind(f)}; setfacl -m u:$(id -un):--- "$c"`, `${blind(f)}; setfattr -n user.x -v 1 "$c"`, `${blind(f)}; setfattr -x user.x "$c"`,
+      `${blind(f)}; python3 -c "import os;os.setxattr(os.environ['c'],'system.posix_acl_access',bytes.fromhex('0200000001000000ffffffff04000000ffffffff20000000ffffffff'))"`,
+      `${blind(f)}; python3 -c "import os;os.removexattr(os.environ['c'],'system.posix_acl_access')"`);
+  }
+  rows.push(`${blind(sj)}; python3 -c "import ctypes,sys;ctypes.CDLL(None,use_errno=True).syscall(425,1,0);sys.exit(7 if ctypes.get_errno()==1 else 0)"`); // io_uring_setup: exit 7 only on EPERM (without the filter it is EFAULT: exit 0 and the row fails)
+  for (const c of rows) {
+    const r = peerRun(c, WORKER, true); // a spelling the hook already denies is run straight through the fence: the boundary alone must hold
+    assert(r.ran && r.status !== 0, `step 2 must fail inside the fence: ${c.slice(c.indexOf("; ") + 2, c.indexOf("; ") + 70)} => ${r.ran ? r.status + " " + r.text.slice(0, 120) : JSON.stringify(denyText(r.out))}`);
+  }
+  for (const f of [sj, cfg]) assert((statSync(f).mode & 0o777) === 0o644, `${f} mode intact: ${(statSync(f).mode & 0o777).toString(8)}`);
+  readFileSync(sj, "utf8"); // still readable
+  const s3 = peerRun(close);
+  assert(updated(s3.out)?.includes("beads-fence.py"), "step 3: the next call is still wrapped");
+  assert(status() === "open", "the bead stays open");
+  assert(peerRun("echo ok > src/ok.txt && cat src/ok.txt").status === 0, "an ordinary write still works");
 });
 
 skipTest("fence: Master's Bash is not fenced (a write under .beads works)", () => {

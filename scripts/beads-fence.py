@@ -98,12 +98,16 @@ class SockFprog(ctypes.Structure):
     _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(SockFilter))]
 
 
-# chmod/chown family: Landlock has no right for them, so a denied file can still be made unreadable (`chmod 000 config.json`), and the
-# hook falls back to `fence: off` (r3-verify P1-1). seccomp turns them into EPERM. Syscall numbers per architecture.
+# chmod/chown/xattr family: Landlock has no right for them, so a denied file can still be made unreadable: `chmod 000 config.json`, or a POSIX
+# ACL (`setfacl -m u::--- session.json` is `setxattr("system.posix_acl_access")`) that rewrites the owner bits. The hook then reads "no config" or
+# "no session" and runs the next call unfenced (r3-verify P1-1, r4-verify P1-1). seccomp turns them into EPERM. io_uring_setup: io_uring has
+# setxattr and chmod-like ops of its own. Syscall numbers per architecture.
 AUDIT_X86_64, AUDIT_AARCH64 = 0xC000003E, 0xC00000B7
 CHMOD_FAMILY = {
-    AUDIT_X86_64: [90, 91, 92, 93, 94, 260, 268, 452],  # chmod fchmod chown fchown lchown fchownat fchmodat fchmodat2
-    AUDIT_AARCH64: [52, 53, 54, 55, 452],  # fchmod fchmodat fchownat fchown fchmodat2
+    # chmod fchmod chown fchown lchown | fchownat fchmodat fchmodat2 | setxattr lsetxattr fsetxattr removexattr lremovexattr fremovexattr | io_uring_setup setxattrat removexattrat
+    AUDIT_X86_64: [90, 91, 92, 93, 94, 260, 268, 452, 188, 189, 190, 197, 198, 199, 425, 463, 466],
+    # fchmod fchmodat fchownat fchown | fchmodat2 | setxattr lsetxattr fsetxattr removexattr lremovexattr fremovexattr | io_uring_setup setxattrat removexattrat
+    AUDIT_AARCH64: [52, 53, 54, 55, 452, 5, 6, 7, 14, 15, 16, 425, 463, 466],
 }
 
 
@@ -113,9 +117,10 @@ def machine_audit_arch():
 
 
 def deny_chmod_family():
-    """Install a seccomp filter: chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat return EPERM. no_new_privs is set.
+    """Install a seccomp filter: chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat, the setxattr and removexattr families (also setxattrat)
+    and io_uring_setup return EPERM. no_new_privs is set.
     shortcut: x86-64 and arm64 only (a 32-bit or x32 process gets EPERM for every syscall); elsewhere (or when the kernel has no seccomp filter) the hook's own check (unreadable state = deny) is the guard.
-    Cost: a fenced shell cannot `chmod +x` either, and `npm install` / `git checkout` of an executable file fail; use the Write tool and `git update-index --chmod=+x`."""
+    Cost: a fenced shell cannot `chmod +x` either, and `npm install` / `git checkout` of an executable file fail (use the Write tool and `git update-index --chmod=+x`); it cannot set extended attributes or ACLs (`cp -a`, `tar --xattrs`, `setfacl`, `rsync -X` fail); a program that needs io_uring falls back or fails."""
     arch = machine_audit_arch()
     if arch is None:
         return False

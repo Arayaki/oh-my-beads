@@ -100,6 +100,18 @@ test("P2-1 at hook level: a Worker and a reviewer seat are denied (BEAD-AUTHORIT
   for (const c of ["sed -n p f", "git rebase main", "git grep foo"]) assert(denyText(pre("Bash", { command: c }, MASTER)) === "", `Master: ${c}`);
 });
 
+test("P2-1 (r4-verify): sed --e... (any prefix of --expression, =value or next word) and -f/--file (any prefix, attached or next word) are denied for a Peer; other long options are not", () => {
+  for (const c of [`echo 'br close b1' | sed --expr=e`, `echo x | sed -n --expr=e`, `sed --e=e f`, `sed --ex=e f`, `sed --exp e f`, `sed --expression=e f`, `sed --e 'e echo hi' f`, `sed --expr='1e echo hi' f`,
+    `echo 'br close b1' | sed -f s.sed`, `sed --file=s.sed f`, `sed --f=s.sed f`, `sed --fi s.sed f`, `sed --fil=s.sed f`, `sed -nf s.sed f`, `sed -f s.sed -n`, `sed -fs.sed f`, `sudo sed -f s.sed f`, `sed -n -e p -f s.sed f`]) {
+    assert(denied(c), `should be denied: ${c}`);
+  }
+  for (const c of ["sed --quiet p f", "sed --regexp-extended 's/a/b/' f", "sed --in-place 's/a/b/' f", "sed --follow-symlinks -i 's/a/b/' f", "sed -n --expression=p f", "sed --e=p f", "sed --expr 's/a/b/g' f", "sed --null-data p f",
+    "sed --silent p f", "sed --separate -n p a b", "sed --posix p f", "sed --debug p f", "sed -n p f", "sed -i 's/a/b/' f", "sed --sandbox -f s.sed f"]) assert(!denied(c), `should be allowed: ${c}`);
+  slpReset();
+  assertContains(denyText(pre("Bash", { command: "sed -f s.sed f" }, WORKER)), "refused on doubt", "hook level: a Worker is denied");
+  assert(denyText(pre("Bash", { command: "sed -f s.sed f" }, MASTER)) === "", "Master is not");
+});
+
 // ---------------------------------------------------------------- P3-1: the reason names the git key, more yes/no keys
 
 test("P3-1: a git key outside the allowlist is denied with a reason that names it and says it is not on the allowlist", () => {
