@@ -9,7 +9,7 @@
  */
 
 import { join } from "path";
-import { readFileSync, readdirSync, statSync, rmSync, mkdirSync } from "fs";
+import { readFileSync, writeFileSync, readdirSync, statSync, rmSync, mkdirSync } from "fs";
 import { spawnSync } from "child_process";
 import {
   ROOT, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, STATE_DIR, setup, writeState, parseOutput,
@@ -224,6 +224,24 @@ test("row 24: a FIFO as session.json, hook-health.json or config.json is `cannot
 test("row 24: a Peer cannot create a FIFO or device node under the hook state (mkfifo, mknod are write verbs for the state-owner guard)", () => {
   slpReset();
   for (const cmd of [`mkfifo ${STATE_DIR}/hook-health.json`, `mknod ${STATE_DIR}/reviews/bd-1.json p`]) assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), "STATE-OWNER", cmd);
+});
+
+// ---------------------------------------------------------------- row 23: STATE warning for a state file that does not parse
+
+test("row 23: session-start prints a STATE: line when config.json or session.json exists but does not parse; nothing for a missing or valid file", () => {
+  const ctx = () => parseOutput(runHook("session-start.mjs", { source: "startup", session_id: undefined }).stdout)?.hookSpecificOutput?.additionalContext || "";
+  slpReset();
+  assert(!/STATE: /.test(ctx().replace(/OMB-STATE: /g, "")), "valid files: no STATE line");
+  rmSync(join(STATE_DIR, "session.json"), { force: true });
+  assert(!/(^|\n)STATE: /.test(ctx()), "missing session.json: no STATE line");
+  writeFileSync(join(OMB_HOME, "config.json"), '{"enforce": {"fence": "on",}}');
+  writeFileSync(join(STATE_DIR, "session.json"), '{"active": tru');
+  const t = ctx();
+  assert(/(^|\n)STATE: .*config\.json does not parse as JSON/.test(t), `config line in: ${t.slice(0, 300)}`);
+  assert(/(^|\n)STATE: .*session\.json does not parse as JSON/.test(t), "session line");
+  assertContains(t, "gates off", "says what it means");
+  slpReset();
+  assert(!/(^|\n)STATE: /.test(ctx()), "fixed: gone");
 });
 
 finish();
