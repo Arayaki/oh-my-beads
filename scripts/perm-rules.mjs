@@ -136,6 +136,8 @@ const WRAPPER_OPTS = {
   setsid: new Set(), ionice: new Set(["-c", "-n", "-p", "-P", "-u"]), xargs: new Set(),
 };
 
+const envSplitWords = (v) => words(v.replace(/\\_/g, " "));
+
 /** Strip leading redirections, assignments, shell keywords, a directory on the command word and wrappers; every intermediate form is a candidate. */
 function forms(piece) {
   const out = new Set();
@@ -156,9 +158,12 @@ function forms(piece) {
         if (x === "--") { k++; break; }
         if (x === "-v" || x === "-V") { if (first === "command") { k = w.length; break; } }
         if (x.startsWith("-") && x.length > 1) {
-          if (first === "env" && (x === "-S" || x === "--split-string") && w[k + 1] !== undefined) { w = [first, ...words(w[k + 1]), ...w.slice(k + 2)]; k = 1; continue; } // the value is a command line
-          const att = first === "env" ? /^-[A-Za-z]*S(.+)$/s.exec(x) ?? /^--split-string=(.*)$/s.exec(x) : null; // `-S'rm x'`, `-iS'rm x'`, `--split-string='rm x'`
-          if (att) { w = [first, ...words(att[1]), ...w.slice(k + 1)]; k = 1; continue; }
+          // The -S value is a command line; env reads `\_` in it as a blank. GNU env takes any prefix of --split-string (`--s`, `--split`, `--split-str`), in `--s=VALUE` or `--s VALUE` form.
+          const long = first === "env" ? /^--(s[a-z-]*)(?:=(.*))?$/s.exec(x) : null;
+          const isLong = !!long && "split-string".startsWith(long[1]);
+          if (first === "env" && (x === "-S" || (isLong && long[2] === undefined)) && w[k + 1] !== undefined) { w = [first, ...envSplitWords(w[k + 1]), ...w.slice(k + 2)]; k = 1; continue; }
+          const att = first === "env" ? /^-[A-Za-z]*S(.+)$/s.exec(x) ?? (isLong && long[2] !== undefined ? [x, long[2]] : null) : null; // `-S'rm x'`, `-iS'rm x'`, `--split-string='rm x'`, `--s='rm x'`
+          if (att) { w = [first, ...envSplitWords(att[1]), ...w.slice(k + 1)]; k = 1; continue; }
           if (opts.has(x)) { k += 2; continue; }
           k++;
           continue;

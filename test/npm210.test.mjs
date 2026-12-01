@@ -129,4 +129,26 @@ test("P3-3: Architect and Worker text says reserve paths start at a literal dire
   }
 });
 
+// ---------------------------------------------------------------- row 20: sed -l / --line-length takes a value
+
+const BAD_SED = ["sed -l 5 e f", "sed --l 5 e f", "sed --li 5 e f", "sed --line 5 e f", "sed --line-length 5 e f", "sed -nl 5 e f", "sed -n -l 5 e f", "sed -l5 e f", "sed --line-length=5 e f", "sed --l=5 e f",
+  "sed -nl5 e f", "sed -e e f", "sed -nle e"];
+const OK_SED = ["sed -l 5 p f", "sed --line-length=5 p f", "sed --l 5 p f", "sed -nl 5 p f", "sed -n p f", "sed -l 5 -e p f", "sed -n 's/a/b/' f"];
+
+test("row 20: sed -l N / --line-length N (any prefix, any cluster ending in l) takes the next word as a value, so `e` is the script and the Peer is denied", () => {
+  slpReset();
+  for (const cmd of BAD_SED) assertContains(denyText(pre("Bash", { command: cmd }, WORKER)), "BEAD-AUTHORITY", cmd);
+  for (const cmd of OK_SED) assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `allowed: ${cmd}`);
+});
+
+// ---------------------------------------------------------------- row 22: perm-rules env -S spellings
+
+const perm = await import(join(SCRIPTS_DIR, "perm-rules.mjs"));
+test("row 22: a user rule `Bash(rm *)` matches env -S through any prefix of --split-string and through `\\_` in the value", () => {
+  const hit = (cmd) => perm.candidates(cmd).some((t) => perm.matchBashPattern("rm *", t));
+  for (const cmd of ["env --s='rm x'", "env --sp='rm x'", "env --split='rm x'", "env --split-str='rm x'", "env --s 'rm x'", "env --split 'rm x'", "env --split-string 'rm x'", "env --split-string='rm x'",
+    "env -S'rm\\_x'", "env -S 'rm\\_x'", "env --s='rm\\_x'", "env -iS'rm x'", "env -u X --s='rm x'"]) assert(hit(cmd), `should match: ${cmd}`);
+  for (const cmd of ["env --sa='rm x'", "env --split-stringx='rm x'", "env FOO=1 echo rm", "env --s='echo rm x'"]) assert(!hit(cmd), `should not match: ${cmd}`);
+});
+
 finish();

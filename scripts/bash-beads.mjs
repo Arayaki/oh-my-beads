@@ -685,14 +685,26 @@ function execClass(b, toks, i, out, depth, ctx) {
       if (x === "--") { if (!haveE && args[k + 1] !== undefined) scripts.push(args[k + 1]); break; }
       const lo = /^--([a-z-]+)(?:=([\s\S]*))?$/.exec(x); // GNU sed takes any unambiguous prefix of a long option: --e, --expr=, --fi
       if (lo && "expression".startsWith(lo[1])) { if (lo[2] !== undefined) scripts.push(lo[2]); else if (args[k + 1] !== undefined) scripts.push(args[++k]); haveE = true; continue; }
-      if (/^-[A-Za-z]*e$/.test(x)) { if (args[k + 1] !== undefined) scripts.push(args[++k]); haveE = true; continue; }
-      if (/^-[A-Za-z]*e./.test(x) && !/^-[A-Za-z]*[fl]/.test(x)) { scripts.push(x.replace(/^-[A-Za-z]*?e/, "")); haveE = true; continue; }
-      // r4-verify P2-1: a script file (`-f s.sed`, `--file=s.sed`, `--fi s.sed`, `-nf s.sed`) may hold an `e` command and is not read here: deny on doubt.
-      if (/^-[A-Za-z]*f.*$/.test(x) && !/^--/.test(x) || (lo && "file".startsWith(lo[1]))) {
+      // r5-verify row 20: `--line-length N` (any prefix, `--l` too) takes the next word as its value, so that word is not the script: `sed --l 5 e f` runs `e`.
+      if (lo && "line-length".startsWith(lo[1])) { if (lo[2] === undefined) k++; continue; }
+      // r4-verify P2-1: a script file (`--file=s.sed`, `--fi s.sed`) may hold an `e` command and is not read here: deny on doubt.
+      if (lo && "file".startsWith(lo[1])) {
         out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true });
         haveE = true;
-        if (lo ? lo[2] === undefined : /^-[A-Za-z]*f$/.test(x)) k++;
+        if (lo[2] === undefined) k++;
         continue;
+      }
+      // A short cluster (`-n`, `-nes/x/y/e`, `-nl 5`, `-nf s.sed`): the first of e, f, l takes the rest of the cluster as its value, or the next word when
+      // the rest is empty. e: a script. f: a script file, deny on doubt. l: a line length, not the script.
+      if (/^-[A-Za-z]/.test(x) && !x.startsWith("--")) {
+        const at = x.search(/[efl]/);
+        if (at > 0) {
+          const c = x[at], rest = x.slice(at + 1);
+          const value = rest || (args[k + 1] !== undefined ? args[++k] : undefined);
+          if (c === "e") { if (value !== undefined) scripts.push(value); haveE = true; }
+          else if (c === "f") { out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); haveE = true; }
+          continue;
+        }
       }
       if (x.startsWith("-")) continue;
       if (!haveE) { scripts.push(x); haveE = true; } // the first word that is not an option is the script
