@@ -649,7 +649,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── plugin.json                     # Plugin manifest
 │   └── marketplace.json                # Marketplace registry entry
 ├── package.json                        # npm package metadata
-├── .mcp.json                           # MCP server config: the Arayaki fork of beads-village from GitHub, pinned to a commit (needs npx, git, python3 3.10+, br)
+├── .mcp.json                           # MCP server config: beads-village from the npm registry, pinned to 2.1.0 (needs npx, python3 3.10+, br)
 ├── agents/                             # Agent role definitions
 │   ├── master.md                       # Master Orchestrator agent
 │   ├── scout.md                        # Scout (requirements) agent
@@ -755,7 +755,7 @@ OhMyBeads/                              # Plugin root (git repo)
 │   ├── g4-bash-guard.test.mjs         # Bash guard structure: N1-N7, git config allowlist, stdin redirects, env prefixes, speed (32)
 │   ├── e-enforcer.test.mjs            # Peer PowerShell, Peer file-tool paths, N8 keyword, F4 state-bridge `ignored` (11)
 │   ├── f-fence.test.mjs               # Fence, `onFailure: block`, manifest hosts, Stop-hook audit, launcher deny, fence targets (OMB_HOME, plugin, ~/.claude), the user's Bash permission rules, normalised spellings, chmod/ACL/xattr and unreadable-state fail-closed, size cap (39)
-│   ├── r2-int.test.mjs                # Pinned fork `.mcp.json`, session-start warning, `mcp-probe.mjs`, hook crash blocks (7)
+│   ├── r2-int.test.mjs                # Pinned `.mcp.json` (beads-village@2.1.0), session-start warning, `mcp-probe.mjs`, hook crash blocks (7)
 │   └── r3-fix.test.mjs                # PR #5 fix round: `sed`/`git` runners, git-key deny reason and yes/no keys, D-Bus launchers, `run-all` skip count, abbreviated git exec options, `sed e`, Supervisor `git -C`, `sed --e...`/`-f` (12)
 ├── .oh-my-beads/                       # Project workspace (committed to repo)
 │   ├── priority-context.md             # Critical context loaded every session (max 500 chars)

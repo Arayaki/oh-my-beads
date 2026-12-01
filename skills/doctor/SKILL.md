@@ -91,9 +91,9 @@ mcp__plugin_oh-my-beads_beads-village__status()
 2. Run /reload-plugins
 3. Run the start probe (`initialize` + `tools/list`, 30 s timeout; `--version` is not a check, the server prints nothing for it):
    node "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-probe.mjs" --timeout 30
-   Expect `"ok":true`, server `beads-village` and a tools count. The server is the Arayaki fork of beads-village, fetched from GitHub
-   and pinned to a commit in `.mcp.json`: it needs `npx`, `git`, `python3` 3.10+, `br` and access to `github.com` and
-   `codeload.github.com`. On `"ok":false` show `reason` and name the missing program or host.
+   Expect `"ok":true`, server `beads-village` and a tools count. The server is the `beads-village` npm package, pinned to an
+   exact version in `.mcp.json`: it needs `npx`, `python3` 3.10+, `br` and access to `registry.npmjs.org`.
+   On `"ok":false` show `reason` and name the missing program or host.
 ```
 
 ### Step A4: Check Environment Switches
@@ -205,7 +205,7 @@ at the project root and `~/.claude.json`.
   `mcp__.*beads.*`; the done gate and bead-authority checks do not run for it".
 
 **Fix to tell the user:** rename the server so the name contains `beads`. Remove the entry (`claude mcp remove <name>`, or
-delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y github:Arayaki/mcp-beads-village#<commit>`, copy the pinned commit from the plugin's `.mcp.json`, or the
+delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y beads-village@<version>`, copy the pinned version from the plugin's `.mcp.json`, or the
 `mcpServers` key in `.mcp.json`), or use the plugin's own server. Then run `/reload-plugins` and rerun 'doctor omb'.
 Do not edit the plugin's `hooks/hooks.json` in the plugin cache: an update overwrites it.
 

@@ -19,29 +19,33 @@ const SCRATCH = mkdtempSync(join(tmpdir(), "omb-r2-"));
 
 // ---------------------------------------------------------------- the pinned fork
 
-test(".mcp.json runs the fork pinned to a full commit under the server key beads-village", () => {
+test(".mcp.json runs the npm package pinned to an exact version under the server key beads-village, with BEADS_WS", () => {
   const m = JSON.parse(read(".mcp.json")).mcpServers;
   assert(Object.keys(m).join() === "beads-village", "server key stays beads-village (tool names and hook matchers)");
   assert(m["beads-village"].command === "npx", "npx");
-  assert(/^github:Arayaki\/mcp-beads-village#[0-9a-f]{40}$/.test(m["beads-village"].args[1]) && m["beads-village"].args[0] === "-y", JSON.stringify(m["beads-village"].args));
+  assert(JSON.stringify(m["beads-village"].args) === JSON.stringify(["-y", "beads-village@2.1.0"]), JSON.stringify(m["beads-village"].args));
+  assert(/^beads-village@\d+\.\d+\.\d+$/.test(m["beads-village"].args[1]), "exact version, no range, no tag");
+  assert(m["beads-village"].env?.BEADS_WS === "${CLAUDE_PROJECT_DIR}", "BEADS_WS is the variable the server reads");
+  assert(!("BEADS_WORKING_DIR" in (m["beads-village"].env || {})), "the dead BEADS_WORKING_DIR is gone");
 });
 
-test("plugin.json network.hosts names npm and the two GitHub hosts the pin is fetched from", () => {
+test("plugin.json network.hosts names npm only: the package no longer comes from GitHub", () => {
   const h = JSON.parse(read(".claude-plugin", "plugin.json")).network?.hosts || [];
-  for (const host of ["registry.npmjs.org", "github.com", "codeload.github.com"]) assert(h.includes(host), `${host} in ${JSON.stringify(h)}`);
+  assert(JSON.stringify(h) === JSON.stringify(["registry.npmjs.org"]), JSON.stringify(h));
 });
 
-test("session-start: names the fork and the missing program; silent when npx, git, python3 and br exist", () => {
+test("session-start: names the package and the missing program; silent when npx, python3 and br exist (git is not needed)", () => {
   const bin = join(SCRATCH, "bin");
   mkdirSync(bin);
   symlinkSync(spawnSync("which", ["which"], { encoding: "utf8" }).stdout.trim(), join(bin, "which"));
   const ctx = () => parseOutput(runScript("session-start.mjs", { cwd: TEMP_DIR, source: "startup", session_id: "r2" }, { PATH: bin }).output)?.hookSpecificOutput?.additionalContext || "";
   const warn = ctx();
-  assertContains(warn, "Arayaki/mcp-beads-village", "names the fork");
-  for (const p of ["npx", "git", "python3", "br"]) assertContains(warn, p, `names ${p}`);
+  assertContains(warn, "npm package beads-village", "names the package");
+  for (const p of ["npx", "python3", "br"]) assertContains(warn, p, `names ${p}`);
+  assertNotContains(warn, "git", "git is not a requirement of the npm package");
   assertNotContains(warn, "npm install -g", "no advice for the unpinned npm package");
-  for (const p of ["npx", "git", "python3", "br"]) symlinkSync("/bin/true", join(bin, p));
-  assertNotContains(ctx(), "mcp-beads-village", "silent when all four exist");
+  for (const p of ["npx", "python3", "br"]) symlinkSync("/bin/true", join(bin, p));
+  assertNotContains(ctx(), "beads-village MCP", "silent when npx, python3 and br exist (no git)");
 });
 
 // ---------------------------------------------------------------- the start probe (scripts/mcp-probe.mjs)
@@ -82,16 +86,20 @@ test("mcp-probe: a server that cannot start, exits at once or hangs gives ok:fal
   assert(hang.code === 1 && hang.json.reason.includes("no answer within 1 s"), JSON.stringify(hang));
 });
 
-test("doctor, setup and README name the pinned fork and the initialize probe, not `--version`", () => {
+test("doctor, setup and README name the pinned package and the initialize probe, not `--version`", () => {
   for (const f of [["skills", "doctor", "SKILL.md"], ["skills", "setup", "SKILL.md"]]) {
     const s = read(...f);
     assertContains(s, "mcp-probe.mjs", `${f.join("/")} runs the probe`);
     assertNotContains(s, "beads-village --version", `${f.join("/")} has no --version check`);
-    assertNotContains(s, "npx -y beads-village", `${f.join("/")} names no unpinned npm package`);
+    assert(!/npx -y beads-village(?!@)/.test(s), `${f.join("/")} names no unpinned npm package`);
+    assertNotContains(s, "github.com", `${f.join("/")} needs no GitHub host`);
+    assertNotContains(s, "29 tools", `${f.join("/")} prints the probe's tool count, not a number`);
   }
   const r = read("README.md");
-  assertContains(r, "from GitHub, pinned to a commit; needs git, python3 3.10+, br", "README fork line");
-  assertNotContains(r, "from the npm registry", "README no longer says npm registry");
+  assertContains(r, "npx -y beads-village@2.1.0", "README pin");
+  assertContains(r, "pinned to an exact version; needs python3 3.10+, br", "README package line");
+  assertNotContains(r, "codeload.github.com", "README names no GitHub host for the server");
+  assertNotContains(r, "BEADS_WORKING_DIR", "README names BEADS_WS");
 });
 
 // ---------------------------------------------------------------- P2-3: onFailure "block"

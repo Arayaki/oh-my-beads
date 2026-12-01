@@ -130,13 +130,13 @@ function checkNodeVersion() {
 }
 
 /**
- * Check what the beads-village MCP server needs to start. `.mcp.json` runs the Arayaki fork from GitHub, pinned to a commit
- * (`npx -y github:Arayaki/mcp-beads-village#<sha>`): npx fetches it with git and runs it with python3 (3.10+), and its
+ * Check what the beads-village MCP server needs to start. `.mcp.json` runs the npm package pinned to an exact version
+ * (`npx -y beads-village@<version>`): npx fetches it from the registry and runs it with python3 (3.10+), and its
  * tools call `br`. The server itself is not started here (a cold start takes seconds); `doctor omb` runs the real probe.
  * Returns a warning string or null.
  */
 function checkBeadsVillage() {
-  const missing = ["npx", "git", "python3", "br"].filter((bin) => {
+  const missing = ["npx", "python3", "br"].filter((bin) => {
     try {
       execFileSync("which", [bin], { stdio: "ignore", timeout: 2000 });
       return false;
@@ -145,7 +145,7 @@ function checkBeadsVillage() {
     }
   });
   if (!missing.length) return null;
-  return `[WARNING] beads-village MCP (Arayaki/mcp-beads-village, pinned to a commit) needs ${missing.join(", ")} on PATH and it is missing. Task tracking (beads_village tools) will be unavailable. It needs npx, git, python3 3.10+ and br; run 'doctor omb'.`;
+  return `[WARNING] beads-village MCP (npm package beads-village, pinned to an exact version) needs ${missing.join(", ")} on PATH and it is missing. Task tracking (beads_village tools) will be unavailable. It needs npx, python3 3.10+ and br; run 'doctor omb'.`;
 }
 
 /**

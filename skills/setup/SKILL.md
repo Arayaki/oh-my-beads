@@ -108,14 +108,14 @@ SessionStart hook ran.
 
 ### A4. Check beads-village Availability
 
-The plugin starts the server with `npx -y github:Arayaki/mcp-beads-village#<commit>` (the commit is pinned in `.mcp.json`). npx fetches it from GitHub with git and runs it with python3 (3.10+); its tools call `br`. `--version` is not a check: the server has no flag handling and prints nothing. Run the start probe, it sends `initialize` and `tools/list` and prints one JSON line:
+The plugin starts the server with `npx -y beads-village@<version>` (the exact version is pinned in `.mcp.json`). npx fetches it from the npm registry and runs it with python3 (3.10+); its tools call `br`. `--version` is not a check: the server has no flag handling and prints nothing. Run the start probe, it sends `initialize` and `tools/list` and prints one JSON line:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-probe.mjs" --timeout 30
 ```
 
-**If it prints `"ok":true`** (server name `beads-village`, a tools count): CHECK beads-village ... PASS (pinned fork starts, N tools)
-**If it prints `"ok":false`:** CHECK beads-village ... MISSING (the `reason` field names the cause; the usual ones are no `git`, no `python3` 3.10+, no `br`, or no access to `github.com` / `codeload.github.com`)
+**If it prints `"ok":true`** (server name `beads-village`, a tools count): CHECK beads-village ... PASS (pinned package starts, N tools)
+**If it prints `"ok":false`:** CHECK beads-village ... MISSING (the `reason` field names the cause; the usual ones are no `python3` 3.10+, no `br`, or no access to `registry.npmjs.org`)
 
 ### A5. Check beads-village Server Registration
 
@@ -226,7 +226,7 @@ Present all results:
 | A1 | Node.js                | PASS    | v22.22.0                      |
 | A2 | Plugin loaded          | PASS    | oh-my-beads@oh-my-beads v1.3.0 |
 | A3 | Hooks                  | PASS    | loaded by plugin              |
-| A4 | beads-village (fork)   | PASS    | pinned fork starts, 29 tools  |
+| A4 | beads-village          | PASS    | pinned package starts, tools=<probe> |
 | A5 | MCP registration       | PASS    | plugin:oh-my-beads:beads-village |
 | A6 | beads_village MCP      | OFFLINE | Server not responding         |
 | A7 | Runtime dirs           | PASS    | ~/.oh-my-beads/ exists        |
@@ -258,9 +258,9 @@ Execute only for items that are MISSING or PARTIAL from Phase A.
 
 **Only if A4 was MISSING.**
 
-The plugin launches beads-village through `npx -y github:Arayaki/mcp-beads-village#<commit>`; a global install is not used.
-Tell the user the server did not start and show the `reason` of the probe. Suggest installing the missing program (`git`, `python3` 3.10+, `br`),
-or checking network/proxy access to `github.com` and `codeload.github.com`, then running the probe (A4) again. Report: SKIP beads-village ... user to resolve.
+The plugin launches beads-village through `npx -y beads-village@<version>`; a global install is not used.
+Tell the user the server did not start and show the `reason` of the probe. Suggest installing the missing program (`python3` 3.10+, `br`),
+or checking network/proxy access to `registry.npmjs.org`, then running the probe (A4) again. Report: SKIP beads-village ... user to resolve.
 
 ### B2. Remove Duplicate Project-Level beads-village Server
 

@@ -5,12 +5,12 @@
  * send `initialize` and `tools/list` over stdio, print ONE JSON line and exit.
  *
  *   node mcp-probe.mjs [--mcp-json <file>] [--timeout <seconds, default 30>]
- *   {"ok":true,"server":"beads-village","version":"1.6.5","protocol":"...","tools":29}
+ *   {"ok":true,"server":"beads-village","version":"<x.y.z>","protocol":"...","tools":<n>}
  *   {"ok":false,"reason":"..."}                      exit 1
  *
- * ok needs serverInfo.name === "beads-village" and a non-empty tools/list. `--version` is not a start check: the pinned fork
+ * ok needs serverInfo.name === "beads-village" and a non-empty tools/list. `--version` is not a start check: the server
  * has no flag handling, so it exits 0 and prints nothing. The probe starts the server in its own working directory (cwd) and
- * kills it afterwards. The package comes from GitHub (`.mcp.json`), so the machine needs npx, git, python3 3.10+ and br.
+ * kills it afterwards. The package comes from the npm registry (`.mcp.json`), so the machine needs npx, python3 3.10+ and br.
  */
 
 import { readFileSync } from "fs";

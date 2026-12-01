@@ -336,7 +336,7 @@ Run tests: `npm test` (runs every `test/*.test.mjs` and `test/run-tests.mjs` in 
 - Enforcer (`e-enforcer.test.mjs`): Peer PowerShell, Peer file-tool paths, N8 `skip ahead to omb`, F4 state-bridge `ignored`
 - Fence (`f-fence.test.mjs`): fence rewrite and deny, Landlock/bwrap backends (a file is bound too), fence targets (all of `OMB_HOME`, plugin root, `~/.claude`, `.mcp.json`, `.claude/settings*.json`), the user's Bash deny/ask rules (`perm-rules.mjs`), `onFailure: block`, manifest hosts, doctor A13, Stop-hook audit, launcher deny (`fenceEscapeLaunchers`, no skip path)
 - PR #5 fix rounds (`r3-fix.test.mjs`; the last pass also adds fence chmod/config fail-closed, rule normalisation, abbreviated git exec options, `sed e`, Supervisor `git -C`; the third pass adds ACL/xattr/io_uring seccomp, refusal of unreadable state for a subagent, `sed --e...`/`-f`, `env -S'..'`, a 1 MB command cap): `sed e` and `git rebase -x`/`bisect run`/`submodule foreach`/`filter-branch`/`difftool -x`/`--upload-pack` are scanned as command lines, git-key deny reason, yes/no keys, `busctl`/`gdbus`/`dbus-send` launchers, `run-all` skipped count
-- Integration (`r2-int.test.mjs`): pinned fork `.mcp.json`, session-start warning for a missing `npx`/`git`/`python3`/`br`, `mcp-probe.mjs`, hook crash on a Bash call is blocked with the cause named
+- Integration (`r2-int.test.mjs`): pinned `.mcp.json` (beads-village@2.1.0), session-start warning for a missing `npx`/`python3`/`br`, `mcp-probe.mjs`, hook crash on a Bash call is blocked with the cause named
 
 ### Adding a New Agent
 

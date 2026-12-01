@@ -632,9 +632,9 @@ test("hooks.json: the PreToolUse entry for Bash|Monitor and the beads tools has 
   assert(files.hooks[0].onFailure === undefined, "no onFailure on Write/Edit");
 });
 
-test("plugin.json declares the network hosts of the beads-village server (npm, and GitHub for the pinned fork)", () => {
+test("plugin.json declares the network hosts of the beads-village server (npm only)", () => {
   const p = JSON.parse(readFileSync(join(ROOT, ".claude-plugin", "plugin.json"), "utf8"));
-  assert(Array.isArray(p.network?.hosts) && p.network.hosts.includes("registry.npmjs.org") && p.network.hosts.includes("github.com") && p.network.hosts.includes("codeload.github.com"), JSON.stringify(p.network));
+  assert(Array.isArray(p.network?.hosts) && p.network.hosts.includes("registry.npmjs.org") && !p.network.hosts.includes("github.com") && !p.network.hosts.includes("codeload.github.com"), JSON.stringify(p.network));
 });
 
 test("session-start: with enforce.fence on it says whether the fence can start", () => {
