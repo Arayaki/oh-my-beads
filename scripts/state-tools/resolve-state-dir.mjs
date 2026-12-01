@@ -15,6 +15,7 @@
 import { join } from "path";
 import { mkdirSync, existsSync, readFileSync } from "fs";
 import { createHash } from "crypto";
+import { isRegularFile } from "../helpers.mjs";
 import { homedir } from "os";
 
 // --- Path helpers ---
@@ -136,7 +137,7 @@ export function hasLegacyState(baseDir) {
  */
 export function readJsonSafe(filePath) {
   try {
-    if (!existsSync(filePath)) return null;
+    if (!isRegularFile(filePath)) return null;
     return JSON.parse(readFileSync(filePath, "utf8"));
   } catch {
     return null;

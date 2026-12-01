@@ -43,6 +43,7 @@ inform later ones.
 - Every major decision states its `Strongest-Counterargument` and `Reversal-Conditions`.
 - Honor locked decisions. D1, D2... are constraints, not suggestions.
 - File scope isolation. No two beads should modify the same file when possible.
+- Reserve paths start at a literal directory (`src/auth/*.ts`, `src/auth/jwt.ts`, `README.md`). beads-village 2.x refuses `**/*.py`, `**` and `*/x` as "whole workspace"; list the files or start the glob at a directory.
 - Real dependencies only. Don't serialize work that can be parallel.
 - No code. Workers implement. Architect plans.
 - Phase-at-a-time. Create beads only for the current phase, not the entire feature.

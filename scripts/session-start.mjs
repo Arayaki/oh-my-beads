@@ -25,7 +25,7 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { execFileSync } from "child_process";
 import { getSystemRoot, getProjectStateRoot, resolveHandoffsDir, ensureRuntimeDirs, readJsonSafe } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, hookOutput as _hookOutput } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, hookOutput as _hookOutput, isRegularFile } from "./helpers.mjs";
 import { loadMemory, needsRescan, rescan, saveMemory, formatSummary } from "./project-memory.mjs";
 import { loadConfig, DEFAULT_MODELS } from "./config.mjs";
 import { fenceTargets, probeFence } from "./fence.mjs";
@@ -130,13 +130,13 @@ function checkNodeVersion() {
 }
 
 /**
- * Check what the beads-village MCP server needs to start. `.mcp.json` runs the Arayaki fork from GitHub, pinned to a commit
- * (`npx -y github:Arayaki/mcp-beads-village#<sha>`): npx fetches it with git and runs it with python3 (3.10+), and its
+ * Check what the beads-village MCP server needs to start. `.mcp.json` runs the npm package pinned to an exact version
+ * (`npx -y beads-village@<version>`): npx fetches it from the registry and runs it with python3 (3.10+), and its
  * tools call `br`. The server itself is not started here (a cold start takes seconds); `doctor omb` runs the real probe.
  * Returns a warning string or null.
  */
 function checkBeadsVillage() {
-  const missing = ["npx", "git", "python3", "br"].filter((bin) => {
+  const missing = ["npx", "python3", "br"].filter((bin) => {
     try {
       execFileSync("which", [bin], { stdio: "ignore", timeout: 2000 });
       return false;
@@ -145,7 +145,27 @@ function checkBeadsVillage() {
     }
   });
   if (!missing.length) return null;
-  return `[WARNING] beads-village MCP (Arayaki/mcp-beads-village, pinned to a commit) needs ${missing.join(", ")} on PATH and it is missing. Task tracking (beads_village tools) will be unavailable. It needs npx, git, python3 3.10+ and br; run 'doctor omb'.`;
+  return `[WARNING] beads-village MCP (npm package beads-village, pinned to an exact version) needs ${missing.join(", ")} on PATH and it is missing. Task tracking (beads_village tools) will be unavailable. It needs npx, python3 3.10+ and br; run 'doctor omb'.`;
+}
+
+/**
+ * Row 23: `config.json` and `session.json` that exist but do not parse read as "use the defaults" (fence off) and "no session" (gates off) in every
+ * hook. A Peer cannot cause that inside the fence; an owner typo or a half-written file can. Master sees it here, on every session start.
+ * A missing file is normal and says nothing. Returns one `STATE:` line per damaged file.
+ */
+function checkStateFiles(files) {
+  const out = [];
+  for (const f of new Set(files)) {
+    let why = null;
+    try {
+      if (existsSync(f)) {
+        if (!isRegularFile(f)) why = "is not a regular file";
+        else { const raw = readFileSync(f, "utf8"); JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw); }
+      }
+    } catch { why = "does not parse as JSON"; }
+    if (why) out.push(`STATE: ${f} ${why}, so the hooks read it as missing (config: the defaults, fence off; session: no session, gates off). Fix or delete it before closing beads.`);
+  }
+  return out;
 }
 
 /**
@@ -232,7 +252,7 @@ process.stdin.on("end", () => {
   // Load priority context (project-level, committed to repo)
   try {
     const priorityContextPath = join(cwd, ".oh-my-beads", "priority-context.md");
-    if (existsSync(priorityContextPath)) {
+    if (isRegularFile(priorityContextPath)) {
       const raw = readFileSync(priorityContextPath, "utf8").trim();
       if (raw.length > 0) {
         // Cap at 500 chars as per spec
@@ -245,7 +265,7 @@ process.stdin.on("end", () => {
   // Load working memory — last 5 entries (project-level, committed to repo)
   try {
     const wmPath = join(cwd, ".oh-my-beads", "history", "working-memory.md");
-    if (existsSync(wmPath)) {
+    if (isRegularFile(wmPath)) {
       const raw = readFileSync(wmPath, "utf8").trim();
       if (raw.length > 0) {
         // Split entries by separator lines (entries start with \n---\n<timestamp>)
@@ -303,6 +323,7 @@ process.stdin.on("end", () => {
     );
   }
   parts.push(`Modes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'`);
+  try { parts.push(...checkStateFiles([join(getSystemRoot(), "config.json"), join(projectStateRoot, "session.json"), STATE_FILE])); } catch { /* best effort */ }
 
   // Inject model config overrides if custom config exists
   try {

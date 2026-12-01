@@ -91,9 +91,9 @@ mcp__plugin_oh-my-beads_beads-village__status()
 2. Run /reload-plugins
 3. Run the start probe (`initialize` + `tools/list`, 30 s timeout; `--version` is not a check, the server prints nothing for it):
    node "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-probe.mjs" --timeout 30
-   Expect `"ok":true`, server `beads-village` and a tools count. The server is the Arayaki fork of beads-village, fetched from GitHub
-   and pinned to a commit in `.mcp.json`: it needs `npx`, `git`, `python3` 3.10+, `br` and access to `github.com` and
-   `codeload.github.com`. On `"ok":false` show `reason` and name the missing program or host.
+   Expect `"ok":true`, server `beads-village` and a tools count. The server is the `beads-village` npm package, pinned to an
+   exact version in `.mcp.json`: it needs `npx`, `python3` 3.10+, `br` and access to `registry.npmjs.org`.
+   On `"ok":false` show `reason` and name the missing program or host.
 ```
 
 ### Step A4: Check Environment Switches
@@ -205,7 +205,7 @@ at the project root and `~/.claude.json`.
   `mcp__.*beads.*`; the done gate and bead-authority checks do not run for it".
 
 **Fix to tell the user:** rename the server so the name contains `beads`. Remove the entry (`claude mcp remove <name>`, or
-delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y github:Arayaki/mcp-beads-village#<commit>`, copy the pinned commit from the plugin's `.mcp.json`, or the
+delete it from `.mcp.json`) and add it back as `beads-village` (`claude mcp add beads-village -- npx -y beads-village@<version>`, copy the pinned version from the plugin's `.mcp.json`, or the
 `mcpServers` key in `.mcp.json`), or use the plugin's own server. Then run `/reload-plugins` and rerun 'doctor omb'.
 Do not edit the plugin's `hooks/hooks.json` in the plugin cache: an update overwrites it.
 
@@ -331,6 +331,18 @@ seen) and `facts` (a list).
 (3) the plugin hooks did not load (Step A2). Ask Master to send `[REVIEW-PLAN] <id>` for the open beads and review them before
 the next `done()`, fix the cause, then restart the session so the counter begins again. Setting `enforce.doneGate` to `deny` in
 `~/.oh-my-beads/config.json` does not help while the gate is blind.
+
+### Step B7: Resumed Session (`NOT_OWNER`)
+
+beads-village 2.x lets only the agent that claimed a bead call `done` or `update` on it, and the agent id changes at every MCP server start
+(`--continue`, `/reload-plugins`, a reconnect). If the user reports `NOT_OWNER` from `done()`:
+
+1. Call `mcp__plugin_oh-my-beads_beads-village__reclaim()` (or `mcp__beads-village__reclaim()` on the legacy server). It lists each claim as `stale` or `fresh`
+   and takes the ones it may.
+2. After `reclaim()` took the bead, `done()` works again with the usual `[ACCEPT]`.
+3. If the claim is `fresh` (`can_reclaim: false`), tell the user to wait until it turns stale or to decide; do not close the bead with `br close` or `batch`.
+
+`.mcp.json` sets no fixed `BEADS_AGENT` (a shared id would also hide the Supervisor's relay in `inbox`). Report: INFO resume ... reclaim() then done().
 
 ---
 

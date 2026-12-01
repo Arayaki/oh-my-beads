@@ -64,7 +64,7 @@ serialize work unnecessarily.
 
 **All messages MUST use `thread` keyed to bead ID, and `to="all"`.** Worker completion reports, blocker
 alerts, review plans, seat verdicts and Master verdicts MUST include `thread="bd-N"` (the bead ID) so that
-conversation threads per bead are preserved. The orchestrator uses `inbox(thread="bd-N")`
+conversation threads per bead are preserved. The orchestrator uses `inbox(thread="bd-N", all=true)`
 to retrieve all messages related to a specific bead. Global broadcasts (swarm-wide) use
 no thread or a feature-level thread. Only the subjects in `${CLAUDE_SKILL_DIR}/references/message-templates.md` are used.
 </HARD-GATE>
@@ -169,7 +169,7 @@ This is the core orchestrator phase. The swarm is live; now manage it.
 Check beads_village inbox and bead status when an event arrives (a Worker or seat message, a finished Worker, a gate), not on a timer:
 
 ```
-mcp__beads-village__inbox(unread=true)         # check for worker messages
+mcp__beads-village__inbox(unread=true, all=true)         # check for worker messages
 mcp__beads-village__ls(status="in_progress")   # active work
 mcp__beads-village__ls(status="ready")         # available work
 mcp__beads-village__reservations()             # file lock state (includes mode/region)
@@ -197,7 +197,7 @@ When a Worker reports `[DONE] <bead-id>`, run the per-bead flow in Phase 6 of th
    )
    ```
    Do not name the Worker or state an expected verdict.
-4. Collect `[APPROVE] <id>` / `[FINDINGS] <id>` with `inbox(thread="<id>")`, rule on each finding, then record
+4. Collect `[APPROVE] <id>` / `[FINDINGS] <id>` with `inbox(thread="<id>", all=true)`, rule on each finding, then record
    `[ACCEPT] <id>` (candidate quoted, `Seats-Returned:` filled) and call
    `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")`. `P1 > 0` from any seat forbids `[ACCEPT]`.
 5. On findings that need a fix: send `[CHANGES_REQUESTED] <id>`, then resume the existing Worker with
@@ -213,7 +213,7 @@ When a Worker reports `[DONE] <bead-id>`, run the per-bead flow in Phase 6 of th
 
 When a Peer reports `[BLOCKED] <bead-id>` (body: `Missing:`, `Evidence:`, `Decision-Needed:`), `[REOPEN_REQUEST] <bead-id>` or `[DEPENDENCY_REQUEST] <bead-id>`:
 
-1. Check the thread for context: `mcp__beads-village__inbox(thread="<bead-id>")`
+1. Check the thread for context: `mcp__beads-village__inbox(thread="<bead-id>", all=true)`
 2. Assess severity:
    - **File conflict** → see File Conflict Resolution below
    - **Dependency not met** → check graph, may be a timing issue
@@ -321,7 +321,7 @@ Worker-2 reserves with `mode="shared", region="function listProducts lines 80-14
 Both proceed concurrently — different regions, no conflict.
 Worker-3 completes bd-4, sends `msg(subj="[DONE] bd-4", thread="bd-4")`.
 Orchestrator sends `[REVIEW-PLAN] bd-4` (R1, `Seats: reviewer`), reads the frozen candidate, spawns the reviewer seat,
-reads `[APPROVE] bd-4` via `inbox(thread="bd-4")`, sends `[ACCEPT] bd-4`, calls `done(id="bd-4", msg="ACCEPT sha256:...")`.
+reads `[APPROVE] bd-4` via `inbox(thread="bd-4", all=true)`, sends `[ACCEPT] bd-4`, calls `done(id="bd-4", msg="ACCEPT sha256:...")`.
 Why good: Shared locks with regions enable concurrent edits. Threaded messaging
 keeps per-bead conversations organized. Orchestrator tends without writing code.
 </Good>
@@ -377,7 +377,7 @@ The `reserve` parameter is `region` (not `region_hint`).
 All per-bead messages use `thread="bd-N"`:
 - Worker → all: `msg(subj="[DONE] bd-5", to="all", thread="bd-5")`
 - Master → all: `msg(subj="[ACCEPT] bd-5", to="all", thread="bd-5")`
-- Orchestrator retrieves bead context: `inbox(thread="bd-5")`
+- Orchestrator retrieves bead context: `inbox(thread="bd-5", all=true)`
 
 Swarm-wide broadcasts (no thread):
 - `msg(subj="[OVERSEER] ...", to="all", global=true)` — no thread, applies to all
@@ -408,7 +408,7 @@ Swarm-wide broadcasts (no thread):
 When resuming from a checkpoint:
 
 1. Read `.oh-my-beads/handoffs/swarming-checkpoint.md`
-2. Check `mcp__beads-village__inbox(unread=true)` for messages during pause
+2. Check `mcp__beads-village__inbox(unread=true, all=true)` for messages during pause
 3. Check bead state: `mcp__beads-village__ls(status="open")` + `ls(status="in_progress")`
 4. Check `mcp__beads-village__reservations()` for stale locks
 5. Resume monitoring loop from Phase 4

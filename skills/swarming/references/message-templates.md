@@ -8,7 +8,7 @@ through this shared messaging system.
 **Routing rule:** `to="all"` always (the server matches `to` to a reader's agent id, and every reader has a different id, so a role name would not arrive).
 Routing is by `thread` and the subject label. Hooks never read `to`.
 **Threading rule:** All per-bead messages MUST include `thread="<id>"` (the bead ID).
-Swarm-wide broadcasts use no thread. This enables `inbox(thread="<id>")` to retrieve
+Swarm-wide broadcasts use no thread. This enables `inbox(thread="<id>", all=true)` to retrieve
 the full conversation history for any bead.
 
 ---
@@ -198,5 +198,6 @@ mcp__beads-village__msg(subj="[ROUND-CLOSE] <slug> <k>", body="Phase: <n>\nIs-Fi
 | `[OVERSEER]` | (none) | Swarm-wide correction or pause |
 | `[ROUND-REVIEW]`, `[ROUND-CLOSE]` | (none) | Phase-wide |
 
-Use `inbox(thread="<id>")` to retrieve the full conversation history for any bead.
-Use `inbox(unread=true)` to check for new messages across all threads.
+Use `inbox(thread="<id>", all=true)` to retrieve the full conversation history for any bead.
+Use `inbox(unread=true, all=true)` to check for new messages across all threads.
+`all=true` is required: since beads-village 2.0 `inbox` hides the caller's own messages, and every subagent shares Master's MCP server (one agent id), so without it a Worker's or seat's message is not shown.

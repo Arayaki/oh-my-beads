@@ -60,8 +60,18 @@ function canonicalToolName(toolName) {
 // Only Master (main thread) closes, creates, assigns, defers or deletes beads (PR-01, RR2-08). Every Peer
 // role carries these in its deny list; runGates denies them for any subagent as a second layer.
 // #17: also `sync` (flushes and imports the JSONL) and `doctor` (may repair the database).
-const MAX_PEER_COMMAND = 1_000_000;
-const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer"), BV("sync"), BV("doctor")];
+// Row 21: 200,000 (was 1,000,000). Measured on the hook, a worst shape (`env -S -S ` repeated) takes about 0.43 s at 200,000 and 2.0 s at 1,000,000, with
+// fence on and user rules about 0.9 s: the old cap left no margin under the 5 s hook limit on a slower host. A real command is far below it; big data goes through Write.
+const MAX_PEER_COMMAND = 200_000;
+// beads-village 2.x: `reclaim` takes a claim from another agent and `update` rewrites a bead (plan, notes, acceptance), so both are Master-only too.
+const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer"), BV("sync"), BV("doctor"), BV("reclaim"), BV("update")];
+// `batch` (2.x) runs other tools inside one call, so none of the per-tool gates below would see them: no caller may use it in an active
+// Mr.Beads session (no OMB skill or agent names it).
+const BATCH = BV("batch");
+// A subagent may call only these beads-village tools (2.1.0 lists 30, 34 with `bv`). Anything else, known or added by a later release, is refused until it is
+// listed here: a new tool must not start out open. The role tables narrow this further (Scout: no claim or reserve, Worker: no graph ...).
+const PEER_BV_ALLOW = new Set(["init", "ls", "show", "find", "resume", "claim", "reserve", "release", "reservations", "msg", "inbox", "search_messages",
+  "ack_message", "status", "search", "stale", "changelog", "graph", "bv_insights", "bv_plan", "bv_priority", "bv_diff"].map(BV));
 
 const ROLE_RESTRICTIONS = {
   master: {
@@ -282,7 +292,7 @@ const MASTER_BASH_DENY_SUBS = new Set(["close", "done", "delete"]);
 // RR2-01: tested per segment (split first), not by one regex with a `[^...]*` tail from every occurrence (quadratic).
 const STATE_BRIDGE_WRITE_SEG_RE = /\b(?:write|clear)\b/;
 const stateBridgeWrite = (command) => command.split(/[\n;&|]/).some((seg) => seg.includes("state-bridge.cjs") && STATE_BRIDGE_WRITE_SEG_RE.test(seg));
-const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
+const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|touch|chmod|mkfifo|mknod|sed\s+-[a-z]*i|node|python3?|perl|ruby)\b/;
 // RR2-06: `.beads` (the bead database) is Master-only for a Peer; reads stay allowed.
 const BEADS_PATH_RE = /\.beads(?![\w-])/;
 const BEADS_BASH_WRITE_RE = /\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset|clean)\b/;
@@ -313,7 +323,7 @@ function runGates(data, rawToolName, toolName) {
   if (!ctx.beads) {
     // B1: warn only, never deny (a project that does not use Mr.Beads must keep working). Parsed only for a switched-off session.
     if (ctx.switchedOff) {
-      const write = MASTER_ONLY.includes(toolName)
+      const write = MASTER_ONLY.includes(toolName) || toolName === BATCH
         || (isShellTool(toolName) && beadCliCalls(extractBashCommand(data), { cwd: ctx.cwd }).some((c) => !isBeadRead(c)));
       if (write) return { type: "warn", reason: "OMB-STATE: this Mr.Beads session is switched off (active:false), so the bead gates (CLOSE-BYPASS, DONE-GATE) are NOT checking this call. Resume it with `claude --continue` (same session) or say \"cancel omb\" to drop it." };
     }
@@ -421,6 +431,11 @@ function runGates(data, rawToolName, toolName) {
     return { type: mode === "deny" ? "deny" : "warn", reason: blind ? `${r.reason} (gate-blind: no msg seen by PostToolUse)` : r.reason };
   }
 
+  // 3a. `batch` hides its inner calls from every gate here: denied for Master and every Peer.
+  if (toolName === BATCH) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: batch runs tools past the gates (done, add, assign, msg); call each tool on its own" };
+  }
+
   // 3b. Master-only bead authority for add/assign (PR-01) and cleanup/defer/undefer (RR2-08), any subagent, known role or not.
   if ((toolName === BV("add") || toolName === BV("assign")) && data.agent_id) {
     return { type: "deny", reason: "BEAD-AUTHORITY: only Master creates or assigns beads" };
@@ -430,6 +445,13 @@ function runGates(data, rawToolName, toolName) {
   }
   if ((toolName === BV("sync") || toolName === BV("doctor")) && data.agent_id) {
     return { type: "deny", reason: "BEAD-AUTHORITY: only Master syncs or repairs the bead database" };
+  }
+  if ((toolName === BV("reclaim") || toolName === BV("update")) && data.agent_id) {
+    return { type: "deny", reason: "BEAD-AUTHORITY: only Master reclaims a claim or updates a bead" };
+  }
+  // Fail closed: a beads-village tool a subagent may not use unless it is listed (a new release adds tools; village_tui is a dashboard).
+  if (data.agent_id && beadsVillageCommand(toolName) && !PEER_BV_ALLOW.has(toolName)) {
+    return { type: "deny", reason: `BEAD-AUTHORITY: a Peer may not call beads-village tool '${beadsVillageCommand(toolName)}' (not on the Peer allowlist)` };
   }
 
   // 4. Spawn rule and review spawn gate.
@@ -539,6 +561,8 @@ function unreadableState(data) {
     [stateDir, dir], [join(stateDir, "session.json"), rd], [join(stateDir, "reviews"), dir], [join(stateDir, "hook-health.json"), rd]];
   for (const [p, mode] of checks) {
     try { accessSync(p, mode); } catch (e) { if (e?.code === "EACCES" || e?.code === "EPERM") return { path: p, why: "cannot be read" }; }
+    // Row 24: a state file that is a FIFO, socket or device is not a file the hook can read (readJson answers null for it, and a read would hang): refuse, never "no session".
+    if (mode === rd) { try { if (!statSync(p).isFile()) return { path: p, why: "exists but is not a regular file" }; } catch { /* missing: the defaults */ } }
   }
   return null;
 }
@@ -626,7 +650,7 @@ process.stdin.on("end", () => {
     }
   }
 
-  // r4-verify P3-2: a subagent's shell command over 1 MB is not tokenised (the hook has 5 s; a timeout blocks the call anyway).
+  // r4-verify P3-2: a subagent's shell command over 200,000 characters is not tokenised (the hook has 5 s; a timeout blocks the call anyway).
   if (isShellTool(toolName) && data.agent_id && process.env.OMB_SUPERVISOR_RUN !== "1") {
     const len = String(extractBashCommand(data) ?? "").length;
     if (len > MAX_PEER_COMMAND) {

@@ -22,9 +22,7 @@
   },
   "network": {
     "hosts": [
-      "registry.npmjs.org",
-      "github.com",
-      "codeload.github.com"
+      "registry.npmjs.org"
     ]
   }
 }

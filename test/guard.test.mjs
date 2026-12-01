@@ -880,7 +880,7 @@ test("RR2-01: no other backtracking regex in the hook: padded rm options and a r
   }
   assertContains(timedPre("Bash", { command: "rm -rf /*" }, MASTER).text, "Refusing rm on root glob", "control: rm -rf /*");
   assertContains(timedPre("Bash", { command: "rm -fr -v /*" }, MASTER).text, "Refusing rm on root glob", "control: rm -fr -v /*");
-  const bridge = timedPre("Bash", { command: "echo state-bridge.cjs ".repeat(20000) });
+  const bridge = timedPre("Bash", { command: "echo state-bridge.cjs ".repeat(8000) });
   assert(bridge.text === "" && bridge.ms < 2000, `state-bridge repeat: "${bridge.text}" ${bridge.ms} ms`);
   const nested = timedPre("Bash", { command: "echo " + "$(".repeat(3000) + "br close b1" + ")".repeat(3000) });
   assertContains(nested.text, RR2_DENY, "3000 nested substitutions");

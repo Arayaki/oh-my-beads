@@ -13,7 +13,7 @@ import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { upgradePrompt } from "./prompt-leverage.mjs";
 import { getProjectStateRoot, ensureDir } from "./state-tools/resolve-state-dir.mjs";
-import { hookOutput as _hookOutput, getQuietLevel } from "./helpers.mjs";
+import { hookOutput as _hookOutput, getQuietLevel, isRegularFile } from "./helpers.mjs";
 import { loadMemory, saveMemory, addDirective } from "./project-memory.mjs";
 import { loadConfig, getModelForRole, DEFAULT_MODELS } from "./config.mjs";
 
@@ -270,7 +270,7 @@ function detectAndSaveDirectives(rawPrompt) {
 
 function readCurrentSession() {
   const sessionFile = join(getStateDir(), "session.json");
-  if (!existsSync(sessionFile)) return null;
+  if (!isRegularFile(sessionFile)) return null;
   try {
     return JSON.parse(readFileSync(sessionFile, "utf8"));
   } catch {
@@ -292,7 +292,7 @@ function clearSessionState() {
     writeFileSync(join(stateDir, "cancel-signal.json"), signalContent);
   } catch { /* best effort */ }
   // Deactivate session state (system-level only)
-  if (existsSync(sessionFile)) {
+  if (isRegularFile(sessionFile)) {
     try {
       const state = JSON.parse(readFileSync(sessionFile, "utf8"));
       state.active = false;

@@ -18,7 +18,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "fs";
 import { join, dirname } from "path";
 import { resolveStateDir, getProjectStateRoot } from "./state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, hookOutput as _hookOutput, getQuietLevel, beadsVillageCommand, stripAgentPrefix } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, hookOutput as _hookOutput, getQuietLevel, beadsVillageCommand, stripAgentPrefix, isRegularFile } from "./helpers.mjs";
 import {
   updateReview, readAllReviews, updateHealth, computeCandidate, toRelPath, writeDigest, writeAffectsBead, normSeat, parsePlanSeats,
   applyReserve, applyWrite, applyPlan, applyVerdict, applyAccept, applyChangesRequested, applyBlock,
@@ -479,7 +479,7 @@ process.stdin.on("end", async () => {
         const artifactsDir = join(directory, ".oh-my-beads");
         mkdirSync(artifactsDir, { recursive: true });
         const pcPath = join(artifactsDir, "priority-context.md");
-        const existing = existsSync(pcPath) ? readFileSync(pcPath, "utf8").trim() : "";
+        const existing = isRegularFile(pcPath) ? readFileSync(pcPath, "utf8").trim() : "";
         // Parse existing entries (format: [YYYY-MM-DDTHH:MM] content)
         const existingEntries = existing
           ? existing.split("\n").filter(l => l.trim())
@@ -520,7 +520,7 @@ process.stdin.on("end", async () => {
         const entry = `\n---\n**${timestamp}**\n${content}\n`;
         // Append to file (create if it doesn't exist)
         try {
-          const existing = existsSync(wmPath) ? readFileSync(wmPath, "utf8") : "";
+          const existing = isRegularFile(wmPath) ? readFileSync(wmPath, "utf8") : "";
           writeFileSync(wmPath, existing + entry);
         } catch { /* best effort */ }
       }

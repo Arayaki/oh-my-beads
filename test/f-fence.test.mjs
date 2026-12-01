@@ -47,7 +47,15 @@ function peerRun(command, who = WORKER, direct = false, env = BR_ENV) {
   const out = pre("Bash", { command }, who, env);
   let cmd = updated(out);
   // `direct`: the blocklist reads this spelling and denies it first; run it straight through the fence to prove the boundary alone holds
-  if (!cmd && direct) cmd = wrapFence(command, fenceTargets(TEMP_DIR).concat(BEADS), probe.backend);
+  if (!cmd && direct) {
+    // Row 25: fenceTargets reads OMB_HOME and HOME in THIS process, which has neither set for the test (the hook child gets them). Without them the deny list
+    // names the real ~/.oh-my-beads and ~/.claude, and a row on the test state would pass without the fence. Set both for this call only, then restore.
+    const saved = { OMB_HOME: process.env.OMB_HOME, HOME: process.env.HOME };
+    process.env.OMB_HOME = OMB_HOME;
+    if (env.HOME) process.env.HOME = env.HOME;
+    try { cmd = wrapFence(command, fenceTargets(TEMP_DIR).concat(BEADS), probe.backend); }
+    finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+  }
   if (!cmd) return { out, ran: false };
   const r = spawnSync("bash", ["-c", cmd], { cwd: TEMP_DIR, encoding: "utf8", timeout: 20000, env: { ...process.env, ...env } });
   return { out, ran: true, status: r.status, text: `${r.stdout}${r.stderr}` };
@@ -510,13 +518,13 @@ test("hook state: OMB_HOME that is a regular file says so (not a permission mess
   assert(!denyText(pre("Bash", { command: "echo hi" }, WORKER, { ...BR_ENV, OMB_HOME: link })).includes("cannot be read"), "dangling: not a refusal");
 });
 
-test("size cap (r4-verify P3-2): a subagent's shell command over 1 MB is refused before it is tokenised (ask when the user has Bash rules); Master and smaller commands are not touched", () => {
+test("size cap (r4-verify P3-2): a subagent's shell command over 200,000 characters is refused before it is tokenised (ask when the user has Bash rules); Master and smaller commands are not touched", () => {
   slpReset(FENCE_ON);
   const big = `echo ${"a".repeat(1_000_100)}`;
   assertContains(denyText(pre("Bash", { command: big }, WORKER, BR_ENV)), "SIZE:", "refused");
   assertContains(denyText(pre("Monitor", { command: big }, WORKER, BR_ENV)), "SIZE:", "Monitor too");
   assert(!denyText(pre("Bash", { command: big }, MASTER, BR_ENV)).includes("SIZE:"), "Master not capped");
-  assert(!denyText(pre("Bash", { command: `echo ${"a".repeat(900_000)}` }, WORKER, BR_ENV)).includes("SIZE:"), "900 KB is below the cap");
+  assert(!denyText(pre("Bash", { command: `echo ${"a".repeat(150_000)}` }, WORKER, BR_ENV)).includes("SIZE:"), "150 KB is below the cap");
   const cfgDir = mkdtempSync(join(SCRATCH, "cfgsz-"));
   writeFileSync(join(cfgDir, "settings.json"), JSON.stringify({ permissions: { deny: ["Bash(rm *)"] } }));
   const ask = pre("Bash", { command: big }, WORKER, { ...BR_ENV, CLAUDE_CONFIG_DIR: cfgDir });
@@ -554,6 +562,21 @@ skipTest("fence (r4-verify P1-1, the 3-step repro): setfacl, setfattr and python
   assert(updated(s3.out)?.includes("beads-fence.py"), "step 3: the next call is still wrapped");
   assert(status() === "open", "the bead stays open");
   assert(peerRun("echo ok > src/ok.txt && cat src/ok.txt").status === 0, "an ordinary write still works");
+});
+
+skipTest("fence (row 25): the direct path fences the TEST state: mv and rm of session.json and config.json fail, the files stay, and OMB_HOME/HOME are restored", () => {
+  slpReset(FENCE_ON);
+  const sj = join(STATE_DIR, "session.json");
+  const cfg = join(OMB_HOME, "config.json");
+  const before = { OMB_HOME: process.env.OMB_HOME, HOME: process.env.HOME };
+  for (const f of [sj, cfg]) {
+    for (const verb of [`mv "$c" "$c.bak"`, `rm "$c"`, `cp /dev/null "$c"`]) {
+      const r = peerRun(`${blind(f)}; ${verb}`, WORKER, true);
+      assert(r.ran && r.status !== 0, `must fail inside the fence: ${verb} ${f} => ${r.ran ? r.status + " " + r.text.slice(0, 100) : JSON.stringify(denyText(r.out))}`);
+      assert(existsSync(f) && !existsSync(`${f}.bak`), `${f} untouched by ${verb}`);
+    }
+  }
+  assert(process.env.OMB_HOME === before.OMB_HOME && process.env.HOME === before.HOME, "the process env is restored after the direct call");
 });
 
 skipTest("fence: Master's Bash is not fenced (a write under .beads works)", () => {
@@ -632,9 +655,9 @@ test("hooks.json: the PreToolUse entry for Bash|Monitor and the beads tools has 
   assert(files.hooks[0].onFailure === undefined, "no onFailure on Write/Edit");
 });
 
-test("plugin.json declares the network hosts of the beads-village server (npm, and GitHub for the pinned fork)", () => {
+test("plugin.json declares the network hosts of the beads-village server (npm only)", () => {
   const p = JSON.parse(readFileSync(join(ROOT, ".claude-plugin", "plugin.json"), "utf8"));
-  assert(Array.isArray(p.network?.hosts) && p.network.hosts.includes("registry.npmjs.org") && p.network.hosts.includes("github.com") && p.network.hosts.includes("codeload.github.com"), JSON.stringify(p.network));
+  assert(Array.isArray(p.network?.hosts) && p.network.hosts.includes("registry.npmjs.org") && !p.network.hosts.includes("github.com") && !p.network.hosts.includes("codeload.github.com"), JSON.stringify(p.network));
 });
 
 test("session-start: with enforce.fence on it says whether the fence can start", () => {

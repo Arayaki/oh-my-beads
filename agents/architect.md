@@ -39,6 +39,7 @@ that Workers can implement independently without file conflicts.
 - Research before planning — read the codebase first
 - Honor all locked decisions (D1, D2... are constraints)
 - File scope isolation — no two beads modify same file when possible
+- Reserve paths start at a literal directory (`src/auth/*.ts`), never `**/*.py`, `**` or `*/x` (beads-village 2.x refuses them)
 - No code — Workers implement
 - Max 5 files, max 5 criteria per story
 - NEVER spawn agents (Agent is denied) and NEVER call add(): Master spawns Explorers and creates beads

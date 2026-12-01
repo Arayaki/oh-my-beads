@@ -25,7 +25,7 @@ import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync, openSync, closeSync, accessSync, realpathSync, constants } from "fs";
 import { join, dirname, basename, isAbsolute, delimiter } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { readJson, writeJsonAtomic } from "./helpers.mjs";
+import { readJson, writeJsonAtomic, isRegularFile } from "./helpers.mjs";
 import { getSupervisorConfig, loadConfig, getModelForRole } from "./config.mjs";
 import { withLock, readAllReviews, readHealth } from "./review-state.mjs";
 
@@ -144,9 +144,9 @@ export function writeStub(cwd, rel, { n, trigger, slug, status, reason }) {
   } catch { /* best effort */ }
 }
 
-function classifyReport(cwd, rel, n) {
+export function classifyReport(cwd, rel, n) {
   let text = "";
-  try { text = readFileSync(join(cwd, rel), "utf8"); } catch { return { status: null, p1: null }; }
+  try { if (!isRegularFile(join(cwd, rel))) throw new Error("not a regular file"); text = readFileSync(join(cwd, rel), "utf8"); } catch { return { status: null, p1: null }; }
   const header = new RegExp(`^Supervisor-Report: ${n}\\s*$`, "m").test(text);
   if (!header) return { status: null, p1: null };
   const m = /^P1-Count:\s*(\d+)/m.exec(text);

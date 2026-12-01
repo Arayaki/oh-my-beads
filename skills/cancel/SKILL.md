@@ -106,7 +106,7 @@ Oh-My-Beads session cancelled.
 - Review state removed, files were released
 
 To resume, say "omb" (Mr.Beads) or "mr.fast" (Mr.Fast) to start a new session.
-To clean up beads_village issues: mcp__beads-village__cleanup()
+To clean up beads_village issues: mcp__beads-village__cleanup(days=30)
 ```
 
 </Steps>
@@ -121,7 +121,7 @@ If the user says "cancel omb --force" or "force cancel omb":
    ```
 3. Delete `<S>/reviews/` if it still exists
 4. Call `mcp__beads-village__release()` if available
-5. Call `mcp__beads-village__cleanup()` if available
+5. Call `mcp__beads-village__cleanup(days=30)` if available
 6. Report: "All Oh-My-Beads state force-cleared."
 </Force_Mode>
 
@@ -130,7 +130,7 @@ If the user says "cancel omb --force" or "force cancel omb":
 - Read: Look at `<S>/supervisor.json` and the bridge output
 - mcp__beads-village__release: Release file locks
 - mcp__beads-village__ls: Check open beads count
-- mcp__beads-village__cleanup: Optional cleanup in force mode
+- mcp__beads-village__cleanup(days=30): Optional cleanup in force mode (the bare call means days=2 and deletes team mail older than two days for every project in the team)
 - Never Write or Edit state files; never read or clear the legacy `.oh-my-beads/state/session.json` (only the bridge falls back to it for old sessions)
 </Tool_Usage>
 
