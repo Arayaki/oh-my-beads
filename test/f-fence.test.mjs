@@ -510,13 +510,13 @@ test("hook state: OMB_HOME that is a regular file says so (not a permission mess
   assert(!denyText(pre("Bash", { command: "echo hi" }, WORKER, { ...BR_ENV, OMB_HOME: link })).includes("cannot be read"), "dangling: not a refusal");
 });
 
-test("size cap (r4-verify P3-2): a subagent's shell command over 1 MB is refused before it is tokenised (ask when the user has Bash rules); Master and smaller commands are not touched", () => {
+test("size cap (r4-verify P3-2): a subagent's shell command over 200,000 characters is refused before it is tokenised (ask when the user has Bash rules); Master and smaller commands are not touched", () => {
   slpReset(FENCE_ON);
   const big = `echo ${"a".repeat(1_000_100)}`;
   assertContains(denyText(pre("Bash", { command: big }, WORKER, BR_ENV)), "SIZE:", "refused");
   assertContains(denyText(pre("Monitor", { command: big }, WORKER, BR_ENV)), "SIZE:", "Monitor too");
   assert(!denyText(pre("Bash", { command: big }, MASTER, BR_ENV)).includes("SIZE:"), "Master not capped");
-  assert(!denyText(pre("Bash", { command: `echo ${"a".repeat(900_000)}` }, WORKER, BR_ENV)).includes("SIZE:"), "900 KB is below the cap");
+  assert(!denyText(pre("Bash", { command: `echo ${"a".repeat(150_000)}` }, WORKER, BR_ENV)).includes("SIZE:"), "150 KB is below the cap");
   const cfgDir = mkdtempSync(join(SCRATCH, "cfgsz-"));
   writeFileSync(join(cfgDir, "settings.json"), JSON.stringify({ permissions: { deny: ["Bash(rm *)"] } }));
   const ask = pre("Bash", { command: big }, WORKER, { ...BR_ENV, CLAUDE_CONFIG_DIR: cfgDir });

@@ -60,7 +60,9 @@ function canonicalToolName(toolName) {
 // Only Master (main thread) closes, creates, assigns, defers or deletes beads (PR-01, RR2-08). Every Peer
 // role carries these in its deny list; runGates denies them for any subagent as a second layer.
 // #17: also `sync` (flushes and imports the JSONL) and `doctor` (may repair the database).
-const MAX_PEER_COMMAND = 1_000_000;
+// Row 21: 200,000 (was 1,000,000). Measured on the hook, a worst shape (`env -S -S ` repeated) takes about 0.43 s at 200,000 and 2.0 s at 1,000,000, with
+// fence on and user rules about 0.9 s: the old cap left no margin under the 5 s hook limit on a slower host. A real command is far below it; big data goes through Write.
+const MAX_PEER_COMMAND = 200_000;
 // beads-village 2.x: `reclaim` takes a claim from another agent and `update` rewrites a bead (plan, notes, acceptance), so both are Master-only too.
 const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("defer"), BV("undefer"), BV("sync"), BV("doctor"), BV("reclaim"), BV("update")];
 // `batch` (2.x) runs other tools inside one call, so none of the per-tool gates below would see them: no caller may use it in an active
@@ -646,7 +648,7 @@ process.stdin.on("end", () => {
     }
   }
 
-  // r4-verify P3-2: a subagent's shell command over 1 MB is not tokenised (the hook has 5 s; a timeout blocks the call anyway).
+  // r4-verify P3-2: a subagent's shell command over 200,000 characters is not tokenised (the hook has 5 s; a timeout blocks the call anyway).
   if (isShellTool(toolName) && data.agent_id && process.env.OMB_SUPERVISOR_RUN !== "1") {
     const len = String(extractBashCommand(data) ?? "").length;
     if (len > MAX_PEER_COMMAND) {

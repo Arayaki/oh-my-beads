@@ -151,4 +151,20 @@ test("row 22: a user rule `Bash(rm *)` matches env -S through any prefix of --sp
   for (const cmd of ["env --sa='rm x'", "env --split-stringx='rm x'", "env FOO=1 echo rm", "env --s='echo rm x'"]) assert(!hit(cmd), `should not match: ${cmd}`);
 });
 
+// ---------------------------------------------------------------- row 21: the Peer command cap is 200,000
+
+test("row 21: a Peer's command over 200,000 characters is refused with SIZE (it was 1,000,000); 150,000 and Master are not; the worst shapes at the cap take under 2 s", () => {
+  slpReset();
+  assertContains(denyText(pre("Bash", { command: `echo ${"a".repeat(250_000)}` }, WORKER)), "over the 200000 limit", "250k refused");
+  assert(!denyText(pre("Bash", { command: `echo ${"a".repeat(150_000)}` }, WORKER)).includes("SIZE:"), "150k allowed");
+  assert(!denyText(pre("Bash", { command: `echo ${"a".repeat(250_000)}` }, MASTER)).includes("SIZE:"), "Master not capped");
+  const fit = (unit, head = "", tail = "") => head + unit.repeat(Math.floor((199_900 - head.length - tail.length) / unit.length)) + tail;
+  const shapes = [fit("env -S -S "), "echo " + "$(".repeat(66_000) + "x" + ")".repeat(66_000), fit(" <f", "cat"), fit("echo $(date); "), fit("`x`", "echo "), fit("cat <<A\n")];
+  for (const c of shapes) {
+    const t0 = Date.now();
+    pre("Bash", { command: c }, WORKER);
+    assert(Date.now() - t0 < 2000, `${c.slice(0, 20)}: ${Date.now() - t0} ms`);
+  }
+});
+
 finish();
