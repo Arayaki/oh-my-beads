@@ -167,7 +167,7 @@ To-do (not closed, not fixed in this round):
 | Item | Status | Test (fails on `81e226d`) |
 |------|--------|---------------------------|
 | verify P1-1 `chmod` turns the fence off | fixed (three layers, row 17) | `config: an unreadable config.json ...`, `fence on: when config.json is unreadable ...`, `fence (r3-verify P1-1, the 3-step repro) ...` in `test/f-fence.test.mjs` |
-| verify P1-2 the user's rules missed 19 of 41 spellings | fixed | `perm-rules (r3-verify P1-2) ...`, `fence on (r3-verify P1-2): every normalised spelling ...` (40 rows, deny and ask), `perm-rules: the matcher is linear ...` |
+| verify P1-2 the user's rules missed 19 of 41 spellings | fixed | `perm-rules (r3-verify P1-2) ...`, `fence on (r3-verify P1-2): every normalised spelling ...` (41 rows, deny and ask), `perm-rules: the matcher is linear ...` |
 | verify P2-1 abbreviated git exec options, `sed e` | fixed | `P2-1 (r3-verify): any prefix of 2+ characters ...`, `P2-1 (r3-verify): any sed with an e command or flag ...` in `test/r3-fix.test.mjs`. Contract change: every `sed` with an `e` command or flag is denied for a Peer |
 | verify P2-2 BOM in a settings file | fixed | `perm-rules: the matcher is linear ...` (BOM rows); `config.json` with a BOM is read too |
 | verify P3-1 quadratic here-document regex | fixed (no here-document stripping) | `perm-rules: the matcher is linear ...` |
