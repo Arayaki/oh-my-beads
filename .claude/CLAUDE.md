@@ -257,7 +257,7 @@ node scripts/state-tools/state-bridge.cjs status [--session-id ID]
 
 Run tests: `npm test` (runs every `test/*.test.mjs` and `test/run-tests.mjs` in parallel through `test/run-all.mjs`, about 100 s). One file: `node test/<file>`.
 
-729 tests in 12 files (`run-tests.mjs` 388, `guard.test.mjs` 133, `g4-bash-guard.test.mjs` 32, `supervisor.test.mjs` 28, `e2e-fix.test.mjs` 28, `f-fence.test.mjs` 35, `g3-residuals.test.mjs` 22, `h-residuals.test.mjs` 22, `docs.test.mjs` 12, `e-enforcer.test.mjs` 11, `r2-int.test.mjs` 7, `r3-fix.test.mjs` 11). The SLP entries below now live in `guard.test.mjs` and `supervisor.test.mjs`. Suites:
+734 tests in 12 files (`run-tests.mjs` 388, `guard.test.mjs` 133, `g4-bash-guard.test.mjs` 32, `supervisor.test.mjs` 28, `e2e-fix.test.mjs` 28, `f-fence.test.mjs` 39, `g3-residuals.test.mjs` 22, `h-residuals.test.mjs` 22, `docs.test.mjs` 12, `e-enforcer.test.mjs` 11, `r2-int.test.mjs` 7, `r3-fix.test.mjs` 12). The SLP entries below now live in `guard.test.mjs` and `supervisor.test.mjs`. Suites:
 - keyword-detector (10 tests): keyword detection, informational filtering (±80 char window), cancel with signal file, CC prompt field
 - persistent-mode (15 tests): block/allow, circuit breaker, staleness, CC-format stop hook, cancel signal TTL, awaiting_confirmation
 - post-tool-verifier (8 tests): failure detection (word-boundary patterns), file tracking, counters
@@ -335,7 +335,7 @@ Run tests: `npm test` (runs every `test/*.test.mjs` and `test/run-tests.mjs` in 
 - Guard structure (`g4-bash-guard.test.mjs`): r5-verify N1-N7, git config allowlist and program-name keys, `GIT_CONFIG_PARAMETERS`, stdin redirects on groups, env prefixes after wrappers, 154 ordinary commands, speed shapes
 - Enforcer (`e-enforcer.test.mjs`): Peer PowerShell, Peer file-tool paths, N8 `skip ahead to omb`, F4 state-bridge `ignored`
 - Fence (`f-fence.test.mjs`): fence rewrite and deny, Landlock/bwrap backends (a file is bound too), fence targets (all of `OMB_HOME`, plugin root, `~/.claude`, `.mcp.json`, `.claude/settings*.json`), the user's Bash deny/ask rules (`perm-rules.mjs`), `onFailure: block`, manifest hosts, doctor A13, Stop-hook audit, launcher deny (`fenceEscapeLaunchers`, no skip path)
-- PR #5 fix rounds (`r3-fix.test.mjs`; the last pass also adds fence chmod/config fail-closed, rule normalisation, abbreviated git exec options, `sed e`, Supervisor `git -C`): `sed e` and `git rebase -x`/`bisect run`/`submodule foreach`/`filter-branch`/`difftool -x`/`--upload-pack` are scanned as command lines, git-key deny reason, yes/no keys, `busctl`/`gdbus`/`dbus-send` launchers, `run-all` skipped count
+- PR #5 fix rounds (`r3-fix.test.mjs`; the last pass also adds fence chmod/config fail-closed, rule normalisation, abbreviated git exec options, `sed e`, Supervisor `git -C`; the third pass adds ACL/xattr/io_uring seccomp, refusal of unreadable state for a subagent, `sed --e...`/`-f`, `env -S'..'`, a 1 MB command cap): `sed e` and `git rebase -x`/`bisect run`/`submodule foreach`/`filter-branch`/`difftool -x`/`--upload-pack` are scanned as command lines, git-key deny reason, yes/no keys, `busctl`/`gdbus`/`dbus-send` launchers, `run-all` skipped count
 - Integration (`r2-int.test.mjs`): pinned fork `.mcp.json`, session-start warning for a missing `npx`/`git`/`python3`/`br`, `mcp-probe.mjs`, hook crash on a Bash call is blocked with the cause named
 
 ### Adding a New Agent

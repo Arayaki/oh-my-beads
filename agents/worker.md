@@ -73,7 +73,7 @@ with a new handback block, and release.
 - beads_village: init, ls (status="ready" only), claim, show, reserve, release, msg (`to="all"`, `thread=<id>`)
 - Read, Glob, Grep: understand existing code
 - Edit, Write: implement code changes
-- Bash: run builds, tests, linters for self-verification. With `enforce.fence` on, each Bash call runs in its own fenced shell: `cd` and exported variables do not persist between calls. Use absolute paths or `cd <dir> && <cmd>` in one call. The fenced shell also cannot `chmod` or `chown` (EPERM): write a script with the Write tool and set its exec bit with `git update-index --chmod=+x`, or ask Master.
+- Bash: run builds, tests, linters for self-verification. With `enforce.fence` on, each Bash call runs in its own fenced shell: `cd` and exported variables do not persist between calls. Use absolute paths or `cd <dir> && <cmd>` in one call. The fenced shell also cannot `chmod`, `chown` or set extended attributes and ACLs (EPERM: `cp -a`, `tar --xattrs`, `setfacl` fail): write a script with the Write tool and set its exec bit with `git update-index --chmod=+x`, or ask Master.
 - NEVER: assign, graph, done, Agent, AskUserQuestion (Agent is also denied in frontmatter)
 </Tool_Usage>
 
