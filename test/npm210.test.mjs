@@ -9,7 +9,7 @@
  */
 
 import { join } from "path";
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync, statSync } from "fs";
 import {
   ROOT, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, setup, writeState,
   test, assert, assertContains, finish,
@@ -73,6 +73,38 @@ test("P1-1: the Peer allowlist keeps what the Worker, Scout and Reviewer skills 
 test("P1-1: AGENTS.md has the beads-village 2.1.0 role table (batch, update, reclaim, village_tui, unknown tools)", () => {
   const a = read("AGENTS.md");
   for (const s of ["beads-village 2.1.0 tool authority", "| `batch` |", "| `reclaim`, `update` |", "`village_tui`", "PEER_BV_ALLOW"]) assertContains(a, s, s);
+});
+
+// ---------------------------------------------------------------- docs rules
+
+/** Every text file of the plugin that a model reads (skills, agents, AGENTS.md, README). */
+function docFiles(dir = ROOT, out = []) {
+  for (const n of readdirSync(dir)) {
+    if (n === "node_modules" || n === ".git" || n === ".test-workspace" || n === ".oh-my-beads" || n === "test" || n.startsWith(".beads")) continue;
+    const f = join(dir, n);
+    if (statSync(f).isDirectory()) docFiles(f, out);
+    else if (/\.md$/.test(n)) out.push(f);
+  }
+  return out;
+}
+
+test("P2-1: no doc reads a thread with inbox(thread=...) without all=true (2.x inbox hides the caller's own messages; subagents share Master's id)", () => {
+  const bad = [];
+  for (const f of docFiles()) for (const [i, line] of read(f.slice(ROOT.length + 1)).split("\n").entries()) {
+    for (const m of line.matchAll(/inbox\(([^)]*thread=[^)]*)\)/g)) if (!/\ball=true\b/.test(m[1])) bad.push(`${f.slice(ROOT.length + 1)}:${i + 1}`);
+  }
+  assert(bad.length === 0, `inbox(thread=...) without all=true: ${bad.join(", ")}`);
+});
+
+test("P2-1: inbox(unread=true) without all=true appears only where the Supervisor relay is read (master, supervise)", () => {
+  const bad = [];
+  for (const f of docFiles()) {
+    const rel = f.slice(ROOT.length + 1);
+    if (rel === "skills/master/SKILL.md" || rel === "skills/supervise/SKILL.md") continue;
+    for (const [i, line] of read(rel).split("\n").entries()) if (/inbox\(unread=true\)/.test(line)) bad.push(`${rel}:${i + 1}`);
+  }
+  assert(bad.length === 0, `inbox(unread=true) without all=true: ${bad.join(", ")}`);
+  assertContains(read("skills", "master", "references", "phase-6-review.md"), 'inbox(thread="<id>", all=true)', "phase 6 verdict read");
 });
 
 finish();

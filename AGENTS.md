@@ -350,7 +350,7 @@ Swarming Orchestrator:
   1. Confirm readiness: ls(status="ready"), bv_insights()
   2. Spawn a pool of self-routing Workers (2-4 concurrent), one bead each
   3. Each Worker: ls(status="ready") → claim() → reserve(paths, region, reason="bead:<id>") → implement → msg("[DONE] <id>", thread="bd-N") → release() → stop
-  4. Orchestrator monitors: inbox(), reservations(), handles file conflicts, spawns the next Worker for the next ready bead
+  4. Orchestrator monitors: inbox(all=true), reservations(), handles file conflicts, spawns the next Worker for the next ready bead
   5. Per-bead review: Master sends [REVIEW-PLAN] and spawns the seats as each Worker completes
   6. On [ACCEPT]: done(id) → unblocks dependents
   7. On CHANGES_REQUESTED: resume the Worker with feedback (max 2 retries)

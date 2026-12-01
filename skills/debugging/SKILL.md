@@ -146,7 +146,7 @@ frequent root cause — the code does something "reasonable" that was explicitly
 ### 3e. Check beads_village messages for related blockers (if in swarm)
 
 ```
-mcp__beads-village__inbox(unread=true)
+mcp__beads-village__inbox(unread=true, all=true)
 ```
 
 Another Worker may have already reported the same issue or a related conflict. Avoid duplicate debugging.
@@ -347,7 +347,7 @@ Do not spin. One report, then pause and let the orchestrator escalate.
 | Flaky test | Run 5x — if intermittent, check shared state/ordering |
 | Runtime crash | Read stack trace top-to-bottom, find first line in your code |
 | Integration error | Check env vars, then API response body (not just status code) |
-| Worker stuck | Check bead deps with `bv_insights()`, then `inbox()` for conflicts |
+| Worker stuck | Check bead deps with `bv_insights()`, then `inbox(all=true)` for conflicts |
 | Recurring issue | Check `critical-patterns.md` first |
 
 ## Integration Points

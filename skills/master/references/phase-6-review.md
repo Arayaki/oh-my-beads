@@ -20,7 +20,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
       ```
       Never name the Worker, never state a verdict you expect, never paste earlier findings into a first-review brief
       (the hook denies `expected verdict`, `should pass`, `should approve`, `prior findings:`).
-   3. **Collect** each seat's `[APPROVE] <id>` or `[FINDINGS] <id>` (`inbox(thread="<id>")`) and its handback.
+   3. **Collect** each seat's `[APPROVE] <id>` or `[FINDINGS] <id>` (`inbox(thread="<id>", all=true)`) and its handback.
    4. **Rule.** For each material finding give the reason and the residual risk. `P1 > 0` from any seat forbids `ACCEPT`.
       Missing required proof (for example a `verifier` with no command) is not acceptable as recorded risk: ask for the check.
    5. **Record the verdict** (main thread only; `msg(subj=..., to="all", thread="<id>", body=...)`, one `Key: value` per body line):
