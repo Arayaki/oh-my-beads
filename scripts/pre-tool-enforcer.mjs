@@ -68,7 +68,7 @@ const MASTER_ONLY = [BV("done"), BV("add"), BV("assign"), BV("cleanup"), BV("def
 // `batch` (2.x) runs other tools inside one call, so none of the per-tool gates below would see them: no caller may use it in an active
 // Mr.Beads session (no OMB skill or agent names it).
 const BATCH = BV("batch");
-// A subagent may call only these beads-village tools (2.1.0 has 34). Anything else, known or added by a later release, is refused until it is
+// A subagent may call only these beads-village tools (2.1.0 lists 30, 34 with `bv`). Anything else, known or added by a later release, is refused until it is
 // listed here: a new tool must not start out open. The role tables narrow this further (Scout: no claim or reserve, Worker: no graph ...).
 const PEER_BV_ALLOW = new Set(["init", "ls", "show", "find", "resume", "claim", "reserve", "release", "reservations", "msg", "inbox", "search_messages",
   "ack_message", "status", "search", "stale", "changelog", "graph", "bv_insights", "bv_plan", "bv_priority", "bv_diff"].map(BV));

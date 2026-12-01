@@ -61,7 +61,7 @@ Peers: Engineer | Architect | Reviewer | Scout | TestEngineer | TestcaseAuthor  
 - **Keyword.** `skip ahead|right|directly|over|straight to omb ...` is a request for `omb`. `skip omb` still negates.
 - **Boundary.** The Bash guard is a blocklist for an honest model. Closed by boundary, not fixed: `GIT_DIR`, `git -C`, `--git-dir`, a `.git/config` or `~/.gitconfig` written by a file tool or by a program the Peer runs, `PATH`, `GIT_EXEC_PATH`, a name or path built at run time (`at now < $PWD/f`, `exec <$PWD/f; sh`), `cat f | sh`, the Bash-side lexical `.beads` symlink, and any program the Peer writes and then runs. Only an OS sandbox closes them; `enforce.fence: on` does for the `.beads` and state-root writes (next paragraph).
 
-**beads-village 2.1.0 tool authority.** `.mcp.json` pins `beads-village@2.1.0` (34 tools). In an active Mr.Beads session `pre-tool-enforcer.mjs` applies:
+**beads-village 2.1.0 tool authority.** `.mcp.json` pins `beads-village@2.1.0` (it lists 30 tools, 34 with the `bv` binary installed). In an active Mr.Beads session `pre-tool-enforcer.mjs` applies:
 
 | Tool | Master | Peer (any subagent) | Why |
 |------|--------|---------------------|-----|
