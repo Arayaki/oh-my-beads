@@ -145,7 +145,7 @@ To-do (not closed, not fixed in this round):
 | 14 | `village_tui` is missing from `MASTER_ONLY` (`scripts/pre-tool-enforcer.mjs`) | parked | A Peer may start the TUI through the MCP tool. It is not in the Master-only list and not a read tool. Not fixed now: it needs a decision on which of its modes are reads. E2E-4 question 9 of `r1-close-review.md` |
 | 15 | `FENCE_LAUNCHERS` is a name blocklist | to-do | Run-time names (`a=docker; $a ps`), and programs not on the list (`kubectl`, `unshare`, `bwrap`, `curl --unix-socket` to a daemon) start work outside the fence. **The user D-Bus is a known way out:** `busctl --user call org.freedesktop.systemd1 ... StartTransientUnit` and `gdbus call --session ...` start a process outside the fence (a file was created under `.beads` in the PR #5 review). `busctl`, `gdbus` and `dbus-send` are now on the list (test `P3-3: ...`); a run-time name still passes. Upgrade: Landlock ABI 9 `RESOLVE_UNIX` (the test host kernel is new enough) or bwrap `--unshare-all` with a private runtime dir. A boundary for an honest model, like the rest of the guard. Only a fence that also covers processes started elsewhere (a container or VM for the whole Peer) closes it |
 | 16 | PR #5 review P3-2: more runners the scan does not know | to-do | `tar --checkpoint-action=exec=`, `tar --to-command=`, `vim -es -c '!..'`, `ex`, `gdb -batch -ex 'shell ..'`, `make --eval`, `rsync -e`, `scp -S`, `zip -TT`, `sqlite3 '.shell ..'`, `emacs --batch --eval`, `LESSOPEN='\|..'`. Same class as `sed e` and `git rebase -x` (fixed this round, section 9); a table of names stays a boundary for an honest model. The fence closes them |
-| 17 | P3-4: the fence does not stop `chmod` | to-do | `chmod 000 .beads` works under Landlock (no right for it): the bead directory is unreadable until Master fixes it. Availability, not bead state. Deny `chmod`/`chown` on the targets by name, or document only |
+| 17 | P3-4: the fence did not stop `chmod` | **fixed in the last pass** (it was an escape, not availability) | `chmod 000 config.json` or `OMB_HOME` under Landlock turned the fence off (an unreadable config read as the defaults), then `br close` worked (PR #5 verify P1-1). Fixed in three layers: seccomp EPERM for the chmod/chown family in the Landlock backend, `loadConfig` fails closed on a read error other than ENOENT, a subagent's shell call is refused while `OMB_HOME` or `config.json` cannot be read. Tests `config: an unreadable config.json ...`, `fence on: when config.json is unreadable ...`, `fence (r3-verify P1-1, the 3-step repro) ...`. Cost: a fenced Peer cannot `chmod +x`; `npm install` and `git checkout` of an executable file fail under the fence (use Write and `git update-index --chmod=+x`). bwrap: `--ro-bind` refuses chmod, not run for real here |
 | 18 | P3-5: Peer file-tool gaps | to-do | Allowed for a Peer's `Write`/`Edit`: `~/.claude.json` (user MCP config), `<cwd>/.claude/hooks/*`, `.claude/agents/*`, `.claude/CLAUDE.md`; `/^settings.*\.json$/` is case-sensitive (`Settings.JSON` passes; matters on macOS). A name list cannot close it. With the fence on, Bash is denied `.claude/settings*.json` in any case (this round), the file tools are not |
 | 19 | P3-7: `onFailure: "block"` and the session-start warning are not scoped to OMB | to-do | In any project with the plugin enabled a hook crash or the 5 s limit blocks every Bash, Monitor, PowerShell and beads call, and `session-start` warns about a missing `git`/`python3`/`br`/`npx`. Documented (`README.md`, `AGENTS.md` Hooks paragraph, `doctor omb`) and tested at exit-code level only. Timing is fine (16 large inputs, 0-321 ms in the review) |
 
@@ -161,3 +161,20 @@ To-do (not closed, not fixed in this round):
 | P3-6 skipped tests are silent | fixed | `run-all` prints `(n skipped)` per file and `SKIPPED: n` in the total; test `P3-6: ...` |
 | P3-8 private email in report text | fixed (text only) | the address is out of `r1-close-review.md` and `r2-int-report.md`; commit authors unchanged |
 | P3-2, P3-4, P3-5, P3-7 | to-do | rows 16-19 above |
+
+## 10. Last fix pass of PR #5 (`r3-verify.md`, `e2e-4-report.md`)
+
+| Item | Status | Test (fails on `81e226d`) |
+|------|--------|---------------------------|
+| verify P1-1 `chmod` turns the fence off | fixed (three layers, row 17) | `config: an unreadable config.json ...`, `fence on: when config.json is unreadable ...`, `fence (r3-verify P1-1, the 3-step repro) ...` in `test/f-fence.test.mjs` |
+| verify P1-2 the user's rules missed 19 of 41 spellings | fixed | `perm-rules (r3-verify P1-2) ...`, `fence on (r3-verify P1-2): every normalised spelling ...` (40 rows, deny and ask), `perm-rules: the matcher is linear ...` |
+| verify P2-1 abbreviated git exec options, `sed e` | fixed | `P2-1 (r3-verify): any prefix of 2+ characters ...`, `P2-1 (r3-verify): any sed with an e command or flag ...` in `test/r3-fix.test.mjs`. Contract change: every `sed` with an `e` command or flag is denied for a Peer |
+| verify P2-2 BOM in a settings file | fixed | `perm-rules: the matcher is linear ...` (BOM rows); `config.json` with a BOM is read too |
+| verify P3-1 quadratic here-document regex | fixed (no here-document stripping) | `perm-rules: the matcher is linear ...` |
+| verify P3-2 parse with no rules | fixed (early return) | same test (`a;` x 100000 with no rules) |
+| verify P3-3 many-`*` rule hang | fixed (linear two-pointer glob) | same test |
+| verify P3-4 targets only under cwd | fixed (`CLAUDE_PROJECT_DIR` too) | `fence targets: ...` |
+| verify P3-5 private data in report text | fixed (address out of the report text; the `/home/...` paths stay) | none |
+| e2e-4 P2-1 Supervisor `git -C <project dir>` | fixed | `e2e-4 P2-1: the Supervisor may run git -C <project dir> ...` in `test/r3-fix.test.mjs`. Not run live. A project path with a space, quote or `$` gets no rule |
+
+Anything found after this pass goes to the to-do rows above, unless it is a P1.

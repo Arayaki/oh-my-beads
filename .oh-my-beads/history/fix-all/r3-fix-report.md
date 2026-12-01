@@ -1,6 +1,6 @@
 # R3 fix round (PR #5)
 
-Worktree `/home/nhatsang/Working/Code/OhMyBeads-fa-int`, branch `feat/fix-all`, from `23f79af`. PR: https://github.com/Arayaki/oh-my-beads/pull/5 (non-draft, MERGEABLE, read live with `gh pr view`, not merged). Code and docs head `c6368e1ae93099e9313b8572cdcf6d4678959bb3`; this report is committed after it (one more commit, the PR head moves by that commit). Commit authors: Arayaki `nhatsang.dev@gmail.com`, no `Co-authored-by`, files staged by name.
+Worktree `/home/nhatsang/Working/Code/OhMyBeads-fa-int`, branch `feat/fix-all`, from `23f79af`. PR: https://github.com/Arayaki/oh-my-beads/pull/5 (non-draft, MERGEABLE, read live with `gh pr view`, not merged). Code and docs head `c6368e1ae93099e9313b8572cdcf6d4678959bb3`; this report is committed after it (one more commit, the PR head moves by that commit). Commit authors: Arayaki the repo author address, no `Co-authored-by`, files staged by name.
 
 Commits: `cf3c1d0` fence and permission rules, `4d04edb` guard, `8184d33` docs, `c6368e1` `$CLAUDE_CONFIG_DIR` is a fence target.
 

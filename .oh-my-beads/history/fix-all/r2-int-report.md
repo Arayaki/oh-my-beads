@@ -14,7 +14,7 @@ Worktree `/home/nhatsang/Working/Code/OhMyBeads-fa-int`, branch `feat/fix-all`, 
 | Fork pin, probe, session-start, doctor/setup/README, tests | `560f3a9` | see section 3 |
 | AGENTS.md, CLAUDE.md, closed.md, reports | `e1aba63` | see section 5 |
 
-No squash, rebase or history rewrite. Lane commit authors unchanged (fa-f and fa-e: a second address (see `git log --format=%ae`); fa-g4 and mine: `Arayaki <nhatsang.dev@gmail.com>`). No `Co-authored-by` (checked with `git log origin/main..HEAD --format=%B`). Files staged by name. The patch file is not committed (nothing reads it any more; the merge from fa-f had brought it in, I removed it in `e1aba63`).
+No squash, rebase or history rewrite. Lane commit authors unchanged (fa-f and fa-e: a second address (see `git log --format=%ae`); fa-g4 and mine: the repo author `Arayaki`). No `Co-authored-by` (checked with `git log origin/main..HEAD --format=%B`). Files staged by name. The patch file is not committed (nothing reads it any more; the merge from fa-f had brought it in, I removed it in `e1aba63`).
 
 ## 2. The patch fix
 
@@ -36,7 +36,7 @@ After the patch, `fenceEscapeLaunchers` and `FENCE_LAUNCHERS` are in `scripts/ba
 | P3-2 full 40-char sha | fixed | `.mcp.json` (the test requires `[0-9a-f]{40}`). Package has no `scripts`; recheck on each bump (npm runs `prepare` for git deps): not added to docs |
 | P3-3 `FENCE_LAUNCHERS` is a boundary for an honest model | fixed | `AGENTS.md:68` (first fence bullet), `closed.md` section 8 row 15 |
 | P3-4 `network.hosts` needs 2.1.328+ | fixed | `README.md` Installation line. `engines` floor `>=2.1.323` unchanged |
-| P3-5 two author emails | left | Lane commits keep their authors, as told. My three commits use `nhatsang.dev@gmail.com`. PR body names both. The owner decides before merge |
+| P3-5 two author emails | left | Lane commits keep their authors, as told. My three commits use the repo author address. PR body names both. The owner decides before merge |
 | P3-6 reports and counts | partly | Reports committed as told (9 `/home/nhatsang/...` paths remain in them; `plan-review.md` and `spike-sandbox.md` are 31 KB each). Counts in AGENTS.md, README, CLAUDE.md come from the merged run (706) |
 | P3-7 merge method | not mine | Use a merge commit, not squash: with a squash `git branch -d` refuses the `fa-*` branches. Not stated in the PR body |
 | P3-8 `CLAUDE_PLUGIN_ROOT` rule in E2E | not mine | E2E-4 uses a project other than this repo (a limit in `AGENTS.md:57`) |

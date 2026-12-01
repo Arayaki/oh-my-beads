@@ -260,7 +260,7 @@ This checks plugin load state, beads_village connectivity (including the start p
 npm test
 ```
 
-`npm test` runs `test/run-tests.mjs` and every `test/*.test.mjs` in parallel (720 tests, about 105 s). One file: `node test/<file>`. The tests cover keyword detection, persistent mode, tool enforcement, state management, handback verification, the done gate and review state, Supervisor launch and gate handshake, prompt leverage, failure tracking, session lifecycle, and context guards.
+`npm test` runs `test/run-tests.mjs` and every `test/*.test.mjs` in parallel (729 tests, about 105 s). One file: `node test/<file>`. The tests cover keyword detection, persistent mode, tool enforcement, state management, handback verification, the done gate and review state, Supervisor launch and gate handshake, prompt leverage, failure tracking, session lifecycle, and context guards.
 
 ## License
 
