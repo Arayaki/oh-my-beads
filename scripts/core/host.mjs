@@ -178,6 +178,10 @@ export function piHost(overrides = {}) {
     configDir: join(homedir(), ".pi", "agent"),
   }, overrides);
   host.localRoot = overrides.localRoot ?? null;
+  // P1.5 / AC 5: the pi context API (`context.usage({sessionFile, localSessionId,
+  // runId})` → the host's own numbers). The pi extension supplies it from
+  // `ctx.getContextUsage()`; absent means "not measurable", never an estimate.
+  host.context = overrides.context ?? null;
   // P2-3: the exec carries the host's cwd and env, so an injected host isolates
   // the child completely; a call's own cwd/env still wins.
   host.exec = (command, args, options = {}) =>
@@ -197,6 +201,14 @@ export function piHost(overrides = {}) {
  * unreadable file. The same shape serves a pi session file once a reader is
  * provided on `host.transcript`; `readTranscript()` below is the single seam.
  *
+ * The 65536-byte cap and the mid-line cut are the pre-extraction CC reader's own
+ * (`git show HEAD:scripts/subagent-stop.mjs`, `readSpawnMode`): 65536 bytes, then
+ * `split("\n")`, then the caller scans the first five lines. The tail line is
+ * therefore KEPT, `truncated` marks it as possibly partial, and a caller that
+ * scans the first five lines sees exactly what the old reader saw (review round 3
+ * P2). It is not dropped: a dropped line would shift nothing but lose a line the
+ * old reader still offered to the JSON parse.
+ *
  * @param {string|null} path
  * @param {{maxBytes?: number}} [options]
  * @returns {{path: string|null, lines: string[], entries: object[], bytes: number, truncated: boolean}}
@@ -214,8 +226,6 @@ export function readTranscriptHead(path, options = {}) {
     result.bytes = n;
     result.truncated = n >= maxBytes;
     result.lines = buf.toString("utf8", 0, n).split("\n");
-    // A truncated read can end mid-line: that tail is not an entry.
-    if (result.truncated) result.lines.pop();
     for (const line of result.lines) {
       if (!line) continue;
       try { result.entries.push(JSON.parse(line)); } catch { /* not JSON: keep the raw line */ }
@@ -234,6 +244,18 @@ export function readTranscriptHead(path, options = {}) {
  */
 export function readTranscript(path, host, options = {}) {
   const read = host?.transcript?.read;
+  if (host?.kind === "pi") {
+    // pi never falls back to the CC head reader (review P2-2): a missing,
+    // throwing or non-object reader is an empty transcript with the reason.
+    const empty = (error) => ({ path: path ?? null, lines: [], entries: [], bytes: 0, truncated: false, error });
+    if (typeof read !== "function") return empty("pi host has no transcript reader");
+    try {
+      const out = read(path, options);
+      return out && typeof out === "object" ? out : empty("pi transcript reader returned no object");
+    } catch (err) {
+      return empty(`pi transcript reader failed: ${err?.message ?? err}`);
+    }
+  }
   if (typeof read === "function") {
     try {
       const out = read(path, options);
