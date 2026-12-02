@@ -18,9 +18,10 @@
 import { statSync, readFileSync } from "fs";
 import { homedir } from "os";
 import { resolve } from "path";
+import { readOnlySet } from "./readonly-set.mjs";
 
 /** Subcommands that only read. Everything else is a write or unknown, so a Peer is denied (deny on doubt). */
-export const BEAD_READ_SUBS = new Set([
+export const BEAD_READ_SUBS = readOnlySet([
   "list", "show", "ready", "blocked", "search", "stats", "status", "count", "graph", "version",
   "where", "info", "stale", "lint", "changelog", "capabilities", "robot-docs", "schema", "help", "orphans",
   "scheduler", // #21: ranks ready work, writes nothing
@@ -307,7 +308,7 @@ const STRING_RUNNERS = new Set(["tmux", "screen", "ssh", "mosh", "at", "batch", 
 // Lane F: programs that start work OUTSIDE the OS fence (a service manager, a container runtime, a scheduler, a remote or
 // already running multiplexer, the user's D-Bus: `busctl --user call org.freedesktop.systemd1 ... StartTransientUnit`). With `enforce.fence: "on"` a Peer may not run them: the fence only covers processes the
 // Peer's own shell starts. Read by the enforcer through `fenceEscapeLaunchers`, only when the fence is on.
-export const FENCE_LAUNCHERS = new Set(["systemd-run", "systemctl", "machinectl", "docker", "podman", "nerdctl", "ctr", "runc", "lxc", "nsenter",
+export const FENCE_LAUNCHERS = readOnlySet(["systemd-run", "systemctl", "machinectl", "docker", "podman", "nerdctl", "ctr", "runc", "lxc", "nsenter",
   "ssh", "mosh", "at", "batch", "crontab", "tmux", "screen", "dtach", "abduco", "busctl", "gdbus", "dbus-send"]);
 
 /**
@@ -460,19 +461,19 @@ function aliasUnsafe(cmd) {
 }
 
 /** G4: is setting `key` (to `value`, or to an unknown value when `undefined`) a doubt? `alias.<name>` values that start with `!` are read as commands by the caller. */
-let badKey = null; // P3-1: the git key (or env word) that made the last doubt, so the deny reason can name it; reset by beadCliCalls
-function cfgBad(key, value) {
+// P3-1: the git key (or env word) that made the last doubt lives on the per-call `ctx` (`ctx.badKey`), so a deny reason can name it and no call sees another call's key.
+function cfgBad(ctx, key, value) {
   if (CFG_KEY_OK_RE.test(key)) return false;
   if (/^alias\./i.test(key)) return value !== undefined && value.charCodeAt(0) === 45; // an alias that starts with an option can carry `-c core.pager=..`
   if (value !== undefined && CFG_INERT_KEY_RE.test(key) && inertWord(value)) return false;
-  badKey ??= key.length > 60 ? `${key.slice(0, 60)}...` : key;
+  ctx.badKey ??= key.length > 60 ? `${key.slice(0, 60)}...` : key;
   return true;
 }
 
 // One entry of GIT_CONFIG_PARAMETERS: `'key'='value'` or the old `'key=value'` (git quotes a `'` inside as `'\''`). Sticky, so each entry is read once.
 const PARAM_ENTRY_RE = /\s*'([^'=]*)(?:'(?:='((?:[^']|'\\'')*)')?|=((?:[^']|'\\'')*)')/y;
 /** G4 (N3): read GIT_CONFIG_PARAMETERS entry by entry (no key length bound). Alias commands go to `cmds`; returns true for a key that is a doubt, or for text that does not parse. */
-function gitParams(v, cmds) {
+function gitParams(ctx, v, cmds) {
   let pos = 0;
   let n = 0;
   let bad = false;
@@ -484,25 +485,25 @@ function gitParams(v, cmds) {
     if (++n > 256) return true; // shortcut: more than 256 entries is not a hand-set environment; deny on doubt
     const val = (m[2] ?? m[3])?.replace(/'\\''/g, "'");
     if (val !== undefined && val.charCodeAt(0) === 33 && /^alias\./i.test(m[1])) cmds.push(val.slice(1));
-    else if (cfgBad(m[1], val)) bad = true;
+    else if (cfgBad(ctx, m[1], val)) bad = true;
   }
   return bad;
 }
 
 /** G4: is this `NAME=value` env word one that makes git read a file or run a program? */
-function envWordBad(t, cmds) {
+function envWordBad(ctx, t, cmds) {
   const eq = t.indexOf("=");
   const name = t.slice(0, eq);
   const v = t.slice(eq + 1);
-  if (name === "GIT_CONFIG_PARAMETERS") return gitParams(v, cmds);
-  if (name.startsWith("GIT_CONFIG_KEY_")) return cfgBad(v, undefined);
+  if (name === "GIT_CONFIG_PARAMETERS") return gitParams(ctx, v, cmds);
+  if (name.startsWith("GIT_CONFIG_KEY_")) return cfgBad(ctx, v, undefined);
   if (name === "GIT_CONFIG_GLOBAL" || name === "GIT_CONFIG_SYSTEM" || name === "HOME" || name === "XDG_CONFIG_HOME") {
     if (v === "" || v === "/dev/null") return false;
-    badKey ??= name;
+    ctx.badKey ??= name;
     return true;
   }
   if (inertWord(v)) return false;
-  badKey ??= name;
+  ctx.badKey ??= name;
   return true;
 }
 
@@ -571,7 +572,7 @@ function gitAliasCommands(toks, ctx) {
     const c0 = t.charCodeAt(0);
     if (t.indexOf("!") >= 0) (bang ??= []).push(k);
     if ((c0 === 71 || c0 === 72 || c0 === 88 || c0 === 80 || c0 === 69 || c0 === 86 || c0 === 83) && ENV_WATCH_RE.test(t)) {
-      if (envWordBad(t, cmds ??= [])) {
+      if (envWordBad(ctx, t, cmds ??= [])) {
         while (leadOk && leadIdx < k) {
           const w = toks[leadIdx];
           if (afterWrap || isLeadWord(w)) { if (!afterWrap && WRAPPERS.has(base(w))) afterWrap = true; leadIdx++; } else leadOk = false;
@@ -585,9 +586,9 @@ function gitAliasCommands(toks, ctx) {
         cfgEnv = true;
         const v = t === "--config-env" ? toks[k + 1] ?? "" : t.startsWith("--config-env=") ? t.slice(13) : null;
         // `--config-env=key=NAME`: NAME holds the value, which we cannot read, so only an allowlisted key is no doubt.
-        if (v !== null && !CFG_KEY_OK_RE.test(v.slice(0, Math.max(v.indexOf("="), 0)))) { doubtGit = true; badKey ??= v.slice(0, Math.max(v.indexOf("="), 0)) || "--config-env"; }
+        if (v !== null && !CFG_KEY_OK_RE.test(v.slice(0, Math.max(v.indexOf("="), 0)))) { doubtGit = true; ctx.badKey ??= v.slice(0, Math.max(v.indexOf("="), 0)) || "--config-env"; }
       } else if (keyIdx < 0 && GIT_INCLUDE_KEY_RE.test(t) && !NOT_A_KEY_FLAG.has(toks[k - 1])) keyIdx = k;
-      else if (/^GIT_CONFIG_KEY_\d+=include(?:if\..*)?\.path$/i.test(t)) { doubtGit = true; badKey ??= "include.path"; }
+      else if (/^GIT_CONFIG_KEY_\d+=include(?:if\..*)?\.path$/i.test(t)) { doubtGit = true; ctx.badKey ??= "include.path"; }
     }
     if (t === "set") writeOpt = true;
     else if (c0 === 45) {
@@ -613,14 +614,14 @@ function gitAliasCommands(toks, ctx) {
     if (keyIdx >= 0) {
       let after = 0;
       for (let k = keyIdx + 1; k < toks.length; k++) if (toks[k].charCodeAt(0) !== 45) after++;
-      if (writeOpt || (!readAtKey && after > 0) || after > 1) { doubtGit = true; badKey ??= "include.path"; }
+      if (writeOpt || (!readAtKey && after > 0) || after > 1) { doubtGit = true; ctx.badKey ??= "include.path"; }
     }
     const sub = gitSubcommand(toks, gitIdx);
     if (sub >= 0 && toks[sub] === "config") {
       const w = configWrite(toks, sub + 1);
       if (w) {
         if (w.value !== undefined && w.value.charCodeAt(0) === 33 && /^alias\./i.test(w.key)) (cmds ??= []).push(w.value.slice(1));
-        else if (cfgBad(w.key, w.value)) doubtGit = true;
+        else if (cfgBad(ctx, w.key, w.value)) doubtGit = true;
       }
     }
     if (pairs) for (const p of pairs) {
@@ -628,7 +629,7 @@ function gitAliasCommands(toks, ctx) {
       const key = p.slice(0, eq);
       const val = p.slice(eq + 1);
       if (val.charCodeAt(0) === 33 && /^alias\./i.test(key)) (cmds ??= []).push(val.slice(1));
-      else if (cfgBad(key, val)) { doubtGit = true; break; }
+      else if (cfgBad(ctx, key, val)) { doubtGit = true; break; }
     }
   }
   if (!bang && !cmds && !doubtGit) return NO_ALIAS;
@@ -816,7 +817,7 @@ function scanSegment(toks, out, depth, ctx) {
   }
   const alias = gitAliasCommands(toks, ctx);
   for (const cmd of alias.cmds) scan(cmd, out, depth + 1, ctx);
-  if (alias.doubt) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true, key: badKey });
+  if (alias.doubt) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true, key: ctx.badKey });
   // verbAfter[k]: some token at index >= k is a bead write verb (suffix scan, so the loop stays linear).
   const verbAfter = new Array(toks.length + 1).fill(false);
   for (let k = toks.length - 1; k >= 0; k--) verbAfter[k] = verbAfter[k + 1] || WRITE_VERB_RE.test(toks[k]);
@@ -958,13 +959,12 @@ function scan(src, out, depth, ctx) {
  */
 export function beadCliCalls(command, opts = {}) {
   const out = [];
-  badKey = null;
   const text = String(command || "");
-  const ctx = { cwd: opts.cwd ?? opts.host?.projectDir ?? process.cwd(), home: (typeof opts.host?.homeDir === "string" && opts.host.homeDir) || homedir(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null, launchers: opts.launchers || null };
+  const ctx = { cwd: opts.cwd ?? opts.host?.projectDir ?? process.cwd(), home: (typeof opts.host?.homeDir === "string" && opts.host.homeDir) || homedir(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null, launchers: opts.launchers || null, badKey: null };
   try {
     scan(text, out, 0, ctx);
     // R5 P2-4: HOME, XDG_CONFIG_HOME or GIT_CONFIG_GLOBAL|SYSTEM was set and git runs somewhere in the command (maybe in another segment): deny on doubt.
-    if (ctx.envDoubt && ctx.sawGit) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true, key: badKey });
+    if (ctx.envDoubt && ctx.sawGit) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true, key: ctx.badKey });
     // G4 N4: a shell read stdin and a group around it redirects a file into it: read that file like `sh < f`.
     if (ctx.bareShell && ctx.stdinFiles) for (const f of ctx.stdinFiles) scanFile(f, out, 0, ctx);
     if (ctx.full || (ctx.runsFile && WRITES_FILE_RE.test(text))) looseScan(text, out, 0);

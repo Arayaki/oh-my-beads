@@ -27,7 +27,7 @@ import { homedir } from "os";
  * Values are model aliases (opus, sonnet, haiku) matching the agent .md frontmatter.
  * Alias-only: the Agent tool `model` parameter does not accept full model IDs.
  */
-export const DEFAULT_MODELS = {
+export const DEFAULT_MODELS = Object.freeze({
   "master": "opus",
   "scout": "opus",
   "fast-scout": "sonnet",
@@ -41,12 +41,13 @@ export const DEFAULT_MODELS = {
   "security-reviewer": "sonnet",
   "test-engineer": "sonnet",
   "supervisor": "opus",
-};
+});
 
 /** Defaults for the non-model keys (spec W6). */
-export const DEFAULT_SUPERVISOR = { at: ["round"], timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" };
-export const DEFAULT_ENFORCE = { doneGate: "deny", masterScope: "warn", fence: "off" };
-export const DEFAULT_REVIEW = { skipMaxFiles: 1 };
+// Frozen seeds (P1.9 review P1-2): a mutation of an export cannot change a later load. Every load copies them.
+export const DEFAULT_SUPERVISOR = Object.freeze({ at: Object.freeze(["round"]), timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" });
+export const DEFAULT_ENFORCE = Object.freeze({ doneGate: "deny", masterScope: "warn", fence: "off" });
+export const DEFAULT_REVIEW = Object.freeze({ skipMaxFiles: 1 });
 
 const isPosInt = (v) => Number.isInteger(v) && v > 0;
 

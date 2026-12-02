@@ -17,8 +17,9 @@ import { execFileSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync } from "fs";
 import { join, relative, resolve, isAbsolute, sep } from "path";
 import { readJson, writeJsonAtomic } from "./helpers.mjs";
+import { readOnlySet } from "./readonly-set.mjs";
 
-export const STATUS = ["open", "frozen", "reviewed", "accepted", "changes_requested", "rewriting", "blocked"];
+export const STATUS = Object.freeze(["open", "frozen", "reviewed", "accepted", "changes_requested", "rewriting", "blocked"]);
 export const CANDIDATE_RE = /^sha256:[0-9a-f]{64}$/;
 
 const LOCK_TRIES = 5;
@@ -433,7 +434,7 @@ export function normSeat(s) {
   return String(s || "").trim().toLowerCase().replace(/_/g, "-").replace(/^oh-my-beads:/, "");
 }
 
-export const SEAT_NAMES = new Set(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
+export const SEAT_NAMES = readOnlySet(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
 
 /**
  * Parse the `Seats:` line of a [REVIEW-PLAN] (PR-04). `none` as the first token means no

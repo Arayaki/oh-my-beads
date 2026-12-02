@@ -360,7 +360,7 @@ function runGates(data, toolName, x) {
     // B1: warn only, never deny (a project that does not use Mr.Beads must keep working). Parsed only for a switched-off session.
     if (ctx.switchedOff) {
       const write = MASTER_ONLY.includes(toolName) || toolName === BATCH
-        || (isShellTool(toolName) && beadCliCalls(extractBashCommand(data), { cwd: ctx.cwd, host: hostArg(host) }).some((c) => !isBeadRead(c)));
+        || (isShellTool(toolName) && beadCliCalls(extractBashCommand(data), { cwd: ctx.cwd, host }).some((c) => !isBeadRead(c)));
       if (write) return { type: "warn", reason: "OMB-STATE: this Mr.Beads session is switched off (active:false), so the bead gates (CLOSE-BYPASS, DONE-GATE) are NOT checking this call. Resume it with `claude --continue` (same session) or say \"cancel omb\" to drop it." };
     }
     return null;
@@ -434,7 +434,7 @@ function runGates(data, toolName, x) {
   // 2. Bead CLI through Bash (RR-01). A Peer (agent_id) may only read beads: close, create, update,
   //    assign, delete and every unknown subcommand are denied. Master may not close outside done().
   if (isShellTool(toolName)) {
-    const calls = beadCliCalls(extractBashCommand(data), { cwd, host: hostArg(host) });
+    const calls = beadCliCalls(extractBashCommand(data), { cwd, host });
     if (data.agent_id) {
       const bad = calls.find((c) => !isBeadRead(c));
       if (bad?.sub === "config-doubt") {
@@ -648,7 +648,7 @@ function fenceStep(data, toolName, x) {
     return { type: "deny", reason: `PERMISSION-RULE: your settings deny this command (${rule.rule} in ${rule.file}); the fence rewrite would hide it from Claude Code's own check, so the hook applies the rule` };
   }
   // The fence covers what the Peer's own shell starts, not a service manager, container runtime, scheduler or remote shell.
-  const escapes = fenceEscapeLaunchers(command, { cwd, host: hostArg(host) });
+  const escapes = fenceEscapeLaunchers(command, { cwd, host });
   if (escapes.length) {
     return { type: "deny", reason: `FENCE: a Peer may not run ${escapes.join(", ")} while enforce.fence is on: it starts work outside the fence (.beads and the OMB state root would be writable there)` };
   }

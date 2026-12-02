@@ -26,10 +26,11 @@
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { stripAgentPrefix } from "../helpers.mjs";
+import { readOnlySet } from "../readonly-set.mjs";
 import { getProjectStateRoot, resolveStateDir } from "../state-tools/resolve-state-dir.mjs";
 
 /** Roles that own the workflow (C1). Anything else with an identity is a peer. */
-export const ROOT_ROLES = Object.freeze(new Set(["master", "lead", "root"]));
+export const ROOT_ROLES = readOnlySet(["master", "lead", "root"]);
 
 /** Identity fields that prove a peer even when the role looks like a root's. */
 export const PEER_MARKERS = Object.freeze(["peerId", "parentId", "runId"]);

@@ -38,6 +38,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { readJson, writeJsonAtomic, isRegularFile } from "./helpers.mjs";
 import { getSupervisorConfig, loadConfig, getModelForRole } from "./config.mjs";
 import { withLock, readAllReviews, readHealth } from "./review-state.mjs";
+import { readOnlySet } from "./readonly-set.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = dirname(SELF);
@@ -56,7 +57,7 @@ const exitOf = (host) => (typeof host?.exit === "function" ? host.exit : null);
 /** P2-3: timestamps come from the host clock, never the ambient one. */
 const isoOf = (host) => new Date(nowOf(host)).toISOString();
 
-export const TERMINAL = new Set(["COMPLETE", "PARTIAL", "FAILED", "TIMEOUT"]);
+export const TERMINAL = readOnlySet(["COMPLETE", "PARTIAL", "FAILED", "TIMEOUT"]);
 export const BRIEF_SENTENCE = "Report observations and open questions. Do not give a verdict, do not instruct Peers.";
 
 // --- supervisor.json (W4) ---

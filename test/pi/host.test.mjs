@@ -104,9 +104,11 @@ test("the additive fields are present and typed on both hosts", () => {
     assert.equal(typeof host.pid, "number");
     assert.equal(typeof host.io.stdout, "function");
     assert.equal(typeof host.io.stderr, "function");
-    assert.equal(typeof host.transcript.read, "function");
     assert.equal(typeof host.capabilities.abortableExec, "boolean");
   }
+  // P1.9 review P1-1: a CC host owns a reader; a pi host has none until the shell injects one.
+  assert.equal(typeof ccHost().transcript.read, "function");
+  assert.equal(piHost().transcript, null);
   assert.equal(ccHost().capabilities.abortableExec, false);
   assert.equal(ccHost().exec, null, "a CC host must not offer the abortable exec");
   assert.equal(piHost().capabilities.abortableExec, true);

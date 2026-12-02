@@ -88,8 +88,8 @@ export function processIO(streams = {}) {
 /** Default clock: Date.now, behind the host so a test can freeze it. */
 const defaultNow = () => Date.now();
 
-/** Default transcript reader: the CC JSONL head reader below. */
-const ccTranscriptReader = { read: (path, opts) => readTranscriptHead(path, opts) };
+/** Default CC transcript reader: a fresh object per host, so no two hosts share one by reference. */
+const newCcTranscriptReader = () => ({ read: (path, opts) => readTranscriptHead(path, opts) });
 
 /** The contract 4.1 fields. */
 function contractFields(kind, defaults, overrides) {
@@ -111,7 +111,7 @@ function contractFields(kind, defaults, overrides) {
 }
 
 /** The additive fields; `exec` stays null until piHost() fills it. */
-function additiveFields(overrides) {
+function additiveFields(kind, overrides) {
   return {
     pid: overrides.pid ?? process.pid,
     // P2-3: the home directory is a host value, so a core or a path helper never
@@ -121,7 +121,9 @@ function additiveFields(overrides) {
     // The wall clock a child process shares with this one. `now` may be injected (a test, a skewed host); this is what
     // an absolute deadline sent to a child is expressed in.
     transportNow: overrides.transportNow ?? defaultNow,
-    transcript: overrides.transcript ?? ccTranscriptReader,
+    // P1.9: a CC host gets its own reader; a pi host has none unless one is injected
+    // (readTranscript() then reports "pi host has no transcript reader").
+    transcript: overrides.transcript ?? (kind === "claude" ? newCcTranscriptReader() : null),
     exec: null,
     capabilities: { abortableExec: false, ...overrides.capabilities },
   };
@@ -147,7 +149,7 @@ function processOptions(host, options) {
  * @param {object} overrides — caller injection, wins over defaults
  */
 function makeHost(kind, defaults, overrides = {}) {
-  const host = { ...contractFields(kind, defaults, overrides), ...additiveFields(overrides) };
+  const host = { ...contractFields(kind, defaults, overrides), ...additiveFields(kind, overrides) };
   // P2-3: a probe a core starts (fence, startup, Supervisor pre-flight) inherits
   // the host's cwd and env unless it asks for its own.
   const spawn = host.spawn;
