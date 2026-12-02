@@ -118,6 +118,9 @@ function additiveFields(overrides) {
     // calls homedir() itself and two hosts can live in one process.
     homeDir: overrides.homeDir ?? homedir(),
     io: overrides.io ?? processIO(),
+    // The wall clock a child process shares with this one. `now` may be injected (a test, a skewed host); this is what
+    // an absolute deadline sent to a child is expressed in.
+    transportNow: overrides.transportNow ?? defaultNow,
     transcript: overrides.transcript ?? ccTranscriptReader,
     exec: null,
     capabilities: { abortableExec: false, ...overrides.capabilities },

@@ -113,6 +113,7 @@ test("a crashed hook on a Bash call is blocked and the cause is named: non-zero 
   mkdirSync(join(dir, "scripts", "state-tools"), { recursive: true });
   for (const f of readdirSync(SCRIPTS_DIR)) if (/\.(mjs|cjs)$/.test(f) && f !== "bash-beads.mjs") copyFileSync(join(SCRIPTS_DIR, f), join(dir, "scripts", f));
   for (const f of readdirSync(join(SCRIPTS_DIR, "state-tools"))) if (/\.(mjs|cjs)$/.test(f)) copyFileSync(join(SCRIPTS_DIR, "state-tools", f), join(dir, "scripts", "state-tools", f));
+  mkdirSync(join(dir, "scripts", "core"), { recursive: true }); for (const f of readdirSync(join(SCRIPTS_DIR, "core"))) if (/\.(mjs|cjs)$/.test(f)) copyFileSync(join(SCRIPTS_DIR, "core", f), join(dir, "scripts", "core", f));
   const r = spawnSync(process.execPath, [join(dir, "scripts", "run.cjs"), join(dir, "scripts", "pre-tool-enforcer.mjs")], {
     input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" }, cwd: TEMP_DIR }), encoding: "utf8", env: { ...process.env, OMB_HOME },
   });

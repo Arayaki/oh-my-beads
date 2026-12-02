@@ -285,7 +285,7 @@ function looseScan(text, out, depth) {
 function scanFile(path, out, depth, ctx, shellSyntax = true) {
   ctx.runsFile = true;
   if (ctx.reads >= MAX_FILES || /[\s\n]/.test(path) || path.length > 4096) return;
-  const abs = resolve(ctx.cwd, path.replace(/^~(?=\/|$)/, homedir()));
+  const abs = resolve(ctx.cwd, path.replace(/^~(?=\/|$)/, ctx.home));
   if (ctx.files.has(abs)) return;
   ctx.files.add(abs);
   let text;
@@ -960,7 +960,7 @@ export function beadCliCalls(command, opts = {}) {
   const out = [];
   badKey = null;
   const text = String(command || "");
-  const ctx = { cwd: opts.cwd ?? opts.host?.projectDir ?? process.cwd(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null, launchers: opts.launchers || null };
+  const ctx = { cwd: opts.cwd ?? opts.host?.projectDir ?? process.cwd(), home: (typeof opts.host?.homeDir === "string" && opts.host.homeDir) || homedir(), files: new Set(), reads: 0, full: false, runsFile: false, envDoubt: false, sawGit: false, bareShell: false, stdinFiles: null, launchers: opts.launchers || null };
   try {
     scan(text, out, 0, ctx);
     // R5 P2-4: HOME, XDG_CONFIG_HOME or GIT_CONFIG_GLOBAL|SYSTEM was set and git runs somewhere in the command (maybe in another segment): deny on doubt.
