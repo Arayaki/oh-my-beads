@@ -65,6 +65,9 @@ const WORKFLOW_FIELDS = [
   ["index", "index"],
   ["generation", "generation"],
   ["rootEpoch", "root_epoch"],
+  // The parent-issued physical child session: a receipt binds only to this (C1/C2).
+  ["localSessionId", "local_session_id"],
+  ["sessionFile", "session_file"],
 ];
 
 function workflowEntry(identity) {

@@ -473,10 +473,19 @@ export function writeAffectsBead(rec, agentId, relPath) {
 
 export function applyReserve(rec, ev) {
   rec.reservations = rec.reservations || [];
-  rec.reservations.push({
+  const reservation = {
     agent_id: ev.agent_id || "", paths: ev.paths || [], mode: ev.mode === "shared" ? "shared" : "exclusive", region: ev.region || "",
-  });
+  };
+  // CONTRACTS C4: a partial grant is recorded as partial, never as the whole request.
+  // The key is written only when the grant really is partial, so a CC record is unchanged.
+  if (ev.partial) reservation.partial = true;
+  // C2: a peer's grant carries its verified child session and generation. Written
+  // only when supplied, so a CC record is unchanged.
+  if (ev.peer_session) reservation.peer_session = ev.peer_session;
+  if (Number.isFinite(ev.generation)) reservation.generation = ev.generation;
+  rec.reservations.push(reservation);
   if (ev.unverified) addFact(rec, "unverified-grant", (ev.paths || []).join(","), nowIso(ev));
+  if (ev.partial) addFact(rec, "partial-grant", (ev.denied || []).join(",") || (ev.paths || []).join(","), nowIso(ev));
   if ((ev.paths || []).some((p) => GLOB_RE.test(String(p)))) addFact(rec, "glob-reservation", "", nowIso(ev));
   return true;
 }
@@ -485,7 +494,10 @@ export function applyReserve(rec, ev) {
 export function applyWrite(rec, ev) {
   const now = nowIso(ev);
   rec.writes = rec.writes || [];
-  rec.writes.push({ agent_id: ev.agent_id || "", path: ev.path, at: now, digest: ev.digest || "" });
+  const written = { agent_id: ev.agent_id || "", path: ev.path, at: now, digest: ev.digest || "" };
+  if (ev.peer_session) written.peer_session = ev.peer_session;
+  if (Number.isFinite(ev.generation)) written.generation = ev.generation;
+  rec.writes.push(written);
   const st = rec.status;
   if (st === "frozen" || st === "reviewed" || st === "accepted") {
     if (!rec.review_voided) {
@@ -495,7 +507,8 @@ export function applyWrite(rec, ev) {
     }
     return "voided";
   }
-  if (st === "changes_requested" && agentIds(rec).has(ev.agent_id)) {
+  // `ev.peer`: a pi peer logs its digest only. The status transition belongs to the root.
+  if (st === "changes_requested" && !ev.peer && agentIds(rec).has(ev.agent_id)) {
     rec.status = "rewriting";
     return "rewriting";
   }
@@ -563,6 +576,83 @@ export function applyVerdict(rec, ev) {
   };
   if ((rec.seats || []).every((s) => rec.seats_returned[s])) rec.status = "reviewed";
   return true;
+}
+
+/**
+ * Is a delivered verdict receipt promotable? Pure: every field of the receipt is
+ * compared with the record and with the parent-issued assignment of its sender.
+ * The first failure names the reason; `null` means every field binds.
+ *
+ * @param {object} rec — review record
+ * @param {object} receipt — the receipt being built (see applyReceipt)
+ * @param {object} ev — the event, including `drift` and `assignment`
+ * @returns {string|null}
+ */
+function receiptProblem(rec, receipt, ev) {
+  // CONTRACTS C3: a call whose actual input or issuer is not the recorded permit is
+  // not the call that was allowed, so nothing it delivered may promote.
+  if (ev.drift) return ev.drift;
+  if (!receipt.verdict) return "verdict-missing";
+  if (!receipt.peer) return "no-issuer";
+  if (!receipt.seat || !SEAT_NAMES.has(receipt.seat)) return "unknown-seat";
+  if (!(rec.seats || []).includes(receipt.seat)) return "seat-not-planned";
+  if (receipt.round === null || receipt.round !== rec.round) return "stale-round";
+  if (rec.status !== "frozen") return "not-frozen";
+  if (!receipt.counts) return "counts-missing";          // C2: explicit, well-formed Counts
+  if (!receipt.candidate) return "digest-missing";       // C2: the candidate digest
+  if (receipt.candidate !== rec.candidate) return "digest-mismatch";
+  if (!ev.assignment) return "unknown-peer";             // no parent-issued record of this sender
+  if (normSeat(ev.assignment.role) !== receipt.seat) return "wrong-peer";
+  if (receipt.generation !== receipt.expected_generation) return "wrong-generation";
+  return null;
+}
+
+/**
+ * Provisional seat receipt of a delivered verdict (CONTRACTS C2, C4 — pi only).
+ *
+ * On pi a successful server `msg` is *delivery*, not a verdict: the parent owns
+ * promotion (C6). So this records what arrived and whether it binds — bead (the
+ * record's own id), seat, round, candidate digest, the sender's peer, child
+ * session and generation against the parent-issued assignment, the explicit
+ * Counts, and the verdict — and it never writes `seats_returned`, `status` or
+ * `decision`. `binds` is therefore only a statement about the delivered fields;
+ * `valid` stays false until the parent has validated the matching handback, and
+ * `promoted` stays false always. Delivery alone can never promote a verdict.
+ *
+ * The CC path is untouched: `applyVerdict` still records the verdict itself.
+ *
+ * @param {object} rec — review record (mutated)
+ * @param {object} ev — {seat, round, candidate, verdict, counts, p1, p2, p3, peer,
+ *   peer_session, generation, assignment, drift, drift_detail, now}. `assignment` is
+ *   the parent-issued record of the sender ({peer, generation, session, role}) or null.
+ * @returns {{binds: boolean, valid: boolean, reason: string|null, receipt: object}}
+ */
+export function applyReceipt(rec, ev) {
+  const now = nowIso(ev);
+  const seat = normSeat(ev.seat);
+  const generation = Number.isFinite(ev.generation) ? ev.generation : null;
+  const receipt = {
+    seat, round: Number.isInteger(ev.round) ? ev.round : null, verdict: ev.verdict || null,
+    candidate: ev.candidate || null, counts: ev.counts || null,
+    p1: ev.p1 ?? null, p2: ev.p2 ?? null, p3: ev.p3 ?? null,
+    peer: ev.peer || "", peer_session: ev.peer_session || null, generation,
+    expected_peer: ev.assignment?.peer || "",
+    expected_session: ev.assignment?.session || null,
+    expected_generation: Number.isFinite(ev.assignment?.generation) ? ev.assignment.generation : null,
+    delivery: "msg", provisional: true, promoted: false,
+    valid: false, binds: false, reason: null, at: now,
+  };
+  receipt.reason = receiptProblem(rec, receipt, ev);
+  // C2: the fields bind when every one of them matches the record and the
+  // parent-issued assignment. That is still not a promotion — only the parent's
+  // handback check (C6) may set `valid`.
+  receipt.binds = receipt.reason === null;
+  rec.receipts = rec.receipts || [];
+  rec.receipts.push(receipt);
+  if (!receipt.binds) {
+    addFact(rec, receipt.reason, `${seat || "unknown seat"} ${receipt.peer || "no peer"}${ev.drift_detail ? ` ${ev.drift_detail}` : ""}`, now);
+  }
+  return { binds: receipt.binds, valid: receipt.valid, reason: receipt.reason, receipt };
 }
 
 function allSeatsClean(rec) {
