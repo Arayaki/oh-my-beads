@@ -52,6 +52,7 @@ import { join } from "path";
 import { getProjectStateRoot } from "../state-tools/resolve-state-dir.mjs";
 import { workflowIdentityOf, workflowSelection } from "./workflow.mjs";
 import { trackingStateDir } from "./workflow.mjs";
+import { withLeaseSync } from "../workflow-lease.mjs";
 import {
   readJson, writeJsonAtomic, buildHookOutput, getQuietLevel, beadsVillageCommand, stripAgentPrefix, isRegularFile,
 } from "../helpers.mjs";
@@ -713,7 +714,9 @@ export async function handle(input, host) {
   // speaks for the root's session counters.
   if (peerEvent) {
     if (session.mode === "mr.beads") {
-      try { handlePeerReviewState(data, stateDir, directory, toolName, host, ctx); } catch { /* best effort */ }
+      // review-p16 r4/r5: the workflow lease is held from the issuerAssignment lookup through the receipt/fact write,
+      // so a correction (generation bump) cannot land between the check and the write. No lease, no write.
+      try { withLeaseSync(stateDir, () => handlePeerReviewState(data, stateDir, directory, toolName, host, ctx), { pid: host?.pid }); } catch { /* best effort */ }
     }
     return out(null);
   }
