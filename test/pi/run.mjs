@@ -7,8 +7,8 @@
  * Not wired into `npm test`: test/run-all.mjs reads test/ non-recursively, so
  * nothing here is discovered by the default suite.
  *
- *   node test/pi/run.mjs                 every *.test.mjs under test/pi/
- *   node test/pi/run.mjs live            only test/pi/live/
+ *   node test/pi/run.mjs                 every *.test.mjs under test/pi/ except test/pi/live/
+ *   node test/pi/run.mjs live            only test/pi/live/ (the one way to run it)
  *   node test/pi/run.mjs <dir>           only test/pi/<dir>/
  *
  * A directory that contains no test file is a failure, not a pass: node --test
@@ -16,11 +16,14 @@
  */
 import { spawnSync } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const scope = process.argv[2] ? join(here, process.argv[2]) : here;
+const scope = process.argv[2] ? resolve(here, process.argv[2]) : here;
+// Live tests run only when the scope is test/pi/live itself (or inside it).
+const liveDir = join(here, "live");
+const wantLive = scope === liveDir || scope.startsWith(liveDir + sep);
 
 function collect(dir, out) {
   let entries;
@@ -32,7 +35,10 @@ function collect(dir, out) {
   }
   for (const name of entries) {
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) collect(p, out);
+    if (statSync(p).isDirectory()) {
+      if (p === liveDir && !wantLive) continue;
+      collect(p, out);
+    }
     else if (name.endsWith(".test.mjs")) out.push(p);
   }
 }

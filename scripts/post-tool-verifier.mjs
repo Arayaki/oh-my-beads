@@ -29,7 +29,11 @@ process.stdin.on("data", (chunk) => (input += chunk));
 process.stdin.on("end", async () => {
   const host = ccHost();
   let data = null;
-  try { data = JSON.parse(input.trim()); } catch { /* unparseable: nothing to verify */ }
+  let parsed = false;
+  try { data = JSON.parse(input.trim()); parsed = true; } catch { /* unparseable: nothing to verify */ }
+  // CC parity: the old wrapper read `data.cwd` after a good parse, so a JSON `null` was an
+  // uncaught TypeError (stack on stderr, exit 1, no stdout). Keep those bytes; pi is unaffected.
+  if (parsed) void data.cwd;
   const output = await handle(data, host);
   if (output) printOutput(output, host);
 });

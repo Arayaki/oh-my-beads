@@ -29,7 +29,10 @@ process.stdin.on("data", (chunk) => (input += chunk));
 process.stdin.on("end", async () => {
   const host = ccHost();
   let data = null;
-  try { data = JSON.parse(input.trim()); } catch { /* unparseable: nothing to verify, print nothing */ }
+  let parsed = false;
+  try { data = JSON.parse(input.trim()); parsed = true; } catch { /* unparseable: nothing to verify, print nothing */ }
+  // CC parity: a parsed JSON `null` crashed the old wrapper here (exit 1, no stdout).
+  if (parsed) void data.cwd;
   const output = await handle(data, host);
   if (output) printOutput(output, host);
 });
