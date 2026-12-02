@@ -26,6 +26,7 @@ import { writeFileSync, existsSync, mkdirSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { resolveStateDir, resolveHandoffsDir } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic } from "../helpers.mjs";
+import { workflowSelection, workflowHandoffsDir } from "./workflow.mjs";
 
 // --- Helpers ---
 function writeTextFile(path, content) {
@@ -47,9 +48,22 @@ export async function handle(input, host) {
   // Unparseable stdin: nothing written, nothing printed.
   if (!input || typeof input !== "object") return "";
 
-  const directory = input.cwd || host.projectDir;
-  const { stateDir } = resolveStateDir(directory, input, host);
-  const handoffsDir = resolveHandoffsDir(directory, host);
+  // P1-1/P2-2: on pi the canonical identity selects the workflow dir and its own
+  // handoffs; the CC path keeps the old resolver and the checkout-level handoffs.
+  let directory;
+  let stateDir;
+  let handoffsDir;
+  if (host.kind === "pi") {
+    const selection = workflowSelection(input, host);
+    if (!selection.ok || !selection.stateDir || !selection.isRoot) return "";
+    directory = selection.dir;
+    stateDir = selection.stateDir;
+    handoffsDir = workflowHandoffsDir(selection, host);
+  } else {
+    directory = input.cwd || host.projectDir;
+    stateDir = resolveStateDir(directory, input, host).stateDir;
+    handoffsDir = resolveHandoffsDir(directory, host);
+  }
 
   // Read current session state
   const sessionFile = join(stateDir, "session.json");

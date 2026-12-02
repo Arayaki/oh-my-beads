@@ -24,7 +24,8 @@
  */
 
 import { join, resolve } from "path";
-import { resolveStateDir, getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
+import { getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
+import { trackingStateDir } from "./workflow.mjs";
 import { readJson, writeJsonAtomic, buildHookOutput, beadsVillageCommand } from "../helpers.mjs";
 
 const HOOK_EVENT = "PostToolUseFailure";
@@ -81,11 +82,15 @@ export async function handle(input, host) {
   // User interrupts (Esc) are not tool failures — don't count them toward escalation.
   if (input.is_interrupt === true) return buildHookOutput(HOOK_EVENT, null);
 
-  const directory = input.cwd || host.projectDir;
-  const { stateDir } = resolveStateDir(directory, input, host);
+  // R2-P1-2: the retry/escalation state belongs to the workflow. On pi a bound
+  // peer writes into its root's workflow store, not into its own physical
+  // session; an unbound pi caller records nothing. CC keeps its session dir.
+  const stateDir = trackingStateDir(input, host);
+  if (!stateDir) return buildHookOutput(HOOK_EVENT, null);
   const errorFile = join(stateDir, "last-tool-error.json");
 
   // Path containment guard — stateDir may be under system root or project dir
+  const directory = input.cwd || host.projectDir;
   const systemRoot = getSystemRoot(host);
   if (!isPathContained(directory, stateDir) && !isPathContained(systemRoot, stateDir)) {
     return buildHookOutput(HOOK_EVENT, null);

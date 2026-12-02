@@ -77,7 +77,10 @@ export function fenceTargets(cwd, host) {
   if (env.BEADS_DIR) add(resolve(cwd, env.BEADS_DIR));
   add(getProjectStateRoot(cwd, host));
   const here = resolve(cwd);
-  for (const r of [getSystemRoot(host), env.CLAUDE_PLUGIN_ROOT, join(homedir(), ".claude"), env.CLAUDE_CONFIG_DIR]) {
+  const hostRoots = host?.kind === "pi"
+    ? [host.pluginRoot, host.configDir]
+    : [env.CLAUDE_PLUGIN_ROOT, join(homedir(), ".claude"), env.CLAUDE_CONFIG_DIR];
+  for (const r of [getSystemRoot(host), ...hostRoots]) {
     if (!r) continue;
     const root = resolve(r);
     if (here !== root && !here.startsWith(root + sep)) add(root);

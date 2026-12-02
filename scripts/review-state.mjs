@@ -24,6 +24,19 @@ export const CANDIDATE_RE = /^sha256:[0-9a-f]{64}$/;
 const LOCK_TRIES = 5;
 const LOCK_WAIT_MS = 20;
 const LOCK_STALE_MS = 5000;
+
+/**
+ * Why the lock, the candidate budget and the git subprocess never read the ambient
+ * clock (review P1-4): a caller that passes ``host`` (pi) gets the injected clock and
+ * an explicitly bounded subprocess; without a host the CC code path is byte-identical.
+ */
+function clockOf(options) {
+  if (typeof options?.now === "function") return options.now;
+  // The host owns the clock (R2-P2-2): a pi caller passes `host` and the budget
+  // must be measured by that clock, not by the ambient one.
+  if (typeof options?.host?.now === "function") return options.host.now;
+  return Date.now;
+}
 const HASH_MAX_MS = 2000;
 const HASH_MAX_FILES = 200;
 
@@ -82,6 +95,7 @@ export function withLock(lockDir, fn, opts = {}) {
   const tries = opts.tries ?? LOCK_TRIES;
   const waitMs = opts.waitMs ?? LOCK_WAIT_MS;
   const staleMs = opts.staleMs ?? LOCK_STALE_MS;
+  const now = clockOf(opts);
   let held = false;
   for (let i = 0; i < tries && !held; i++) {
     try {
@@ -91,7 +105,7 @@ export function withLock(lockDir, fn, opts = {}) {
     } catch (err) {
       if (err.code !== "EEXIST") return { ok: false };
       try {
-        if (Date.now() - statSync(lockDir).mtimeMs > staleMs) {
+        if (now() - statSync(lockDir).mtimeMs > staleMs) {
           rmdirSync(lockDir);
           continue; // take over without waiting
         }
@@ -108,14 +122,14 @@ export function withLock(lockDir, fn, opts = {}) {
 }
 
 /** Read-modify-write one bead file under its lock. fn(rec) mutates rec and may return a value. */
-export function updateReview(S, id, fn) {
+export function updateReview(S, id, fn, host) {
   const path = reviewPath(S, id);
   return withLock(`${reviewsDir(S)}/${safeId(id)}.lock`, () => {
     const rec = readJson(path) || blankReview(id);
     const value = fn(rec);
-    writeJsonAtomic(path, rec);
+    writeJsonAtomic(path, rec, host);
     return value;
-  });
+  }, { now: host?.now });
 }
 
 // --- hook-health.json (msg_seen, facts) ---
@@ -126,13 +140,13 @@ export function readHealth(S) {
   return readJson(healthPath(S)) || { msg_seen: 0 };
 }
 
-export function updateHealth(S, fn) {
+export function updateHealth(S, fn, host) {
   return withLock(`${S}/hook-health.lock`, () => {
     const h = readJson(healthPath(S)) || { msg_seen: 0 };
     const value = fn(h);
-    writeJsonAtomic(healthPath(S), h);
+    writeJsonAtomic(healthPath(S), h, host);
     return value;
-  });
+  }, { now: host?.now });
 }
 
 // --- Candidate hash (W3) ---
@@ -173,22 +187,111 @@ function walk(abs, out, budget) {
     const p = join(abs, e.name);
     if (e.isDirectory()) { if (!HASH_SKIP_DIRS.has(e.name)) walk(p, out, budget); continue; }
     if (!e.isFile() || HASH_SKIP_FILE_RE.test(e.name)) continue;
-    if (out.length >= HASH_MAX_FILES || Date.now() > budget.deadline) { budget.over = true; return; }
+    if (out.length >= HASH_MAX_FILES || budget.now() > budget.deadline) { budget.over = true; return; }
     out.push(p);
   }
 }
 
-const git = (cwd, args, budget) => execFileSync("git", ["-C", cwd, ...args], {
-  stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-  timeout: Math.max(50, Math.min(1500, budget.deadline - Date.now())),
-});
+// The CC per-call cap, unchanged: every legacy hash keeps its exact timeout.
+const GIT_CALL_TIMEOUT_MS = 1500;
+
+/** What one CC git call may spend: the 1.5 s cap, never more than the remaining budget. */
+function ccGitTimeout(budget) {
+  return Math.max(50, Math.min(GIT_CALL_TIMEOUT_MS, budget.deadline - budget.now()));
+}
+
+/**
+ * Record one git call. Both hosts record the same shape, so a CC/pi comparison is
+ * a real comparison (R2-P2-2): which command, how much of the request budget was
+ * left when it started, what it returned, and whether it hit the timeout.
+ */
+function recordGit(budget, args, r, startedWithMs) {
+  const timedOut = r?.error?.code === "ETIMEDOUT" || r?.signal === "SIGTERM";
+  budget.evidence.push({
+    git: args.join(" "), status: r?.status ?? null, signal: r?.signal ?? null,
+    timedOut, remainingMs: Math.max(0, startedWithMs), timeoutMs: r?.timeoutMs ?? null,
+    error: r?.error ? String(r.error.code || r.error.message) : null,
+  });
+  return timedOut;
+}
+
+// CC: unchanged args, stdio and inherited process env, so every legacy hash stays identical.
+function ccGit(cwd, args, budget) {
+  const timeout = ccGitTimeout(budget);
+  const startedWithMs = budget.deadline - budget.now();
+  try {
+    const stdout = execFileSync("git", ["-C", cwd, ...args], {
+      stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
+      timeout,
+    });
+    recordGit(budget, args, { status: 0, timeoutMs: timeout }, startedWithMs);
+    return stdout;
+  } catch (err) {
+    // execFileSync throws with `signal: SIGTERM` + `code: ETIMEDOUT` on a timeout.
+    recordGit(budget, args, { status: err?.status ?? null, signal: err?.signal ?? null, error: err, timeoutMs: timeout }, startedWithMs);
+    throw err;
+  }
+}
+
+/**
+ * Pi must never replace interrupted Git enumeration with a wider filesystem walk.
+ */
+const GIT_MAX_OUTPUT = 32 * 1024 * 1024;
+
+async function piGit(cwd, args, budget) {
+  const remaining = budget.deadline - budget.now();
+  let r;
+  if (!piBudgetSpent(budget)) {
+    try {
+      r = await budget.host.exec("git", ["-C", cwd, ...args], {
+        cwd, env: { ...budget.host.env, LC_ALL: "C" }, deadline: budget.deadline,
+        signal: budget.signal, maxBuffer: GIT_MAX_OUTPUT,
+      });
+    } catch (error) { r = { error }; }
+  }
+  const timedOut = Boolean(r?.timedOut || budget.now() >= budget.deadline);
+  const aborted = Boolean(r?.aborted || budget.signal?.aborted);
+  const error = r?.error || r?.inputError;
+  const capped = r?.stdoutTruncated || r?.stderrTruncated;
+  budget.evidence.push({
+    git: args.join(" "), status: r?.code ?? null, signal: r?.signal ?? null,
+    timedOut, aborted, remainingMs: Math.max(0, remaining), timeoutMs: Math.max(0, remaining),
+    error: error ? String(error.code || error.message) : capped ? "ENOBUFS" : null,
+  });
+  if (!r || error || r.signal || timedOut || aborted || capped) return null;
+  return r;
+}
+
+function piBudgetSpent(budget) {
+  return budget.signal?.aborted || budget.now() >= budget.deadline;
+}
+
+async function listPiFiles(abs, out, budget, cwd) {
+  if (budget.git === undefined) {
+    const probe = await piGit(cwd, ["rev-parse", "--is-inside-work-tree"], budget);
+    if (probe?.code === 128 && probe.stderr?.startsWith("fatal: not a git repository")) budget.git = false;
+    else if (probe?.code === 0 && probe.stdout?.trim() === "false") budget.git = false;
+    else if (probe?.code === 0 && probe.stdout?.trim() === "true") {
+      const ignore = await piGit(cwd, ["check-ignore", "-q", "--", "."], budget);
+      if (ignore?.code === 0 || ignore?.code === 1) budget.git = ignore.code === 1;
+    }
+  }
+  if (budget.git === false) { walk(abs, out, budget); return; }
+  if (budget.git !== true) { budget.over = budget.gitIncomplete = true; return; }
+  const result = await piGit(cwd, ["--literal-pathspecs", "ls-files", "-co", "--exclude-standard", "-z", "--", relative(cwd, abs) || "."], budget);
+  if (result?.code !== 0 || (result.stdout && !result.stdout.endsWith("\0"))) {
+    budget.over = budget.gitIncomplete = true;
+    return;
+  }
+  appendGitFiles((result.stdout ?? "").split("\0").filter(Boolean), cwd, out, budget);
+}
 
 /** True once per computeCandidate when cwd is inside a git work tree and is not itself ignored. */
 function gitUsable(cwd, budget) {
   if (budget.git === undefined) {
     try {
-      budget.git = git(cwd, ["rev-parse", "--is-inside-work-tree"], budget).trim() === "true";
-      if (budget.git) { try { git(cwd, ["check-ignore", "-q", "--", "."], budget); budget.git = false; } catch { /* exit 1: not ignored */ } }
+      budget.git = ccGit(cwd, ["rev-parse", "--is-inside-work-tree"], budget).trim() === "true";
+      if (budget.git) { try { ccGit(cwd, ["check-ignore", "-q", "--", "."], budget); budget.git = false; } catch { /* exit 1: not ignored */ } }
     } catch { budget.git = false; }
   }
   return budget.git;
@@ -199,19 +302,23 @@ function listFiles(abs, out, budget, cwd) {
   if (cwd && gitUsable(cwd, budget)) {
     try {
       const rel = relative(cwd, abs) || ".";
-      const names = git(cwd, ["--literal-pathspecs", "ls-files", "-co", "--exclude-standard", "-z", "--", rel], budget).split("\0").filter(Boolean);
-      for (const n of names) {
-        if (budget.over) return;
-        if (n.split("/").some((seg) => GIT_SKIP_DIRS.has(seg))) continue;
-        const p = resolve(cwd, n);
-        if (n.endsWith("/")) { walk(p, out, budget); continue; } // a nested repository: git lists only the directory
-        if (out.length >= HASH_MAX_FILES || Date.now() > budget.deadline) { budget.over = true; return; }
-        out.push(p);
-      }
+      const names = ccGit(cwd, ["--literal-pathspecs", "ls-files", "-co", "--exclude-standard", "-z", "--", rel], budget).split("\0").filter(Boolean);
+      appendGitFiles(names, cwd, out, budget);
       return;
     } catch { /* git failed or timed out: use the static list */ }
   }
   walk(abs, out, budget);
+}
+
+function appendGitFiles(names, cwd, out, budget) {
+  for (const n of names) {
+    if (budget.over) return;
+    if (n.split("/").some((seg) => GIT_SKIP_DIRS.has(seg))) continue;
+    const p = resolve(cwd, n);
+    if (n.endsWith("/")) { walk(p, out, budget); continue; } // Git lists nested repositories as directories.
+    if (out.length >= HASH_MAX_FILES || budget.now() > budget.deadline) { budget.over = true; return; }
+    out.push(p);
+  }
 }
 
 function fileHash(abs) {
@@ -220,10 +327,38 @@ function fileHash(abs) {
 
 /**
  * Candidate for a bead record (W3). Only granted paths enter the manifest.
- * Returns { candidate, facts } where candidate is "unhashed" on overrun.
+ * Returns { candidate, facts, manifest, git } (a Promise when given a pi host).
+ * A pi caller may supply an absolute deadline and AbortSignal. The candidate
+ * is "unhashed" when hashing or enumeration cannot finish within that budget.
  */
 export function computeCandidate(cwd, rec, opts = {}) {
-  const budget = { deadline: Date.now() + (opts.maxMs ?? HASH_MAX_MS), over: false };
+  const now = clockOf(opts);
+  const pi = opts.host?.kind === "pi";
+  const deadline = pi && opts.deadline != null ? opts.deadline : now() + (opts.maxMs ?? HASH_MAX_MS);
+  const budget = { deadline, over: false, now, host: pi ? opts.host : null, signal: opts.signal, evidence: [] };
+  const steps = hashCandidate(cwd, rec, budget);
+  if (pi) return hashPiCandidate(cwd, steps, budget);
+  let step = steps.next();
+  while (!step.done) {
+    const files = [];
+    listFiles(step.value, files, budget, cwd);
+    step = steps.next(files);
+  }
+  return step.value;
+}
+
+async function hashPiCandidate(cwd, steps, budget) {
+  let step = steps.next();
+  while (!step.done) {
+    const files = [];
+    await listPiFiles(step.value, files, budget, cwd);
+    step = steps.next(files);
+  }
+  return step.value;
+}
+
+function* hashCandidate(cwd, rec, budget) {
+  const spent = () => budget.host ? piBudgetSpent(budget) : budget.now() > budget.deadline;
   const facts = [];
   const ids = agentIds(rec);
   const lines = [];
@@ -239,7 +374,7 @@ export function computeCandidate(cwd, rec, opts = {}) {
     }
   }
   for (const [rel, mode] of seen) {
-    if (budget.over || Date.now() > budget.deadline) { budget.over = true; break; }
+    if (budget.over || spent()) { budget.over = true; break; }
     if (mode === "shared") {
       const digests = (rec.writes || [])
         .filter((w) => ids.has(w.agent_id) && (w.path === rel || w.path.startsWith(rel + "/")))
@@ -251,17 +386,28 @@ export function computeCandidate(cwd, rec, opts = {}) {
     let isDir = false;
     try { isDir = statSync(abs).isDirectory(); } catch { /* missing */ }
     if (isDir) {
-      const files = [];
-      listFiles(abs, files, budget, cwd);
-      for (const f of files) { const h = fileHash(f); manifest[toRelPath(cwd, f)] = h; lines.push(`${toRelPath(cwd, f)}\0${h}\n`); }
+      const files = yield abs;
+      for (const f of files) {
+        if (budget.host && (budget.over || spent())) break;
+        const p = toRelPath(cwd, f);
+        const h = fileHash(f); manifest[p] = h; lines.push(`${p}\0${h}\n`);
+      }
     } else {
       const h = fileHash(abs); manifest[rel] = h;
       lines.push(`${rel}\0${h}\n`);
     }
   }
-  if (budget.over) return { candidate: "unhashed", facts: [...new Set([...facts, "hash-overrun"])], manifest };
-  lines.sort();
-  return { candidate: "sha256:" + sha256Hex(lines.join("")), facts: [...new Set(facts)], manifest };
+  if (budget.evidence.some((e) => e.timedOut)) facts.push("git-timeout");
+  if (budget.host && budget.signal?.aborted) facts.push("hash-aborted");
+  if (budget.host && budget.gitIncomplete) facts.push("git-incomplete");
+  const result = (candidate) => ({ candidate, facts: [...new Set(facts)], manifest, git: budget.evidence });
+  if (!budget.over && (!budget.host || !spent())) {
+    lines.sort();
+    const candidate = "sha256:" + sha256Hex(lines.join(""));
+    if (!budget.host || !spent()) return result(candidate);
+  }
+  facts.push("hash-overrun");
+  return result("unhashed");
 }
 
 // --- Transition helpers ---
@@ -482,38 +628,50 @@ export function applyBlock(rec, ev) {
  * @returns {{ ok: boolean, reason?: string, warn?: string, facts?: string[] }}
  * `reason` is the exact W7 text (without the "[oh-my-beads] " prefix).
  */
-export function evaluateDoneGate(S, cwd, id) {
+export function evaluateDoneGate(S, cwd, id, host, options = {}) {
   const rec = readReview(S, id);
   const cur = (r) => ` (current candidate ${r?.candidate}, round ${r?.round})`;
   if (!rec || rec.status === "open") return { ok: false, reason: `DONE-GATE: no REVIEW-PLAN for ${id}` };
   if (rec.decision !== "ACCEPT") return { ok: false, reason: `DONE-GATE: no ACCEPT for ${id}${cur(rec)}` };
-  let unverified = rec.candidate === "unhashed";
   if (rec.review_voided) return { ok: false, reason: `DONE-GATE: candidate changed after review for ${id}${cur(rec)}` };
+  const compare = (result) => finishDoneGate(rec, id, cur, result, host?.kind === "pi");
+  if (rec.candidate === "unhashed") return compare(null);
+  const result = computeCandidate(cwd, rec, { ...options, now: host?.now, host });
+  return host?.kind === "pi" ? result.then(compare) : compare(result);
+}
+
+function finishDoneGate(rec, id, cur, now, pi) {
+  const unverified = !now || now.candidate === "unhashed";
+  const gitEvidence = now?.git ?? [];
+  const evidence = pi ? { facts: now?.facts ?? [], git: gitEvidence } : {};
+  if (unverified && pi) {
+    return { ok: false, code: "verification-unavailable", reason: `DONE-GATE: candidate verification unavailable for ${id}${cur(rec)}`,
+      ...evidence, facts: now?.facts ?? ["candidate-unhashed"] };
+  }
   if (!unverified) {
-    const now = computeCandidate(cwd, rec);
-    if (now.candidate === "unhashed") unverified = true; // overrun now: cannot compare, warn
-    else if (now.candidate !== rec.candidate) {
+    if (now.candidate !== rec.candidate) {
       // PR-05: name the paths so Master can tell a side effect (build output) from an edit.
       const was = rec.manifest || {};
       const changed = [...new Set([...Object.keys(was), ...Object.keys(now.manifest || {})])]
         .filter((p) => was[p] !== now.manifest?.[p]).sort();
       const named = changed.length ? ` [changed paths: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", ..." : ""}]` : "";
-      return { ok: false, reason: `DONE-GATE: candidate changed after review for ${id}${cur(rec)}${named}` };
+      return { ok: false, reason: `DONE-GATE: candidate changed after review for ${id}${cur(rec)}${named}`, ...evidence };
     }
   }
   const bad = (rec.seats || []).find((s) => {
     const r = rec.seats_returned?.[s];
     return !r || r.round !== rec.round || r.p1 !== 0;
   });
-  if (bad) return { ok: false, reason: `DONE-GATE: seat ${bad} missing or P1>0 for ${id}` };
+  if (bad) return { ok: false, reason: `DONE-GATE: seat ${bad} missing or P1>0 for ${id}`, ...evidence };
   if ((rec.seats || []).length === 0 && !String(rec.plan_reason || "").trim()) {
-    return { ok: false, reason: `DONE-GATE: seat none missing or P1>0 for ${id}` };
+    return { ok: false, reason: `DONE-GATE: seat none missing or P1>0 for ${id}`, ...evidence };
   }
   if (rec.decision_candidate !== rec.candidate) {
-    return { ok: false, reason: `DONE-GATE: ACCEPT bound to a different candidate for ${id}${cur(rec)}` };
+    return { ok: false, reason: `DONE-GATE: ACCEPT bound to a different candidate for ${id}${cur(rec)}`, ...evidence };
   }
   if (unverified) {
-    return { ok: true, warn: `DONE-GATE: candidate for ${id} is unhashed (hash-overrun); not verified`, facts: ["hash-overrun"] };
+    return { ok: true, warn: `DONE-GATE: candidate for ${id} is unhashed (hash-overrun); not verified`, facts: ["hash-overrun"], git: gitEvidence };
   }
-  return { ok: true };
+  if (pi) return { ok: true, ...evidence };
+  return gitEvidence.length ? { ok: true, git: gitEvidence } : { ok: true };
 }

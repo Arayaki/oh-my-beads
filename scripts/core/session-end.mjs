@@ -34,41 +34,20 @@
 import { existsSync } from "fs";
 import { join } from "path";
 import { resolveStateDir } from "../state-tools/resolve-state-dir.mjs";
-import { readJson, writeJsonAtomic, stripAgentPrefix } from "../helpers.mjs";
+import { readJson, writeJsonAtomic } from "../helpers.mjs";
 import { killRuns } from "../supervisor-launch.mjs";
+import { isWorkflowRoot, workflowSelection } from "./workflow.mjs";
+// One selector for every migrated core (review P1-1). The CC test keeps importing
+// `isWorkflowRoot` from this module, so the export stays here.
+export { isWorkflowRoot };
 
 // A session that ends inside one of these phases stays `active` so it is resumable.
 const CRITICAL_PHASES = new Set([
   "phase_5_execution", "phase_6_review", "phase_6_5_full_review", "fast_execution", "fast_turbo",
 ]);
 
-// Roles that own the workflow (C1). Anything else with an identity is a peer.
-const ROOT_ROLES = new Set(["master", "lead", "root"]);
-
-/** The optional C1 identity object, or null when the shell supplies none. */
-function identityOf(input) {
-  const identity = input?.workflow;
-  return identity && typeof identity === "object" ? identity : null;
-}
-
-/**
- * May this caller end the workflow? See the header note for the three cases.
- * @param {object} input
- * @param {object} host
- * @returns {boolean}
- */
-export function isWorkflowRoot(input, host) {
-  const identity = identityOf(input);
-  if (!identity) return host?.kind !== "pi";
-  if (identity.isRoot === true) return true;
-  for (const marker of ["peerId", "parentId", "runId"]) {
-    if (identity[marker] !== undefined && identity[marker] !== null) return false;
-  }
-  if (typeof identity.index === "number" && identity.index > 0) return false;
-  const role = stripAgentPrefix(identity.role);
-  if (role && !ROOT_ROLES.has(role)) return false;
-  return true;
-}
+// Roles that own the workflow (C1) live in ./workflow.mjs: a peer marker wins
+// over a root role, and an unverified identity is never a root.
 
 // --- Main ---
 
@@ -88,8 +67,21 @@ export async function handle(input, host) {
   // Supervisor run and the transient state of the workflow untouched.
   if (!isWorkflowRoot(input, host)) return null;
 
-  const directory = input.cwd || host.projectDir;
-  const { stateDir } = resolveStateDir(directory, input, host);
+  // P1-1: on pi the canonical identity selects the directory, never the generic
+  // resolver (which would fall back to CLAUDE_SESSION_ID or the project store).
+  const pi = host?.kind === "pi";
+  let directory;
+  let stateDir;
+  if (pi) {
+    const selection = workflowSelection(input, host);
+    if (!selection.ok || !selection.stateDir || !selection.isRoot) return null;
+    directory = selection.dir;
+    stateDir = selection.stateDir;
+  } else {
+    // CC keeps the old resolver and the old payload fallback byte for byte.
+    directory = input.cwd || host.projectDir;
+    stateDir = resolveStateDir(directory, input, host).stateDir;
+  }
   const sessionFile = join(stateDir, "session.json");
 
   // Kill a still-running Supervisor child and mark its run FAILED (spec 2.2 "Cancel").

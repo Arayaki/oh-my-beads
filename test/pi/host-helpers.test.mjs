@@ -268,7 +268,9 @@ test("fence probe (C6): the async probe is cancellable and its deadline reaches 
   const cancelled = await probeFenceAsync(["/x/.beads"], { host: live, deadline: 1001 });
   assert.equal(cancelled.ok, false);
   assert.match(cancelled.reason, /probe (timed out|cancelled)/, cancelled.reason);
-  assert.deepEqual(killed, ["SIGTERM"], "the probe child is killed and reaped");
+  // R2-P1-1: the probe is cancelled only after the escalation has run, so the
+  // whole group has had TERM and then KILL before the promise resolves.
+  assert.deepEqual(killed, ["SIGTERM", "SIGKILL"], "the probe child is killed, escalated and reaped");
 
   // 3. A host with no async capability falls back to the sync probe, unchanged.
   const syncOnly = { env: {}, spawnSync: () => ({ status: 0, stdout: "landlock\n" }) };
@@ -312,11 +314,14 @@ test("preflight: the host spawnSync is the CC process seam; a probe error is not
     });
 
     // A probe that cannot run is reported as such, never as a logged-out user.
-    const errHost = { env: {}, spawnSync: () => ({ status: null, error: Object.assign(new Error("no"), { code: "EACCES" }) }) };
+    // P2-4: the diagnostic is the pi one; the CC boundary keeps the legacy wording.
+    const errHost = { kind: "pi", env: {}, spawnSync: () => ({ status: null, error: Object.assign(new Error("no"), { code: "EACCES" }) }) };
     const err = preflight(bin, errHost);
     assert.equal(err.ok, false);
     assert.match(err.reason, /auth status probe failed: EACCES/, err.reason);
     assert.doesNotMatch(err.reason, /not logged in/, err.reason);
+    const legacy = preflight(bin, { kind: "claude", env: {}, spawnSync: () => ({ status: null, error: Object.assign(new Error("no"), { code: "EACCES" }) }) });
+    assert.match(legacy.reason, /not logged in/, "CC keeps the old probe wording");
 
     // A missing binary is still a pre-flight failure, and the host spawnSync is never reached.
     let probed = 0;

@@ -28,7 +28,8 @@ import { homedir } from "os";
  */
 export function getSystemRoot(host) {
   const env = host?.env ?? process.env;
-  return env.OMB_HOME || join(homedir(), ".oh-my-beads");
+  // P2-3: the home directory is a host value so two hosts can differ in one process.
+  return env.OMB_HOME || join(host?.homeDir ?? homedir(), ".oh-my-beads");
 }
 
 /**
@@ -64,12 +65,13 @@ export function getArtifactsDir(cwd) {
  * Without:         ~/.oh-my-beads/projects/{hash}/
  *
  * Falls back to legacy {cwd}/.oh-my-beads/state/ for reading if system-level
- * doesn't exist yet (migration support).
+ * doesn't exist yet (migration support). That fallback is CC-only: on pi
+ * `legacyDir` is `null` (R2-P1-2).
  *
  * @param {string} baseDir - Project root (cwd)
  * @param {object} [data] - Hook input data (may contain session_id)
  * @param {object} [host] - Core host; its `env` replaces process.env for OMB_HOME and CLAUDE_SESSION_ID.
- * @returns {{ stateDir: string, sessionId: string|null, legacyDir: string, projectRoot: string }}
+ * @returns {{ stateDir: string, sessionId: string|null, legacyDir: string|null, projectRoot: string }}
  */
 export function resolveStateDir(baseDir, data, host) {
   const env = host?.env ?? process.env;
@@ -86,10 +88,14 @@ export function resolveStateDir(baseDir, data, host) {
     stateDir = projectRoot;
   }
 
-  // Legacy path for migration fallback reads
-  const legacyDir = sessionId
-    ? join(baseDir, ".oh-my-beads", "state", "sessions", sessionId)
-    : join(baseDir, ".oh-my-beads", "state");
+  // Legacy path for migration fallback reads. CC only: the pre-port checkout store
+  // is a CC artifact, and on pi a caller must never read another description's
+  // legacy state (R2-P1-2), so pi gets no legacy dir at all.
+  const legacyDir = host?.kind === "pi"
+    ? null
+    : (sessionId
+      ? join(baseDir, ".oh-my-beads", "state", "sessions", sessionId)
+      : join(baseDir, ".oh-my-beads", "state"));
 
   return { stateDir, sessionId, legacyDir, projectRoot };
 }
@@ -98,9 +104,11 @@ export function resolveStateDir(baseDir, data, host) {
  * Resolve handoffs directory (system-level, ephemeral).
  * @param {string} baseDir
  * @param {object} [host] - Core host; see getSystemRoot().
+ * @param {string|null} [sessionId] - When given, the workflow's own handoffs dir.
  */
-export function resolveHandoffsDir(baseDir, host) {
-  return join(getProjectStateRoot(baseDir, host), "handoffs");
+export function resolveHandoffsDir(baseDir, host, sessionId) {
+  const root = getProjectStateRoot(baseDir, host);
+  return sessionId ? join(root, "sessions", sessionId, "handoffs") : join(root, "handoffs");
 }
 
 /**

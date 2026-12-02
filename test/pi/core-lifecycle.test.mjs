@@ -289,18 +289,23 @@ test("a core takes its clock from the host", async () => {
 // --- 4. C1 lifecycle: only the root ends the workflow -----------------------
 
 const PEER = { workflowId: "wf-1", role: "worker", peerId: "peer-1", runId: "run-1", index: 1, generation: 1, rootEpoch: "epoch-1" };
-const ROOT = { workflowId: "wf-1", role: "master", rootEpoch: "epoch-1" };
+// C1 keys a workflow by canonical checkout + the root session id, so a pi root
+// identity carries its project root and `workflowId` IS the root session id.
+const ROOT = (ws) => ({ projectRoot: ws.project, workflowId: "wf-1", localSessionId: "wf-1", role: "master", rootEpoch: "epoch-1" });
+
+/** The pi workflow dir: projects/{hash}/sessions/<workflowId>. */
+const piWorkflowDir = (ws, host) => join(stateDirFor(ws, host), "sessions", "wf-1");
 
 /** An active workflow with a running Supervisor and an uncleared tool error. */
 function activeWorkflow() {
   const ws = workspace();
   const host = hostFor(ws);
-  const dir = writeSession(ws, host, { active: true, current_phase: "phase_2_planning", mode: "mr.beads" });
-  writeFileSync(join(dir, "supervisor.json"), JSON.stringify({
-    next_n: 2,
-    runs: [{ n: 1, status: "RUNNING", trigger: "round", report: join(ws.project, ".oh-my-beads", "history", "f", "supervisor-1.md") }],
-  }, null, 2));
-  writeFileSync(join(dir, "last-tool-error.json"), JSON.stringify({ tool_name: "Bash", retry_count: 4 }));
+  writeSession(ws, host, { active: true, current_phase: "phase_2_planning", mode: "mr.beads" });
+  // The same session state, in the workflow's own dir, which is what a pi root selects.
+  const dir = piWorkflowDir(ws, host);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "session.json"), readFileSync(join(stateDirFor(ws, host), "session.json")));
+  seedTransientState(dir, ws.project);
   return { ws, host, dir };
 }
 
@@ -310,12 +315,24 @@ const workflowState = (dir) => ({
   error: readJsonFile(join(dir, "last-tool-error.json")),
 });
 
-test("isWorkflowRoot: absent identity is the root on CC and unproven on pi", () => {
+/** Seed a running Supervisor and an uncleared tool error in a state dir. */
+function seedTransientState(dir, project) {
+  writeFileSync(join(dir, "supervisor.json"), JSON.stringify({
+    next_n: 2,
+    runs: [{ n: 1, status: "RUNNING", trigger: "round", report: join(project, ".oh-my-beads", "history", "f", "supervisor-1.md") }],
+  }, null, 2));
+  writeFileSync(join(dir, "last-tool-error.json"), JSON.stringify({ tool_name: "Bash", retry_count: 4 }));
+}
+
+test("isWorkflowRoot: absent identity is the root on CC and a fresh local root on pi", () => {
   assert.equal(isWorkflowRoot({}, ccHost({ env: {} })), true, "CC: no identity keeps today's behavior");
-  assert.equal(isWorkflowRoot({}, piHost({ env: {} })), false, "pi: an unproven caller may not end the workflow");
-  assert.equal(isWorkflowRoot({ workflow: ROOT }, piHost({ env: {} })), true, "pi: a declared root may");
+  assert.equal(isWorkflowRoot({}, piHost({ env: {} })), false, "pi: absence of markers is not root authority");
+  assert.equal(isWorkflowRoot({}, piHost({ env: { PI_SUBAGENT_CHILD: "1" } })), false,
+    "pi: a child with no identity may not end the workflow");
+  assert.equal(isWorkflowRoot({ agent_id: "a1" }, piHost({ env: {} })), false, "pi: a payload marker is a peer");
+  assert.equal(isWorkflowRoot({ workflow: ROOT({ project: "/p" }) }, piHost({ env: {} })), true, "pi: a declared root may");
   assert.equal(isWorkflowRoot({ workflow: PEER }, piHost({ env: {} })), false, "a declared peer may not");
-  assert.equal(isWorkflowRoot({ workflow: { ...ROOT, isRoot: true } }, piHost({ env: {} })), true);
+  assert.equal(isWorkflowRoot({ workflow: { ...ROOT({ project: "/p" }), isRoot: true } }, piHost({ env: {} })), true);
   assert.equal(isWorkflowRoot({ workflow: { role: "lead" } }, piHost({ env: {} })), true, "a lead role is the root");
   assert.equal(isWorkflowRoot({ workflow: { index: 2 } }, piHost({ env: {} })), false, "a non-zero index is a peer");
   assert.equal(isWorkflowRoot({ workflow: { parentId: "p" } }, piHost({ env: {} })), false, "a parent is a peer");
@@ -338,7 +355,7 @@ test("a peer SessionEnd on a pi host is ignored too; the root's is not", async (
   assert.equal(readJsonFile(join(peer.dir, "session.json")).active, true, "a pi peer does not end the workflow");
 
   const root = activeWorkflow();
-  await sessionEnd({ cwd: root.ws.project, workflow: ROOT }, piHost({ env: { OMB_HOME: root.ws.ombHome }, projectDir: root.ws.project }));
+  await sessionEnd({ cwd: root.ws.project, workflow: ROOT(root.ws) }, piHost({ env: { OMB_HOME: root.ws.ombHome }, projectDir: root.ws.project }));
   const after = workflowState(root.dir);
   assert.equal(after.session.active, false, "a pi root ends the workflow");
   assert.equal(after.session.deactivated_reason, "session_ended");
@@ -348,7 +365,10 @@ test("a peer SessionEnd on a pi host is ignored too; the root's is not", async (
 });
 
 test("a CC host with no identity still ends the workflow (no behavior change)", async () => {
-  const { ws, host, dir } = activeWorkflow();
+  const ws = workspace();
+  const host = hostFor(ws);
+  const dir = writeSession(ws, host, { active: true, current_phase: "phase_2_planning", mode: "mr.beads" });
+  seedTransientState(dir, ws.project);
   await sessionEnd({ cwd: ws.project }, host);
   const after = workflowState(dir);
   assert.equal(after.session.active, false);

@@ -102,23 +102,27 @@ function host(ws, overrides = {}) {
 
 const stateRoot = (ws) => join(ws.ombHome, "projects", projectHash(ws.project), "session.json");
 // The workflow session dir: the one state-bridge selects with --session-id and
-// the one both prompt cores write on pi (ROOT_WORKFLOW's session id).
+// the one both prompt cores write on pi. C1 keys a workflow by the ROOT session
+// id, so `workflowId` IS that id (review P1-1: the fixtures used to invent a
+// second id, which is exactly how the divergence stayed hidden).
 const workflowDir = (ws) => join(ws.ombHome, "projects", projectHash(ws.project), "sessions", "root-session");
 const workflowState = (ws) => join(workflowDir(ws), "session.json");
 const readState = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null);
 
 const ROOT_WORKFLOW = (ws, extra = {}) => ({
   projectRoot: ws.project,
-  workflowId: "wf-1",
+  workflowId: "root-session",
   role: "master",
   rootEpoch: "epoch-1",
-  sessionId: "root-session",
+  localSessionId: "root-session",
   ...extra,
 });
 
 const PEER_WORKFLOW = (ws, extra = {}) => ({
+  // A peer shares the workflow id (the root's session) and differs only in its
+  // local, physical values — which must never select state.
   projectRoot: ws.project,
-  workflowId: "wf-1",
+  workflowId: "root-session",
   role: "worker",
   rootEpoch: "epoch-1",
   peerId: "peer-1",
@@ -126,6 +130,7 @@ const PEER_WORKFLOW = (ws, extra = {}) => ({
   index: 1,
   generation: 1,
   localSessionId: "peer-session",
+  localCwd: join(ws.project, "nested"),
   ...extra,
 });
 
@@ -171,6 +176,12 @@ test("CC fixtures: keyword-detector, session-start and skill-injector reproduce 
       const actual = norm(r.stdout ?? "");
       if (actual !== expected) {
         failures.push(`${name} (${fixture.script})\n--- expected ---\n${expected}\n--- actual ---\n${actual}`);
+      }
+      // P2-4: the goldens now compare the process result too, not only stdout.
+      if (r.status !== (fixture.status ?? 0)) failures.push(`${name}: exit ${r.status}, expected ${fixture.status ?? 0}`);
+      const expectedErr = norm(fill(fixture.stderr ?? "", ws));
+      if (norm(r.stderr ?? "") !== expectedErr) {
+        failures.push(`${name}: stderr\n--- expected ---\n${expectedErr}\n--- actual ---\n${r.stderr}`);
       }
     } finally {
       ws.cleanup();
@@ -397,7 +408,7 @@ test("pi state is isolated across two explicit workflow selectors", async () => 
     const hostB = host(b);
 
     await keywordDetector({ prompt: "omb build me a REST API", workflow: ROOT_WORKFLOW(a) }, hostA);
-    await keywordDetector({ prompt: "mr.fast fix the login validation bug", workflow: ROOT_WORKFLOW(b, { projectRoot: b.project, workflowId: "wf-2", sessionId: "root-b" }) }, hostB);
+    await keywordDetector({ prompt: "mr.fast fix the login validation bug", workflow: ROOT_WORKFLOW(b, { projectRoot: b.project, workflowId: "root-b", localSessionId: "root-b" }) }, hostB);
 
     const stateA = join(a.ombHome, "projects", projectHash(a.project), "sessions", "root-session", "session.json");
     const stateB = join(b.ombHome, "projects", projectHash(b.project), "sessions", "root-b", "session.json");
@@ -408,7 +419,7 @@ test("pi state is isolated across two explicit workflow selectors", async () => 
 
     // A root in B leaves A's state byte-identical.
     const beforeA = readFileSync(stateA, "utf8");
-    await keywordDetector({ prompt: "cancel omb", workflow: ROOT_WORKFLOW(b, { projectRoot: b.project, workflowId: "wf-2", sessionId: "root-b" }) }, hostB);
+    await keywordDetector({ prompt: "cancel omb", workflow: ROOT_WORKFLOW(b, { projectRoot: b.project, workflowId: "root-b", localSessionId: "root-b" }) }, hostB);
     assert.equal(readFileSync(stateA, "utf8"), beforeA, "the workflow selector isolates A from B");
   } finally {
     a.cleanup();
@@ -434,9 +445,52 @@ test("pi skill-injector: the same project selector, and context instead of a pri
     assert.match(text, /Injected 1 learned skill\(s\): auth-fix/, "the workflow's learned skill is injected");
     assert.ok(!text.includes("Skill tool"), "no CC instruction in pi context");
 
-    const injected = readState(join(ws.ombHome, "projects", projectHash(ws.project), "injected-skills.json"));
+    // P2-2: the dedup state is the workflow's, not the checkout's.
+    const injected = readState(join(workflowDir(ws), "injected-skills.json"));
     assert.deepEqual(injected.skills, ["auth-fix"], "dedup state lands in the workflow's store");
+    assert.ok(!existsSync(join(ws.ombHome, "projects", projectHash(ws.project), "injected-skills.json")),
+      "no checkout-level dedup file for a pi workflow");
     assert.ok(!existsSync(join(ws.ombHome, "projects", projectHash(child))), "the child cwd selects no store");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// --- P2-4: the CC boundary keeps its old payload, cwd and error semantics ---
+test("CC parity: a JSON null SessionStart exits 1 and prints nothing", () => {
+  const ws = workspace();
+  try {
+    const r = runShell("session-start.mjs", "null", ws);
+    assert.equal(r.status, 1, "the old wrapper exited 1 on a null payload");
+    assert.equal(r.stdout ?? "", "", "and printed no hook output");
+  } finally {
+    ws.cleanup();
+  }
+});
+test("CC parity: no payload cwd means the shell cwd, never CLAUDE_PROJECT_DIR", () => {
+  const ws = workspace();
+  try {
+    writeFileSync(join(ws.project, "AGENTS.md"), "# project rules\n");
+    const decoy = join(ws.root, "decoy");
+    mkdirSync(decoy, { recursive: true });
+    const r = runShell("session-start.mjs", { source: "startup" }, ws, { CLAUDE_PROJECT_DIR: decoy });
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /Orchestration rules: see AGENTS\.md/, "the shell cwd's project is the context");
+    assert.ok(!existsSync(join(decoy, ".oh-my-beads")), "the env directory is never initialized");
+  } finally {
+    ws.cleanup();
+  }
+});
+test("CC parity: keyword-detector selects the shell cwd, not the payload cwd", () => {
+  const ws = workspace();
+  try {
+    const decoy = join(ws.root, "decoy");
+    mkdirSync(decoy, { recursive: true });
+    const r = runShell("keyword-detector.mjs", { prompt: "cancel omb", cwd: decoy }, ws);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(readState(join(ws.ombHome, "projects", projectHash(ws.project), "cancel-signal.json")),
+      "the cancel signal landed in the process cwd's store");
+    assert.ok(!existsSync(join(ws.ombHome, "projects", projectHash(decoy))), "the payload cwd selects no store");
   } finally {
     ws.cleanup();
   }

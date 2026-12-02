@@ -52,6 +52,7 @@ import { join } from "path";
 
 import { readJson, writeJsonAtomic, buildStopBlockOutput } from "../helpers.mjs";
 import { resolveStateDir, resolveHandoffsDir } from "../state-tools/resolve-state-dir.mjs";
+import { workflowSelection } from "./workflow.mjs";
 
 // --- Constants ---
 const MAX_REINFORCEMENTS = 50;
@@ -153,10 +154,9 @@ function detectContextPressure(transcriptPath) {
  * @param {object} host
  */
 function writeCheckpoint(request, host) {
-  const { stateDir, directory, state, reason } = request;
+  const { stateDir, handoffsDir, state, reason } = request;
   if (!state) return;
   try {
-    const handoffsDir = resolveHandoffsDir(directory, host);
     const now = nowIso(host);
 
     // Write checkpoint JSON
@@ -213,6 +213,26 @@ function blockReason(state, phase, count) {
 }
 
 /**
+ * Resolve the state this Stop call is about. On pi it is the workflow's state and
+ * only a bound root may be asked to continue (CONTRACTS.md C1); an unbound or
+ * peer caller selects nothing, and the legacy checkout store is never read
+ * (R2-P1-2). CC keeps `resolveStateDir()` exactly as before, legacy read included.
+ *
+ * @returns {{allowed: boolean, stateDir?: string, legacyDir?: string|null, reason?: string}}
+ */
+function stopStateDir(data, host) {
+  if (host?.kind !== "pi") {
+    const directory = data.cwd || host.projectDir;
+    const { stateDir, legacyDir } = resolveStateDir(directory, data, host);
+    return { allowed: true, stateDir, legacyDir };
+  }
+  const selection = workflowSelection(data, host);
+  if (!selection.ok || !selection.stateDir) return { allowed: false, reason: selection.reason || "no bound workflow" };
+  if (!selection.isRoot) return { allowed: false, reason: "not the workflow root" };
+  return { allowed: true, stateDir: selection.stateDir, legacyDir: null };
+}
+
+/**
  * The Stop policy, without any delivery. Pure: it reads state and returns what
  * should happen to the turn, the state the hook would write and the checkpoint a
  * context-pressure stop leaves behind. `handle()` is what writes them.
@@ -220,18 +240,25 @@ function blockReason(state, phase, count) {
  * @param {object|null} input — parsed Stop payload; null/unparseable behaves as {}
  * @param {object} host — scripts/core/host.mjs host (ccHost() or piHost())
  * @returns {{action: "allow"|"block", code: string, phase: string, count: number,
- *   reason: string|null, state: object|null, stateFile: string,
+ *   reason: string|null, state: object|null, stateFile: string|null,
  *   nextState: object|null, checkpoint: object|null}}
  */
 export function stopDecision(input, host) {
   const data = input && typeof input === "object" ? input : {};
+  const resolved = stopStateDir(data, host);
+  if (!resolved.allowed) {
+    return {
+      action: "allow", code: "not_the_workflow_root", phase: "unknown", count: 0,
+      reason: null, state: null, stateFile: null, nextState: null, checkpoint: null,
+    };
+  }
+  const { stateDir, legacyDir } = resolved;
   const directory = data.cwd || host.projectDir;
-  const { stateDir, legacyDir } = resolveStateDir(directory, data, host);
   const stateFile = join(stateDir, "session.json");
 
   const state = pickState(
     readJson(stateFile),
-    readJson(join(legacyDir, "session.json")),
+    legacyDir ? readJson(join(legacyDir, "session.json")) : null,
   );
 
   /** An `allow` that writes nothing, unless `nextState` says otherwise. */
@@ -256,9 +283,9 @@ export function stopDecision(input, host) {
   if (state.cancel_requested) return allow("cancel_requested", phase, count);
 
   // Cancel signal file with TTL → allow stop (prevents TOCTOU race)
-  // Check both system-level and legacy dirs
+  // Check both system-level and legacy dirs (legacy is CC-only)
   const cancelSignal = readJson(join(stateDir, "cancel-signal.json"))
-    ?? readJson(join(legacyDir, "cancel-signal.json"));
+    ?? (legacyDir ? readJson(join(legacyDir, "cancel-signal.json")) : null);
   if (cancelSignal && cancelSignal.expires_at) {
     const expiresAt = new Date(cancelSignal.expires_at).getTime();
     if (host.now() < expiresAt) return allow("cancel_signal", phase, count);
@@ -275,7 +302,7 @@ export function stopDecision(input, host) {
   if (contextUsage !== null && contextUsage >= CONTEXT_PRESSURE_THRESHOLD) {
     return allow("context_pressure", phase, count,
       { ...state, last_checked_at: nowIso(host), context_limit_stop: true },
-      { stateDir, directory, state, reason: "context_pressure" });
+      { stateDir, handoffsDir: host.kind === "pi" ? join(stateDir, "handoffs") : resolveHandoffsDir(directory, host), state, reason: "context_pressure" });
   }
 
   // Loop guard: already continuing because of a stop hook and no tool call ran since

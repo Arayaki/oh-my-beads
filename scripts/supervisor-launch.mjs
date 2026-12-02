@@ -52,7 +52,9 @@ const nowOf = (host) => (typeof host?.now === "function" ? host.now() : Date.now
 const execPathOf = (host) => host?.execPath ?? process.execPath;
 /** The one real process.exit, kept out of the exported helpers so a host can replace it. */
 const exitProcess = (code) => process.exit(code);
-const exitOf = (host) => (typeof host?.exit === "function" ? host.exit : exitProcess);
+const exitOf = (host) => (typeof host?.exit === "function" ? host.exit : null);
+/** P2-3: timestamps come from the host clock, never the ambient one. */
+const isoOf = (host) => new Date(nowOf(host)).toISOString();
 
 export const TERMINAL = new Set(["COMPLETE", "PARTIAL", "FAILED", "TIMEOUT"]);
 export const BRIEF_SENTENCE = "Report observations and open questions. Do not give a verdict, do not instruct Peers.";
@@ -74,16 +76,16 @@ export function readSupervisor(S) {
  * would bring back a supervisor.json deleted and recreated since, with the old runs and next_n. The same holds
  * for a change made after the state dir was reset under the lock (the lock directory is gone).
  */
-export function updateSupervisor(S, fn) {
+export function updateSupervisor(S, fn, host) {
   const lock = `${S}/supervisor.lock`;
   return withLock(lock, () => {
     const sup = readSupervisor(S);
     const before = JSON.stringify(sup);
     const value = fn(sup);
     // A lock directory removed under us means the state was reset (or the lock taken over): do not write the old view back.
-    if (JSON.stringify(sup) !== before && existsSync(lock)) writeJsonAtomic(supervisorPath(S), sup);
+    if (JSON.stringify(sup) !== before && existsSync(lock)) writeJsonAtomic(supervisorPath(S), sup, host);
     return value;
-  });
+  }, { now: host?.now });
 }
 
 export const findRun = (sup, trigger) => sup.runs.find((r) => r.trigger === trigger) || null;
@@ -141,7 +143,9 @@ export function preflight(bin, host) {
     if (env[v]) return { ok: true, bin, resolved, test: `env:${v}` };
   }
   const r = spawnSyncOf(host)(resolved, ["auth", "status"], { timeout: 2000, stdio: "ignore" });
-  if (r?.error) return { ok: false, bin, resolved, reason: `auth status probe failed: ${r.error.code || r.error.message}` };
+  // P2-4: CC reported a probe that could not run as "not logged in"; keep that wording
+  // at the CC boundary and give the pi shell the distinct diagnostic.
+  if (host?.kind === "pi" && r?.error) return { ok: false, bin, resolved, reason: `auth status probe failed: ${r.error.code || r.error.message}` };
   if (r.status === 0) return { ok: true, bin, resolved, test: "auth-status" };
   return { ok: false, bin, resolved, reason: "not logged in: `auth status` failed and neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set" };
 }
@@ -227,8 +231,8 @@ export function riskFacts(rec, skipMaxFiles) {
   return out;
 }
 
-export function buildFacts(S, n, trigger, slug) {
-  const skipMax = loadConfig().review.skipMaxFiles;
+export function buildFacts(S, n, trigger, slug, host) {
+  const skipMax = loadConfig(host).review.skipMaxFiles;
   const beads = readAllReviews(S).map((rec) => ({
     bead: rec.bead, status: rec.status, round: rec.round, bead_risk: rec.bead_risk, risk: rec.risk,
     seats: rec.seats, seats_returned: rec.seats_returned, plan_reason: rec.plan_reason,
@@ -239,7 +243,7 @@ export function buildFacts(S, n, trigger, slug) {
   const ap_totals = {};
   for (const b of beads) for (const id of b.ap || []) ap_totals[id] = (ap_totals[id] || 0) + 1;
   return {
-    n, trigger, feature: slug, generated_at: new Date().toISOString(),
+    n, trigger, feature: slug, generated_at: isoOf(host),
     hook_health: readHealth(S), ap_totals, beads,
   };
 }
@@ -337,7 +341,7 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
   const slug = resolveSlug(cwd, S, host);
   const cached = cachedPreflight(readSupervisor(S), cfg.bin, nowOf(host));
   const pf = cached ? { ok: true, bin: cfg.bin, test: cached.test } : preflight(cfg.bin, host);
-  const now = new Date().toISOString();
+  const now = isoOf(host);
   const res = updateSupervisor(S, (sup) => {
     if (pf.ok && !cached) sup.preflight = { ok: true, bin: cfg.bin, test: pf.test, at: nowOf(host) };
     let n = sup.next_n || 1;
@@ -351,7 +355,7 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
     if (!pf.ok) run.reason = `preflight: ${pf.reason}`;
     sup.runs.push(run);
     return run;
-  });
+  }, host);
   if (!res.ok) return null;
   const run = res.value;
   if (!pf.ok) {
@@ -360,7 +364,7 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
   }
   try {
     mkdirSync(join(S, "supervisor"), { recursive: true });
-    writeJsonAtomic(join(S, "supervisor", `${run.n}.facts.json`), buildFacts(S, run.n, trigger, slug));
+    writeJsonAtomic(join(S, "supervisor", `${run.n}.facts.json`), buildFacts(S, run.n, trigger, slug, host));
     const args = [SELF, "--run", String(run.n)];
     if (transcript) args.push("--transcript", transcript);
     const child = spawnOf(host)(execPathOf(host), args, {
@@ -368,7 +372,7 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
     });
     child.unref();
   } catch (err) {
-    finishRun(cwd, S, run.n, { status: "FAILED", reason: `launch error: ${err.message}`, slug, trigger });
+    finishRun(cwd, S, run.n, { status: "FAILED", reason: `launch error: ${err.message}`, slug, trigger, host });
     run.status = "FAILED";
   }
   return { run, started: true };
@@ -379,16 +383,16 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
  * RR-03: a wrapper passes its run `token`; a stale wrapper whose supervisor.json was deleted and
  * recreated (same number n, new token) must not end the new run.
  */
-function finishRun(cwd, S, n, { status, reason, slug, trigger, p1, token }) {
+function finishRun(cwd, S, n, { status, reason, slug, trigger, p1, token, host }) {
   const res = updateSupervisor(S, (sup) => {
     const run = sup.runs.find((r) => r.n === n);
     if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) return false;
     run.status = status;
-    run.ended_at = new Date().toISOString();
+    run.ended_at = isoOf(host);
     run.p1 = p1 ?? 0;
     if (reason) run.reason = reason;
     return run;
-  });
+  }, host);
   const run = res.ok ? res.value : null;
   if (run && (status === "FAILED" || status === "TIMEOUT")) {
     writeStub(cwd, run.report, { n, trigger: trigger || run.trigger, slug: slug || "unknown", status, reason });
@@ -434,7 +438,7 @@ export function killRuns(cwd, S, reason, host) {
   for (const run of readSupervisor(S).runs) {
     if (TERMINAL.has(run.status)) continue;
     if (killChild(S, run, host)) killed++;
-    finishRun(cwd, S, run.n, { status: "FAILED", reason, slug: resolveSlug(cwd, S, host), trigger: run.trigger });
+    finishRun(cwd, S, run.n, { status: "FAILED", reason, slug: resolveSlug(cwd, S, host), trigger: run.trigger, host });
   }
   return killed;
 }
@@ -563,8 +567,12 @@ function argValue(argv, flag) {
 /**
  * The detached wrapper (`--run <n>`): spawn the Supervisor child, kill its group at
  * `cfg.timeoutSec`, map the exit to a status. Exported so a test or a pi shell can drive
- * it with its own host; it never calls process.exit itself — every exit goes through
- * `host.exit` (default exitProcess), so the CC CLI below behaves exactly as before.
+ * it with its own host.
+ *
+ * Returns the status synchronously when the run ends before the child starts, or a
+ * promise of the status for the child. It never calls process.exit itself (review P1-3):
+ * a host that passes `exit` is called too, otherwise the caller decides — the CLI block
+ * below is the only place in this module that exits.
  */
 export function runWrapper(n, transcript, host = {}) {
   const env = envOf(host);
@@ -572,11 +580,19 @@ export function runWrapper(n, transcript, host = {}) {
   const cwd = host.projectDir ?? process.cwd();
   const S = env.OMB_STATE_DIR;
   const slug = env.OMB_FEATURE || "unknown";
-  if (!S) return exit(1);
+  // Settle exactly once, after the timeout/exit/error cleanup.
+  let settle;
+  const settled = new Promise((resolve) => { settle = resolve; });
+  const done = (code) => {
+    if (exit) { try { exit(code); } catch { /* a fake exit must not break the wrapper */ } }
+    settle(code);
+    return code;
+  };
+  if (!S) return done(1);
   const cfg = getSupervisorConfig(host);
   const token = env.OMB_RUN_TOKEN || null;
   const run = readSupervisor(S).runs.find((r) => r.n === n);
-  if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) return exit(0);
+  if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) return done(0);
 
   const pluginRoot = env.CLAUDE_PLUGIN_ROOT || dirname(SCRIPT_DIR);
   const copied = copyTranscripts(S, n, transcriptPaths(S, transcript));
@@ -596,33 +612,37 @@ export function runWrapper(n, transcript, host = {}) {
     clearTimeout(timer);
     const cls = classifyReport(cwd, run.report, n);
     if (cls.status === "COMPLETE") {
-      finishRun(cwd, S, n, { token, status: "COMPLETE", slug, trigger: run.trigger, p1: cls.p1 });
+      finishRun(cwd, S, n, { token, status: "COMPLETE", slug, trigger: run.trigger, p1: cls.p1, host });
     } else if (timedOut) {
-      finishRun(cwd, S, n, { token, status: "TIMEOUT", reason: `no complete report after ${cfg.timeoutSec}s`, slug, trigger: run.trigger });
+      finishRun(cwd, S, n, { token, status: "TIMEOUT", reason: `no complete report after ${cfg.timeoutSec}s`, slug, trigger: run.trigger, host });
     } else if (cls.status === "PARTIAL") {
-      finishRun(cwd, S, n, { token, status: "PARTIAL", slug, trigger: run.trigger, p1: cls.p1 });
+      finishRun(cwd, S, n, { token, status: "PARTIAL", slug, trigger: run.trigger, p1: cls.p1, host });
     } else {
-      finishRun(cwd, S, n, { token, status: "FAILED", reason: `child exited early (code ${code}, signal ${signal})`, slug, trigger: run.trigger });
+      finishRun(cwd, S, n, { token, status: "FAILED", reason: `child exited early (code ${code}, signal ${signal})`, slug, trigger: run.trigger, host });
     }
     try { closeSync(logFd); } catch { /* ignore */ }
-    exit(0);
+    done(0);
   };
 
   let child;
   try {
     child = spawnOf(host)(cfg.bin, argv, { detached: true, stdio: ["ignore", logFd, logFd], env, cwd });
   } catch (err) {
-    finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger });
-    return exit(0);
+    finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger, host });
+    return done(0);
   }
   child.on("error", (err) => {
-    finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger });
-    exit(0);
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger, host });
+    try { closeSync(logFd); } catch { /* ignore */ }
+    done(0);
   });
   if (child.pid) {
     // A stale wrapper (its supervisor.json was deleted and recreated, same n, new token) must not
     // leave its pid in the new run's pid file.
-    const mine = updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === n); if (r && (!token || r.token === token)) { r.pid = child.pid; return true; } return false; });
+    const mine = updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === n); if (r && (!token || r.token === token)) { r.pid = child.pid; return true; } return false; }, host);
     if (!mine.ok || mine.value) { try { writeFileSync(join(S, "supervisor", `${n}.pid`), String(child.pid)); } catch { /* best effort */ } }
   }
   timer = setTimeout(() => {
@@ -631,7 +651,7 @@ export function runWrapper(n, transcript, host = {}) {
     try { kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
   }, cfg.timeoutSec * 1000);
   child.on("exit", (code, signal) => conclude(code, signal));
-  return undefined; // the run ends in `conclude`, which exits through the host
+  return settled; // the run ends in `conclude`, which settles this promise
 }
 
 function isMain() {
@@ -649,7 +669,9 @@ if (isMain()) {
     if (!r) { process.stderr.write("reserve failed: need --state-dir <S> and the supervisor.json lock\n"); process.exit(1); }
     process.stdout.write(JSON.stringify(r) + "\n");
   } else if (argv.includes("--run")) {
-    const code = runWrapper(parseInt(argValue(argv, "--run"), 10), argValue(argv, "--transcript"));
-    if (typeof code === "number") process.exit(code);
+    // P1-3: the CLI is the only place that exits, and only after consuming the status.
+    const result = runWrapper(parseInt(argValue(argv, "--run"), 10), argValue(argv, "--transcript"));
+    if (typeof result === "number") exitProcess(result);
+    else if (result && typeof result.then === "function") result.then((code) => exitProcess(code));
   }
 }

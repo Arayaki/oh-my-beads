@@ -24,7 +24,7 @@
  */
 
 import { join } from "path";
-import { resolveStateDir } from "../state-tools/resolve-state-dir.mjs";
+import { trackingStateDir } from "./workflow.mjs";
 import { readJson, writeJsonAtomic, buildHookOutput, stripAgentPrefix } from "../helpers.mjs";
 
 const HOOK_EVENT = "SubagentStart";
@@ -104,8 +104,11 @@ export async function handle(input, host) {
   // Unparseable stdin: the empty SubagentStart notice, no state written.
   if (!input || typeof input !== "object") return buildHookOutput(HOOK_EVENT, null);
 
-  const directory = input.cwd || host.projectDir;
-  const { stateDir } = resolveStateDir(directory, input, host);
+  // R2-P1-2: the tracking entry belongs to the workflow. On pi a bound peer's
+  // entry lands in its root's workflow store, not in the peer's own physical
+  // session; an unbound pi caller records nothing. CC keeps its session dir.
+  const stateDir = trackingStateDir(input, host);
+  if (!stateDir) return buildHookOutput(HOOK_EVENT, null);
   const trackingFile = join(stateDir, "subagent-tracking.json");
 
   const identity = identityOf(input);

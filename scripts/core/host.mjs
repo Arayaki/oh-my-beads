@@ -100,7 +100,9 @@ function contractFields(kind, defaults, overrides) {
     kind,
     env,
     pluginRoot: overrides.pluginRoot ?? env.CLAUDE_PLUGIN_ROOT ?? null,
-    projectDir: overrides.projectDir ?? env.CLAUDE_PROJECT_DIR ?? defaults.projectDir,
+    // P2-4: the old CC wrappers took their cwd from the payload or process.cwd(),
+    // never from CLAUDE_PROJECT_DIR, so the env must not override the shell cwd.
+    projectDir: overrides.projectDir ?? defaults.projectDir,
     configDir: overrides.configDir ?? envConfigDir ?? defaults.configDir,
     now: overrides.now ?? defaultNow,
     spawn: overrides.spawn ?? nodeSpawn,
@@ -112,6 +114,9 @@ function contractFields(kind, defaults, overrides) {
 function additiveFields(overrides) {
   return {
     pid: overrides.pid ?? process.pid,
+    // P2-3: the home directory is a host value, so a core or a path helper never
+    // calls homedir() itself and two hosts can live in one process.
+    homeDir: overrides.homeDir ?? homedir(),
     io: overrides.io ?? processIO(),
     transcript: overrides.transcript ?? ccTranscriptReader,
     exec: null,
@@ -120,13 +125,33 @@ function additiveFields(overrides) {
 }
 
 /**
+ * Options for one subprocess start: the host's cwd and env are the defaults, a
+ * call's own values win, and an explicit `undefined` never erases a default.
+ */
+function processOptions(host, options) {
+  const out = { cwd: host.projectDir, env: host.env };
+  if (options && typeof options === "object") {
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) out[key] = value;
+    }
+  }
+  return out;
+}
+/**
  * Build a host of either kind. Internal: ccHost()/piHost() are the public form.
  * @param {"claude"|"pi"} kind
  * @param {object} defaults — shell-specific defaults (projectDir, configDir)
  * @param {object} overrides — caller injection, wins over defaults
  */
 function makeHost(kind, defaults, overrides = {}) {
-  return { ...contractFields(kind, defaults, overrides), ...additiveFields(overrides) };
+  const host = { ...contractFields(kind, defaults, overrides), ...additiveFields(overrides) };
+  // P2-3: a probe a core starts (fence, startup, Supervisor pre-flight) inherits
+  // the host's cwd and env unless it asks for its own.
+  const spawn = host.spawn;
+  const spawnSync = host.spawnSync;
+  host.spawn = (command, args, options) => spawn(command, args, processOptions(host, options));
+  host.spawnSync = (command, args, options) => spawnSync(command, args, processOptions(host, options));
+  return host;
 }
 
 /**
@@ -152,8 +177,17 @@ export function piHost(overrides = {}) {
     projectDir: process.cwd(),
     configDir: join(homedir(), ".pi", "agent"),
   }, overrides);
+  host.localRoot = overrides.localRoot ?? null;
+  // P2-3: the exec carries the host's cwd and env, so an injected host isolates
+  // the child completely; a call's own cwd/env still wins.
   host.exec = (command, args, options = {}) =>
-    abortableExec(command, args, { spawn: host.spawn, now: host.now, ...options });
+    abortableExec(command, args, {
+      spawn: host.spawn,
+      now: host.now,
+      cwd: host.projectDir,
+      env: host.env,
+      ...options,
+    });
   host.capabilities = { ...host.capabilities, abortableExec: true };
   return host;
 }
@@ -218,73 +252,155 @@ export function readTranscript(path, host, options = {}) {
  *   `now()`, so a frozen clock in a test controls it.
  * - An aborted signal or a passed deadline before the spawn resolves with
  *   `spawned: false` — no process is started at all.
+ * - The child runs in its own process group (POSIX), so an abort signals the
+ *   whole tree: a descendant that inherited the output pipes cannot outlive the
+ *   deadline. TERM escalates to KILL for the group even after the leader exited,
+ *   and a cancelled call resolves only once that escalation has run (R2-P1-1).
+ * - `stdin` errors (EPIPE from a child that stops reading) are captured, never
+ *   thrown: they surface as `inputError` and the child is terminated, so the
+ *   caller is never crashed by its own helper.
  *
  * @param {string} command
  * @param {string[]} [args]
  * @param {{
  *   cwd?: string, env?: object, signal?: AbortSignal, deadline?: number,
- *   timeoutMs?: number, input?: string, killGraceMs?: number,
+ *   timeoutMs?: number, input?: string, killGraceMs?: number, drainMs?: number,
  *   maxBuffer?: number, spawn?: Function, now?: () => number
  * }} [options]
  * @returns {Promise<{command: string, args: string[], spawned: boolean, code: number|null,
  *   signal: string|null, stdout: string, stderr: string, aborted: boolean,
- *   timedOut: boolean, durationMs: number, error?: Error}>}
+ *   timedOut: boolean, durationMs: number, inputError?: Error, error?: Error}>}
  */
 export function abortableExec(command, args = [], options = {}) {
   const {
     cwd, env, signal, deadline, timeoutMs, input,
-    killGraceMs = 250, maxBuffer = 10 * 1024 * 1024,
+    killGraceMs = 250, maxBuffer = 10 * 1024 * 1024, drainMs = 50,
     spawn = nodeSpawn, now = Date.now,
   } = options;
 
-  const at = Number.isFinite(deadline)
-    ? deadline
-    : (Number.isFinite(timeoutMs) ? now() + timeoutMs : undefined);
   const startedAt = now();
+  let at;
+  if (Number.isFinite(deadline)) at = deadline;
+  else if (Number.isFinite(timeoutMs)) at = startedAt + timeoutMs;
+  // A detached child is a process-group leader on POSIX; on Windows there is no
+  // group to signal and `child.kill` is the only option.
+  const grouped = process.platform !== "win32";
 
   return new Promise((resolve) => {
     let child = null;
     let settled = false;
+    let spawned = false;
+    let exited = false;
+    let exitInfo = null;
+    let inputError = null;
+    let processError = null;
+    let cleanupStarted = false;
     let stdout = "";
     let stderr = "";
+    const outputBytes = { stdout: 0, stderr: 0 };
+    const truncated = { stdout: false, stderr: false };
     let deadlineTimer = null;
     let graceTimer = null;
+    let drainTimer = null;
+
+    const clearTimers = () => {
+      for (const timer of [deadlineTimer, graceTimer, drainTimer]) {
+        if (timer) clearTimeout(timer);
+      }
+      deadlineTimer = graceTimer = drainTimer = null;
+    };
 
     const finish = (extra) => {
       if (settled) return;
       settled = true;
-      if (deadlineTimer) clearTimeout(deadlineTimer);
-      if (graceTimer) clearTimeout(graceTimer);
+      clearTimers();
       if (signal) signal.removeEventListener("abort", onAbort);
+      // The child is gone or abandoned: release the pipes so the caller's event
+      // loop holds nothing of this helper.
+      for (const stream of [child?.stdin, child?.stdout, child?.stderr]) {
+        try { stream?.destroy?.(); } catch { /* already closed */ }
+      }
       resolve({
         command,
         args,
-        spawned: child !== null,
+        spawned,
         code: null,
         signal: null,
         stdout,
         stderr,
+        ...(truncated.stdout ? { stdoutTruncated: true } : {}),
+        ...(truncated.stderr ? { stderrTruncated: true } : {}),
         aborted: false,
         timedOut: false,
         durationMs: now() - startedAt,
+        ...(inputError ? { inputError } : {}),
         ...extra,
       });
     };
 
-    const kill = () => {
-      if (!child || child.exitCode !== null || child.signalCode !== null) return;
-      try { child.kill("SIGTERM"); } catch { /* already gone */ }
+    // Signal the whole group when there is one (its leader may already be gone),
+    // else the direct child.
+    const signalTree = (sig) => {
+      const pid = child?.pid;
+      if (grouped && typeof pid === "number" && pid > 0) {
+        try { process.kill(-pid, sig); return; } catch { /* fall through to the child */ }
+      }
+      try { child?.kill(sig); } catch { /* already gone */ }
+    };
+
+    const terminate = () => {
+      if (!child || settled || cleanupStarted) return;
+      cleanupStarted = true;
+      signalTree("SIGTERM");
       graceTimer = setTimeout(() => {
-        try { child.kill("SIGKILL"); } catch { /* already gone */ }
+        graceTimer = null;
+        if (settled) return;
+        signalTree("SIGKILL");
+        groupCleanupDone = true;
+        if (exited) scheduleDrain();
       }, killGraceMs);
-      if (typeof graceTimer.unref === "function") graceTimer.unref();
+      // Ref'd on purpose: after an abort this timer is what lets the call settle, so
+      // the helper keeps the loop alive for its own cleanup (at most killGraceMs)
+      // instead of leaving the caller's await unsettled.
+    };
+
+    // R2-P1-1: a cancelled call is not finished when its leader is reaped. The
+    // group is still being torn down (TERM now, KILL after `killGraceMs`) and a
+    // descendant can outlive the leader, so the promise waits for the escalation
+    // it started. This is the only cancellation path, and it refuses until
+    // `groupCleanupDone` says the group has had both signals.
+    const settleFromExit = () => {
+      if (settled) return;
+      if (!abortedBy && at !== undefined && now() >= at) {
+        abortedBy = "deadline";
+        terminate();
+      }
+      if (cleanupStarted && !groupCleanupDone) return;
+      finish({
+        ...(processError ? { error: processError } : {}),
+        code: exitInfo?.code ?? null,
+        signal: exitInfo?.signal ?? null,
+        aborted: abortedBy === "signal",
+        timedOut: abortedBy === "deadline",
+      });
+    };
+
+    // `exit` is the reap; after an abort, settle shortly after it once the pipes
+    // have had `drainMs` to close, so a descendant that still holds them cannot
+    // keep the caller waiting for ever.
+    const scheduleDrain = () => {
+      if (settled || drainTimer) return;
+      drainTimer = setTimeout(() => { drainTimer = null; if (!settled) settleFromExit(); }, drainMs);
+      // Ref'd for the same reason as the grace timer: this settle must not be
+      // abandoned when the leader's pipes are already closed.
     };
 
     let abortedBy = null; // "signal" | "deadline"
+    let groupCleanupDone = false;
     function onAbort() {
       if (settled) return;
       abortedBy = abortedBy ?? "signal";
-      kill();
+      terminate();
     }
 
     // Already aborted / already past its deadline: never start the process.
@@ -295,6 +411,7 @@ export function abortableExec(command, args = [], options = {}) {
       child = spawn(command, args, {
         cwd,
         env,
+        detached: grouped,
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       });
     } catch (err) {
@@ -305,42 +422,75 @@ export function abortableExec(command, args = [], options = {}) {
     }
 
     const append = (which) => (chunk) => {
+      if (truncated[which]) return;
       const text = String(chunk);
-      if (which === "stdout") { if (stdout.length < maxBuffer) stdout += text; }
-      else if (stderr.length < maxBuffer) stderr += text;
+      outputBytes[which] += Buffer.byteLength(text);
+      if (outputBytes[which] > maxBuffer) { truncated[which] = true; return; }
+      if (which === "stdout") stdout += text;
+      else stderr += text;
     };
+    child.stdout?.setEncoding?.("utf8");
+    child.stderr?.setEncoding?.("utf8");
     child.stdout?.on("data", append("stdout"));
     child.stderr?.on("data", append("stderr"));
+
+    // P1-2: an EPIPE here is a stream error, not a ChildProcess error, so it
+    // needs its own listener or it takes the caller down. The final exit outcome
+    // is preserved; a child that is still running after refusing its input is
+    // terminated so the call cannot hang.
+    if (input !== undefined && child.stdin) {
+      child.stdin.on("error", (err) => {
+        inputError = inputError ?? err;
+        if (settled || exited) return;
+        terminate();
+      });
+      try { child.stdin.end(input); } catch (err) { inputError = inputError ?? err; terminate(); }
+    }
 
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
     }
     if (at !== undefined) {
+      // setTimeout overflows above 2^31-1 ms and would fire at once.
+      const delay = Math.min(Math.max(0, at - now()), 2147483647);
       deadlineTimer = setTimeout(() => {
         if (settled) return;
         abortedBy = abortedBy ?? "deadline";
-        kill();
-      }, Math.max(0, at - now()));
+        terminate();
+      }, delay);
       if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
     }
-    if (input !== undefined && child.stdin) {
-      child.stdin.end(input);
-    }
 
-    // A spawn() that fails this way (ENOENT, EACCES) never ran a process.
-    child.on("error", (err) => finish({
-      error: err,
-      spawned: false,
-      aborted: abortedBy === "signal",
-      timedOut: abortedBy === "deadline",
-    }));
+    child.on("spawn", () => { spawned = true; });
+    // An ENOENT/EACCES from the spawn itself never ran a process; an error after
+    // the `spawn` event is a post-spawn error and keeps `spawned: true`.
+    child.on("error", (err) => {
+      if (settled) return;
+      if (!spawned && !child.pid) {
+        finish({ error: err, aborted: abortedBy === "signal", timedOut: abortedBy === "deadline" });
+        return;
+      }
+      spawned = true;
+      processError ??= err;
+      terminate();
+    });
+    // `exit` is the reap: after an abort, settle shortly after it even when a
+    // descendant still holds the output pipes (the mention in the contract is
+    // "kill and reap before result", not "wait for every pipe holder") — but only
+    // once the escalation has signalled the whole group (R2-P1-1).
+    child.on("exit", (code, sig) => {
+      exited = true;
+      exitInfo = { code, signal: sig };
+      spawned = true;
+      if (!settled && cleanupStarted) scheduleDrain();
+    });
     // `close` fires after the process is reaped and its stdio drained.
-    child.on("close", (code, sig) => finish({
-      code,
-      signal: sig,
-      aborted: abortedBy === "signal",
-      timedOut: abortedBy === "deadline",
-    }));
+    child.on("close", (code, sig) => {
+      exited = true;
+      exitInfo = { code, signal: sig };
+      spawned = true;
+      settleFromExit();
+    });
   });
 }

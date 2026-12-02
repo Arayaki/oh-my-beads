@@ -78,12 +78,14 @@ function mergeReview(user) {
 /**
  * Get the OMB system root directory.
  * Respects OMB_HOME env override, otherwise ~/.oh-my-beads/
- * @param {object} [host] — Core host; its `env` replaces process.env when given.
+ * @param {object} [host] — Core host; its `env` replaces process.env and its
+ *   `homeDir` replaces `homedir()` when given (R2-P2-3), so a test that injects a
+ *   home reaches it instead of the real one.
  * @returns {string} Absolute path to system root.
  */
 function getSystemRoot(host) {
   const env = host?.env ?? process.env;
-  return env.OMB_HOME || join(homedir(), ".oh-my-beads");
+  return env.OMB_HOME || join(host?.homeDir ?? homedir(), ".oh-my-beads");
 }
 
 /**

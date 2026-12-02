@@ -28,9 +28,9 @@
 import { readFileSync, existsSync, readdirSync, mkdirSync, copyFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { getSystemRoot, getProjectStateRoot, resolveHandoffsDir, ensureRuntimeDirs, readJsonSafe } from "../state-tools/resolve-state-dir.mjs";
+import { getSystemRoot, getProjectStateRoot, ensureRuntimeDirs, readJsonSafe } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, buildHookOutput, isRegularFile } from "../helpers.mjs";
-import { isWorkflowRoot } from "./session-end.mjs";
+import { isWorkflowRoot, workflowSelection, workflowHandoffsDir } from "./workflow.mjs";
 import { loadMemory, needsRescan, rescan, saveMemory, formatSummary } from "../project-memory.mjs";
 import { loadConfig, DEFAULT_MODELS } from "../config.mjs";
 import { fenceTargets, probeFence } from "../fence.mjs";
@@ -43,26 +43,8 @@ const PLUGIN_VERSION = "unknown";
 // A session in one of these phases is finished; it is never restored and gets no INACTIVE warning.
 const TERMINAL_PHASES = new Set(["complete", "completed", "failed", "cancelled", "canceled", "fast_complete"]);
 
-/**
- * C1: the workflow this call belongs to. On pi the identity wins: the workflow
- * checkout, and the workflow session — the root's session, never a peer's own
- * one, so a peer in a child cwd cannot select a second workflow. With no
- * workflow session the project root is selected, the same dir `state-bridge`
- * uses when it is given no `--session-id`. On CC the payload is all there is.
- * @returns {{dir: string, sessionId: string|null, identity: object|null}}
- */
-export function workflowSelection(data, host) {
-  const identity = data?.workflow && typeof data.workflow === "object" ? data.workflow : null;
-  const dir = identity?.projectRoot ?? data?.cwd ?? data?.directory ?? host.projectDir;
-  const ownSessionId = data?.session_id || data?.sessionId || null;
-  let sessionId = ownSessionId;
-  if (identity) {
-    const rootSessionId = identity.sessionId ?? identity.rootSessionId
-      ?? (isWorkflowRoot(data, host) ? identity.localSessionId : null);
-    sessionId = rootSessionId || null;
-  }
-  return { dir, sessionId, identity };
-}
+// C1: the workflow selector lives in ./workflow.mjs — one selector for every
+// migrated core (review P1-1).
 
 /**
  * Keep a stable copy of statusline.mjs in ${CLAUDE_PLUGIN_DATA} (survives plugin
@@ -75,7 +57,7 @@ function syncStatusline(host) {
   const dataDir = host.env.CLAUDE_PLUGIN_DATA;
   if (!dataDir) return;
   try {
-    const src = join(PLUGIN_ROOT, "scripts", "statusline.mjs");
+    const src = join(host.pluginRoot ?? PLUGIN_ROOT, "scripts", "statusline.mjs");
     const dest = join(dataDir, "statusline.mjs");
     if (!existsSync(src)) return;
     if (existsSync(dest) && readFileSync(dest).equals(readFileSync(src))) return;
@@ -111,10 +93,12 @@ function formatElapsed(startedAt, host) {
 }
 
 /** Plugin version for the banner: the plugin's own manifest (not the user's project), then its package.json. */
-function getPluginVersion() {
+function getPluginVersion(host) {
+  // P2-3: the plugin root is a host value; the module path is only the fallback.
+  const pluginRoot = host?.pluginRoot ?? PLUGIN_ROOT;
   for (const rel of [join(".claude-plugin", "plugin.json"), "package.json"]) {
     try {
-      const v = readJson(join(PLUGIN_ROOT, rel))?.version;
+      const v = readJson(join(pluginRoot, rel))?.version;
       if (typeof v === "string" && v) return `v${v}`;
     } catch { /* try the next file */ }
   }
@@ -259,27 +243,33 @@ export async function handle(input, host) {
   // session, restores nothing and prints nothing.
   if (pi && !isWorkflowRoot(data, host)) return buildHookOutput(HOOK_EVENT, null);
 
-  const { dir: cwd, sessionId } = workflowSelection(data, host);
+  // P1-1: one selector. An incomplete or contradictory bound identity is refused
+  // instead of falling back to the project store or the legacy path.
+  const selection = workflowSelection(data, host, { ccDir: data.cwd || host.projectDir, ccSessionId: data.session_id || null });
+  if (!selection.ok) return buildHookOutput(HOOK_EVENT, null);
+  const cwd = selection.dir;
+  const sessionId = selection.sessionId;
   const source = data.source || "startup";
 
   syncStatusline(host);
 
   // Auto-initialize runtime directories (system-level)
-  try { ensureRuntimeDirs(cwd, sessionId, host); } catch { /* best effort */ }
+  try { if (selection.stateDir) ensureRuntimeDirs(cwd, sessionId, host); } catch { /* best effort */ }
 
   // Resolve state paths (system-level)
   const projectStateRoot = getProjectStateRoot(cwd, host);
-  const stateDir = sessionId ? join(projectStateRoot, "sessions", sessionId) : projectStateRoot;
-  const STATE_FILE = join(stateDir, "session.json");
-  const CHECKPOINT_FILE = join(stateDir, "checkpoint.json");
-  const HANDOFFS_DIR = resolveHandoffsDir(cwd, host);
+  const stateDir = selection.stateDir;
+  const STATE_FILE = stateDir ? join(stateDir, "session.json") : null;
+  // P2-2: on pi a compaction handoff belongs to the workflow, not the checkout.
+  const HANDOFFS_DIR = workflowHandoffsDir(selection, host);
   const AGENTS_FILE = join(cwd, "AGENTS.md");
 
-  // Legacy fallback: check project-level state if system-level doesn't exist
-  const LEGACY_STATE_FILE = join(cwd, ".oh-my-beads", "state", "session.json");
+  // Legacy fallback: check project-level state if system-level doesn't exist.
+  // P2-1: CC only — a pi workflow never reports a checkout-level session as active.
+  const LEGACY_STATE_FILE = pi ? null : join(cwd, ".oh-my-beads", "state", "session.json");
 
   const parts = [];
-  const version = getPluginVersion();
+  const version = getPluginVersion(host);
 
   // Prerequisite checks (only on startup/resume, not on compact)
   if (source !== "compact") {
@@ -294,9 +284,9 @@ export async function handle(input, host) {
   // Load project memory, rescan if stale (>24h) or missing, inject summary
   try {
     let memory = loadMemory(projectStateRoot);
-    if (needsRescan(memory)) {
-      memory = rescan(cwd, memory);
-      saveMemory(projectStateRoot, memory);
+    if (needsRescan(memory, host)) {
+      memory = rescan(cwd, memory, host);
+      saveMemory(projectStateRoot, memory, host);
     }
     const memorySummary = formatSummary(memory, 650);
     if (memorySummary) {
@@ -343,11 +333,13 @@ export async function handle(input, host) {
   let bannerLine = `oh-my-beads ${version} loaded.`;
 
   // B1: bring back a Mr.Beads session that SessionEnd deactivated (resume of the same session_id).
-  const { state: ownState, restored } = maybeRestore(STATE_FILE, source, sessionId, host, data);
+  const { state: ownState, restored } = STATE_FILE
+    ? maybeRestore(STATE_FILE, source, sessionId, host, data)
+    : { state: null, restored: false };
 
-  // Check for active session state (system-level first, then legacy fallback)
+  // Check for active session state (system-level first, then the CC legacy fallback)
   let activeState = ownState;
-  if (!activeState?.active) {
+  if (!activeState?.active && LEGACY_STATE_FILE) {
     activeState = readJson(LEGACY_STATE_FILE);
   }
   if (activeState && !activeState.active) activeState = null;
@@ -364,7 +356,7 @@ export async function handle(input, host) {
   // R-09: Master reads its session id and state dir from this line (used with state-bridge.cjs).
   // SessionStart fires before the session is activated, so it is emitted for every session
   // except an active Mr.Fast one.
-  if (sessionId && activeState?.mode !== "mr.fast") {
+  if (stateDir && sessionId && activeState?.mode !== "mr.fast") {
     parts.push(`OMB-STATE: session_id=${sessionId} dir=${stateDir}`);
   }
   if (restored) {
@@ -381,7 +373,7 @@ export async function handle(input, host) {
     );
   }
   parts.push(`Modes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'`);
-  try { parts.push(...checkStateFiles([join(getSystemRoot(host), "config.json"), join(projectStateRoot, "session.json"), STATE_FILE])); } catch { /* best effort */ }
+  try { parts.push(...checkStateFiles([join(getSystemRoot(host), "config.json"), ...(!pi ? [join(projectStateRoot, "session.json")] : []), STATE_FILE].filter(Boolean))); } catch { /* best effort */ }
 
   // Inject model config overrides if custom config exists
   try {
@@ -408,8 +400,8 @@ export async function handle(input, host) {
   } catch { /* best effort */ }
 
   // Post-compaction auto-resume: load checkpoint + handoff
-  if (source === "compact") {
-    const checkpoint = readJson(CHECKPOINT_FILE);
+  if (source === "compact" && stateDir) {
+    const checkpoint = readJson(join(stateDir, "checkpoint.json"));
     const handoff = getLatestHandoff(HANDOFFS_DIR);
 
     if (checkpoint) {

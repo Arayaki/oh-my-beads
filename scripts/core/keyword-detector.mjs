@@ -32,8 +32,7 @@ import { getProjectStateRoot, ensureDir } from "../state-tools/resolve-state-dir
 import { buildHookOutput, getQuietLevel, isRegularFile } from "../helpers.mjs";
 import { loadMemory, saveMemory, addDirective } from "../project-memory.mjs";
 import { loadConfig, DEFAULT_MODELS } from "../config.mjs";
-import { isWorkflowRoot } from "./session-end.mjs";
-import { workflowSelection } from "./session-start.mjs";
+import { isWorkflowRoot, workflowSelection } from "./workflow.mjs";
 
 // --- Config ---
 const KEYWORDS = [
@@ -75,8 +74,8 @@ function getProjectDir(ctx) {
 }
 
 function getStateDir(ctx) {
-  if (ctx.pi && ctx.sessionId) return join(getProjectDir(ctx), "sessions", ctx.sessionId);
-  return getProjectDir(ctx);
+  // One selector (review P1-1): never recomposed from ctx.sessionId here.
+  return ctx.stateDir;
 }
 
 // --- Model Config ---
@@ -165,7 +164,8 @@ function ensureStateDirs(ctx) {
 }
 
 function writeSessionState(ctx, phase, mode = "mr.beads", intent = undefined) {
-  ensureStateDirs(ctx);
+  const stateDir = ctx.stateDir ?? join(getProjectDir(ctx), "sessions", ctx.sessionId);
+  ensureDir(stateDir);
   const state = {
     current_phase: phase,
     active: true,
@@ -176,7 +176,13 @@ function writeSessionState(ctx, phase, mode = "mr.beads", intent = undefined) {
   };
   if (intent) state.intent = intent;
   const content = JSON.stringify(state, null, 2);
-  writeFileSync(join(getStateDir(ctx), "session.json"), content);
+  try {
+    writeFileSync(join(stateDir, "session.json"), content, ctx.stateDir ? undefined : { flag: "wx" });
+  } catch (error) {
+    if (!ctx.stateDir && error.code === "EEXIST") return false;
+    throw error;
+  }
+  return true;
 }
 
 // --- Mr.Fast Intent Classification ---
@@ -292,15 +298,16 @@ function detectAndSaveDirectives(ctx, rawPrompt) {
       // Skip if this directive already exists (avoid duplicates)
       const existing = (memory.userDirectives || []).find(d => d.directive === directive);
       if (!existing) {
-        addDirective(memory, directive, "normal");
+        addDirective(memory, directive, "normal", ctx.host);
       }
     }
 
-    saveMemory(stateDir, memory);
+    saveMemory(stateDir, memory, ctx.host);
   } catch { /* best effort */ }
 }
 
 function readCurrentSession(ctx) {
+  if (!ctx.stateDir) return null;
   const sessionFile = join(getStateDir(ctx), "session.json");
   if (!isRegularFile(sessionFile)) return null;
   try {
@@ -405,6 +412,7 @@ function decide(ctx, raw, clean) {
     if (kw.action === "external-context" && (isInformational(clean, "fetch docs") || isInformational(clean, "find docs") || isInformational(clean, "external context"))) continue;
 
     if (kw.action === "cancel") {
+      if (!ctx.stateDir) return null;
       clearSessionState(ctx);
       return route(
         "[MAGIC KEYWORD: cancel-omb]\n\nYou MUST cancel the active oh-my-beads session. Clear state and report.",
@@ -469,16 +477,18 @@ function decide(ctx, raw, clean) {
 
       if (intent === "complex") {
         // Complex intent: do NOT activate session, suggest Mr.Beads instead
-        ensureStateDirs(ctx);
-        const state = {
-          current_phase: "fast_bootstrap",
-          active: false,
-          mode: "mr.fast",
-          intent: "complex",
-          started_at: new Date(host.now()).toISOString(),
-          reinforcement_count: 0,
-        };
-        writeFileSync(join(getStateDir(ctx), "session.json"), JSON.stringify(state, null, 2));
+        if (ctx.stateDir) {
+          ensureStateDirs(ctx);
+          const state = {
+            current_phase: "fast_bootstrap",
+            active: false,
+            mode: "mr.fast",
+            intent: "complex",
+            started_at: new Date(host.now()).toISOString(),
+            reinforcement_count: 0,
+          };
+          writeFileSync(join(getStateDir(ctx), "session.json"), JSON.stringify(state, null, 2));
+        }
         return context(
           `[MAGIC KEYWORD: mr-fast]\n\nThe request appears too complex for Mr.Fast (detected: large-scope work). ` +
           `Consider using Mr.Beads instead for full planning and multi-agent execution:\n\n` +
@@ -488,7 +498,7 @@ function decide(ctx, raw, clean) {
       }
 
       const phase = intent === "turbo" ? "fast_turbo" : "fast_scout";
-      writeSessionState(ctx, phase, "mr.fast", intent);
+      if (!writeSessionState(ctx, phase, "mr.fast", intent)) return context("Bind to the existing workflow before resuming it.");
       const { augmented } = upgradePrompt(raw, { mode: "mr.fast" });
 
       // Route directly to the appropriate skill based on intent:
@@ -516,7 +526,7 @@ function decide(ctx, raw, clean) {
         );
       }
     }
-    writeSessionState(ctx, "bootstrap", "mr.beads");
+    if (!writeSessionState(ctx, "bootstrap", "mr.beads")) return context("Bind to the existing workflow before resuming it.");
     const { augmented } = upgradePrompt(raw, { mode: "mr.beads" });
     const modelConfig = buildModelConfigSection(host);
     return route(
@@ -541,20 +551,33 @@ export async function handle(input, host) {
   const env = host.env ?? {};
   const rawText = typeof input === "string" ? input : null;
 
-  // Guard: skip keyword matching inside subagents (prevents infinite spawn loops).
-  // Documented signal: hook input carries agent_id / agent_type only inside a subagent.
-  // OMB_AGENT_ROLE / OMB_TEAM_WORKER env vars are kept as fallbacks.
-  if (data?.agent_id || data?.agent_type || env.OMB_AGENT_ROLE || env.OMB_TEAM_WORKER) {
+  // C1: on pi only the workflow root routes a prompt or mutates the workflow.
+  // A peer's prompt is its spawn brief, not a user request: no bootstrap, no
+  // cancel, no state and no context. The pi identity alone decides this: the
+  // inherited OMB_* worker flags are the CC fallback and must not silence a
+  // verified pi root (review P1-1).
+  if (host.kind === "pi") {
+    if (!isWorkflowRoot(data, host)) return hookOutput(null, host);
+  } else if (data?.agent_id || data?.agent_type || env.OMB_AGENT_ROLE || env.OMB_TEAM_WORKER) {
+    // Guard: skip keyword matching inside subagents (prevents infinite spawn loops).
+    // Documented signal: hook input carries agent_id / agent_type only inside a subagent.
+    // OMB_AGENT_ROLE / OMB_TEAM_WORKER env vars are kept as CC fallbacks.
     return hookOutput(null, host);
   }
 
-  // C1: on pi only the workflow root routes a prompt or mutates the workflow.
-  // A peer's prompt is its spawn brief, not a user request: no bootstrap, no
-  // cancel, no state and no context.
-  if (host.kind === "pi" && !isWorkflowRoot(data, host)) return hookOutput(null, host);
-
-  const { dir, sessionId, identity } = workflowSelection(data, host);
-  const ctx = { host, dir, sessionId, identity, pi: host.kind === "pi" };
+  // P1-1: one selector. An incomplete or contradictory identity selects nothing.
+  // R2-P1-3: the prompt hooks keep the old CC project-level store (no `sessions/<id>`).
+  const selection = workflowSelection(data, host, { ccDir: host.projectDir, ccState: "project" });
+  if (!selection.ok) return hookOutput(null, host);
+  const { dir, sessionId, identity } = selection;
+  const ctx = {
+    host,
+    dir,
+    sessionId,
+    identity,
+    pi: host.kind === "pi",
+    stateDir: selection.stateDir,
+  };
   const raw = data ? promptOf(data) : (rawText ?? "");
   const clean = sanitize(raw);
 

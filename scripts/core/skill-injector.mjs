@@ -40,8 +40,8 @@
 import { readdirSync, readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { buildHookOutput, readJson, writeJsonAtomic, getQuietLevel, isRegularFile } from "../helpers.mjs";
-import { getProjectStateRoot, getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
-import { workflowSelection } from "./session-start.mjs";
+import { getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
+import { isWorkflowRoot, workflowSelection } from "./workflow.mjs";
 
 const HOOK_EVENT = "UserPromptSubmit";
 
@@ -318,8 +318,18 @@ function formatInjection(matchedSkills) {
  */
 export async function handle(input, host) {
   const data = payloadOf(input);
+  const pi = host.kind === "pi";
+
+  // C1: only the workflow root may inject on pi. A peer's prompt is its spawn
+  // brief; the skill hook had no such gate (review P2-2).
+  if (pi && !isWorkflowRoot(data, host)) return buildHookOutput(HOOK_EVENT, null);
+
+  // P1-1: one selector. An incomplete or contradictory identity selects nothing.
+  // R2-P1-3: the prompt hooks keep the old CC project-level store (no `sessions/<id>`).
+  const selection = workflowSelection(data, host, { ccDir: data?.cwd ?? data?.directory ?? host.projectDir, ccState: "project" });
+  if (!selection.ok) return buildHookOutput(HOOK_EVENT, null);
   const prompt = data ? promptOf(data) : (typeof input === "string" ? input : "");
-  const { dir: cwd } = workflowSelection(data, host);
+  const cwd = selection.dir;
 
   // Determine skill directories
   const projectSkillsDir = join(cwd, ".oh-my-beads", "skills");
@@ -363,9 +373,11 @@ export async function handle(input, host) {
     return buildHookOutput(HOOK_EVENT, null);
   }
 
-  // Session dedup: filter out already-injected skills
-  const stateDir = getProjectStateRoot(cwd, host);
-  const injected = loadInjectedSkills(stateDir);
+  // Session dedup: filter out already-injected skills. P2-2: on pi the dedup state
+  // belongs to the workflow, not the checkout, so two workflows in one checkout
+  // never share it.
+  const stateDir = selection.stateDir;
+  const injected = stateDir ? loadInjectedSkills(stateDir) : [];
   const newSkills = scored.filter(s => !injected.includes(s.name));
 
   if (newSkills.length === 0) {
@@ -373,7 +385,7 @@ export async function handle(input, host) {
   }
 
   // Feedback-based suppression: skip skills with too much negative feedback
-  const feedback = loadSkillFeedback(stateDir);
+  const feedback = stateDir ? loadSkillFeedback(stateDir) : {};
   const unsuppressed = newSkills.filter(s => !isSkillSuppressed(feedback, s.name, host.now()));
 
   if (unsuppressed.length === 0) {
@@ -386,7 +398,7 @@ export async function handle(input, host) {
   // Track injected skills
   const updatedInjected = [...injected, ...toInject.map(s => s.name)];
   try {
-    saveInjectedSkills(stateDir, updatedInjected, toInject.map(s => s.name), host);
+    if (stateDir) saveInjectedSkills(stateDir, updatedInjected, toInject.map(s => s.name), host);
   } catch { /* best effort */ }
 
   // Format and inject

@@ -130,10 +130,16 @@ test("overrides inject every contract 4.1 field", () => {
   const host = ccHost({ env, spawn, spawnSync, now });
   assert.equal(host.env, env);
   assert.equal(host.pluginRoot, "/plugin");
-  assert.equal(host.projectDir, "/project");
+  // P2-4: the old CC wrappers never took their cwd from CLAUDE_PROJECT_DIR.
+  assert.equal(host.projectDir, process.cwd(), "CLAUDE_PROJECT_DIR does not steer the CC cwd");
   assert.equal(host.now(), 42);
-  assert.equal(host.spawn, spawn);
-  assert.equal(host.spawnSync, spawnSync);
+  assert.equal(typeof host.spawn, "function");
+  assert.equal(typeof host.spawnSync, "function");
+  // The injected spawn is the seam: a call now carries the host's cwd and env.
+  const calls = [];
+  const seen = ccHost({ env: { A: "1" }, projectDir: "/d", now, spawnSync: (c, a, o) => { calls.push([c, a, o]); return { status: 0 }; } });
+  seen.spawnSync("x", ["y"], { encoding: "utf8" });
+  assert.deepEqual(calls[0], ["x", ["y"], { encoding: "utf8", cwd: "/d", env: { A: "1" } }]);
 
   const pinned = ccHost({ env: {}, pluginRoot: "/p", projectDir: "/d", configDir: "/c" });
   assert.equal(pinned.pluginRoot, "/p");

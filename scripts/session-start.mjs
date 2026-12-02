@@ -26,5 +26,10 @@ process.stdin.on("end", async () => {
   const host = ccHost({ runtime: { nodeVersion: process.versions.node } });
   let data = {};
   try { data = JSON.parse(input.trim()); } catch { /* no input or invalid JSON: defaults */ }
+  // P2-4: the old wrapper read `data.cwd` here, so a JSON `null` payload was an
+  // uncaught TypeError: node printed the stack on stderr, exited 1 and wrote no
+  // stdout. Read the same property again (a no-op for a real object) so the CC
+  // boundary keeps those bytes instead of exiting silently.
+  void data.cwd;
   printOutput(await handle(data, host), host);
 });

@@ -232,9 +232,9 @@ export function loadMemory(stateDir) {
  * @param {string} stateDir — System-level state directory.
  * @param {object} memory — Project memory object.
  */
-export function saveMemory(stateDir, memory) {
+export function saveMemory(stateDir, memory, host) {
   const filePath = join(stateDir, MEMORY_FILE);
-  writeJsonAtomic(filePath, memory);
+  writeJsonAtomic(filePath, memory, host);
 }
 
 // --- needsRescan ---
@@ -245,9 +245,9 @@ export function saveMemory(stateDir, memory) {
  * @param {object} memory — Project memory object.
  * @returns {boolean}
  */
-export function needsRescan(memory) {
+export function needsRescan(memory, host) {
   if (!memory.lastScanned) return true;
-  return (Date.now() - memory.lastScanned) > RESCAN_INTERVAL_MS;
+  return ((host?.now?.() ?? Date.now()) - memory.lastScanned) > RESCAN_INTERVAL_MS;
 }
 
 // --- rescan ---
@@ -261,12 +261,12 @@ export function needsRescan(memory) {
  * @param {object} memory — Existing project memory.
  * @returns {object} Updated project memory.
  */
-export function rescan(cwd, memory) {
+export function rescan(cwd, memory, host) {
   const { techStack, build } = detectProjectEnv(cwd);
   return {
     ...memory,
     version: 1,
-    lastScanned: Date.now(),
+    lastScanned: host?.now?.() ?? Date.now(),
     techStack,
     build,
     // Preserve user data across rescans
@@ -452,7 +452,7 @@ export function addNote(memory, content, category = "general") {
  * @param {string} [priority="normal"] — Priority level ("high", "normal", "low").
  * @returns {object} The same memory object.
  */
-export function addDirective(memory, directive, priority = "normal") {
+export function addDirective(memory, directive, priority = "normal", host) {
   if (!memory.userDirectives) memory.userDirectives = [];
 
   // At capacity — evict oldest
@@ -462,7 +462,7 @@ export function addDirective(memory, directive, priority = "normal") {
   }
 
   memory.userDirectives.push({
-    timestamp: new Date().toISOString(),
+    timestamp: new Date(host?.now?.() ?? Date.now()).toISOString(),
     directive,
     priority,
   });
