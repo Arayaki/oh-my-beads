@@ -8,11 +8,31 @@
     "agents",
     "skills",
     "hooks",
+    "pi",
     "scripts",
     ".mcp.json",
     "AGENTS.md",
     "README.md",
     "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./pi/extension/index.ts"
+    ],
+    "skills": [
+      "./pi/skills"
+    ]
+  },
+  "pi-subagents": {
+    "agents": [
+      "./pi/agents"
+    ]
+  },
+  "dependencies": {
+    "pi-subagents": "0.34.0"
+  },
+  "bundleDependencies": [
+    "pi-subagents"
   ],
   "scripts": {
     "test": "node test/run-all.mjs",
