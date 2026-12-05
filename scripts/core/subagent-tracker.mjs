@@ -26,26 +26,33 @@
 import { join } from "path";
 import { trackingStateDir } from "./workflow.mjs";
 import { readJson, writeJsonAtomic, buildHookOutput, stripAgentPrefix } from "../helpers.mjs";
+import { getModelForRole } from "../config.mjs";
+import { withLock } from "../review-state.mjs";
+import { withLeaseSync } from "../workflow-lease.mjs";
 
 const HOOK_EVENT = "SubagentStart";
+const REVIEW_SEATS = new Set(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
+const PENDING_SPAWN_TTL_MS = 5 * 60 * 1000;
 
 // --- Expected deliverable descriptions per role ---
 const ROLE_DESCRIPTIONS = {
   scout: "CONTEXT.md with locked decisions",
-  "fast-scout": "Analysis summary with root cause and affected files",
+  "fast-scout": "BRIEF.md and analysis summary with root cause and affected files",
   architect: "Implementation plan or bead decomposition",
   worker: "HANDBACK: Engineer DONE and [DONE] <id> message to Master",
+  executor: "Implementation report with modified files and verification results",
   reviewer: "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
   // Reviewer dispositions on their own agent files share the Reviewer handback (W1).
   verifier: "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
   "code-reviewer": "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
   "security-reviewer": "HANDBACK: Reviewer APPROVE|FINDINGS and [APPROVE]|[FINDINGS] <id> message to Master",
   "test-engineer": "HANDBACK: TestEngineer DONE",
+  "testcase-author": "HANDBACK: TestcaseAuthor DONE with Bead and Cases",
 };
 
 const KNOWN_ROLES = [
   "fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier",
-  "code-reviewer", "security-reviewer", "test-engineer", "supervisor",
+  "code-reviewer", "security-reviewer", "test-engineer", "testcase-author", "supervisor",
 ];
 
 // --- Identity (C1) ---
@@ -96,6 +103,38 @@ function detectRole(data, identity) {
   return "unknown";
 }
 
+function extractSeatBinding(input, identity, role) {
+  const b = (input.binding && typeof input.binding === "object" ? input.binding : null)
+    ?? (identity?.binding && typeof identity.binding === "object" ? identity.binding : null);
+  if (b && (b.bead !== undefined || b.mode !== undefined || b.round !== undefined)) {
+    return {
+      bead: b.bead ?? null,
+      round: b.round ?? null,
+      mode: typeof b.mode === "string" ? b.mode.trim().toLowerCase() : null,
+    };
+  }
+  if (input.bead !== undefined || input.mode !== undefined || input.round !== undefined) {
+    return {
+      bead: input.bead ?? null,
+      round: input.round ?? null,
+      mode: typeof input.mode === "string" ? input.mode.trim().toLowerCase() : null,
+    };
+  }
+  if (REVIEW_SEATS.has(role) && typeof input.prompt === "string") {
+    const hasPhase = /^\s*PHASE-REVIEW:/m.test(input.prompt);
+    const beadM = /^\s*BEAD:\s*(\S+)/m.exec(input.prompt);
+    const modeM = /^\s*MODE:\s*(\S+)/im.exec(input.prompt);
+    const roundM = /^\s*ROUND:\s*(\d+)\s*$/m.exec(input.prompt);
+    if (beadM || hasPhase || modeM || roundM) {
+      const bead = (!hasPhase && beadM) ? beadM[1] : null;
+      const mode = modeM ? modeM[1].trim().toLowerCase() : (hasPhase ? "phase-review" : (bead ? "review" : null));
+      const round = roundM ? parseInt(roundM[1], 10) : (bead || hasPhase ? 1 : null);
+      return { bead, round, mode };
+    }
+  }
+  return null;
+}
+
 // --- Main ---
 
 /**
@@ -116,25 +155,75 @@ export async function handle(input, host) {
 
   const identity = identityOf(input);
   const role = detectRole(input, identity);
-  const agentId = input.agent_id ?? `${role}-${host.now()}`;
+  const nowMs = host.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const agentId = input.agent_id ?? `${role}-${nowMs}`;
+  const directBinding = extractSeatBinding(input, identity, role);
 
-  // Load or create tracking state
-  const tracking = readJson(trackingFile) || { agents: [] };
-
+  const explicitModel = typeof input.model === "string" && input.model.trim() ? input.model.trim() : null;
   const entry = {
     id: agentId,
     role,
-    started_at: new Date(host.now()).toISOString(),
+    model: explicitModel ?? getModelForRole(role, host),
+    started_at: nowIso,
     status: "running",
     expected_deliverables: ROLE_DESCRIPTIONS[role] ?? "unknown",
   };
   const workflow = workflowEntry(identity);
   if (workflow) entry.workflow = workflow;
 
-  // Avoid duplicates
-  tracking.agents = tracking.agents.filter(a => a.id !== agentId);
-  tracking.agents.push(entry);
-  writeJsonAtomic(trackingFile, tracking, host);
+  // AUD-09: lock subagent-tracking.json RMW, preserve started_at/transcript_path on resume,
+  // and bind review seat (bead, round, mode) from input or pending_spawns.
+  // AUD-25: on pi, acquire workflow.lease around subagent-tracking.json mutations to maintain
+  // mutual exclusion with peer receipt checks in post-tool-verifier.mjs.
+  const writeTracking = () => withLock(join(stateDir, "subagent-tracking.lock"), () => {
+    const tracking = readJson(trackingFile) || { agents: [] };
+    if (!Array.isArray(tracking.agents)) tracking.agents = [];
+
+    const existing = tracking.agents.find(a => a.id === agentId);
+    if (existing) {
+      if (existing.started_at) entry.started_at = existing.started_at;
+      if (!explicitModel && typeof existing.model === "string" && existing.model.trim()) entry.model = existing.model;
+      if (typeof existing.transcript_path === "string") entry.transcript_path = existing.transcript_path;
+      if (existing.bead !== undefined) entry.bead = existing.bead;
+      if (existing.round !== undefined) entry.round = existing.round;
+      if (existing.mode !== undefined) entry.mode = existing.mode;
+    }
+    if (typeof input.agent_transcript_path === "string") {
+      entry.transcript_path = input.agent_transcript_path;
+    }
+
+    let binding = directBinding;
+    if (!binding && REVIEW_SEATS.has(role) && Array.isArray(tracking.pending_spawns)) {
+      tracking.pending_spawns = tracking.pending_spawns.filter((p) => {
+        if (!p || typeof p !== "object") return false;
+        const ts = Date.parse(p.at);
+        return !Number.isFinite(ts) || (nowMs - ts) <= PENDING_SPAWN_TTL_MS;
+      });
+      const idx = tracking.pending_spawns.findIndex((p) => p.role === role);
+      if (idx >= 0) {
+        const [matched] = tracking.pending_spawns.splice(idx, 1);
+        binding = { bead: matched.bead ?? null, round: matched.round ?? null, mode: matched.mode ?? null };
+      }
+      if (tracking.pending_spawns.length === 0) delete tracking.pending_spawns;
+    }
+    if (binding) {
+      if (binding.bead !== undefined) entry.bead = binding.bead;
+      if (binding.round !== undefined) entry.round = binding.round;
+      if (binding.mode !== undefined) entry.mode = binding.mode;
+    }
+
+    // Avoid duplicates
+    tracking.agents = tracking.agents.filter(a => a.id !== agentId);
+    tracking.agents.push(entry);
+    writeJsonAtomic(trackingFile, tracking, host);
+  }, { now: host?.now, tries: 25, waitMs: 15 });
+
+  if (host?.kind === "pi") {
+    withLeaseSync(stateDir, writeTracking, { pid: host?.pid, create: true });
+  } else {
+    writeTracking();
+  }
 
   return buildHookOutput(HOOK_EVENT,
     `[oh-my-beads] Subagent started: ${role} (${agentId}). ` +

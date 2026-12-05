@@ -126,12 +126,12 @@ test("P3-1: a git key outside the allowlist is denied with a reason that names i
   assertContains(denyText(pre("Bash", { command: `git rebase -x "$CMD" main` }, WORKER)), "cannot read", "a run-time command line says so");
 });
 
-test("P3-1: the common yes/no git keys are allowed for a Peer (commit.gpgsign, http.sslVerify, diff.renames, pull.ff, rerere.enabled ...)", () => {
-  for (const c of ["git -c commit.gpgsign=false commit -m x", "git -c http.sslVerify=false fetch", "git -c diff.renames=true diff", "git -c protocol.version=2 fetch", "git config pull.ff only",
+test("P3-1: the common yes/no git keys are allowed for a Peer (commit.gpgsign, diff.renames, pull.ff, rerere.enabled ...); http.sslVerify is denied (AUD-12)", () => {
+  for (const c of ["git -c commit.gpgsign=false commit -m x", "git -c diff.renames=true diff", "git -c protocol.version=2 fetch", "git config pull.ff only",
     "git config merge.conflictstyle diff3", "git -c rerere.enabled=true merge x", "git config push.autoSetupRemote true", "git -c fetch.prune=true fetch", "git -c rebase.autostash=true rebase main"]) {
     assert(!denied(c), `should be allowed: ${c}`);
   }
-  for (const c of ["git -c core.hooksPath=h status", "git -c safe.directory=* status", "git -c core.sshCommand=x fetch", "git -c protocol.ext.allow=always clone x", "git -c gpg.program=x commit"]) assert(denied(c), `still denied: ${c}`);
+  for (const c of ["git -c http.sslVerify=false fetch", "git -c core.hooksPath=h status", "git -c safe.directory=* status", "git -c core.sshCommand=x fetch", "git -c protocol.ext.allow=always clone x", "git -c gpg.program=x commit"]) assert(denied(c), `still denied: ${c}`);
 });
 
 // ---------------------------------------------------------------- P3-3: the user's D-Bus is a way out of the fence

@@ -382,7 +382,7 @@ test("startRun: the host clock, env and spawn drive the run, and the second run 
       spawnSync: (cmd, args) => { probes.push([cmd, ...args]); return { status: 0 }; },
       spawn: (cmd, args, options) => { spawned.push({ cmd, args, options }); return fakeChild({ pid: 555 }); },
     };
-    const cfg = { at: ["round"], timeoutSec: 5, maxBudgetUsd: 1, bin };
+    const cfg = { at: ["round"], mode: "always", timeoutSec: 5, maxBudgetUsd: 1, bin };
 
     const first = startRun({ cwd, S, trigger: "round-1", cfg, host });
     assert.equal(first.started, true);

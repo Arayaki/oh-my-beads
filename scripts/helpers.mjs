@@ -10,19 +10,12 @@
  *   buildSimpleOutput(systemMessage?) — Pure: plain `{continue:true}` object.
  *   buildStopBlockOutput(reason) — Pure: `{decision:"block", reason}` object.
  *   printOutput(output, host?) — CC shell serialization: JSON.stringify to stdout, no newline.
- *   hookOutput(hookEventName, additionalContext?, systemMessage?) — build + print, returns the object.
- *   simpleOutput(systemMessage?) — build + print, returns the object.
- *   stopBlockOutput(reason) — build + print, returns the object.
  *   getQuietLevel(host?) — OMB_QUIET from the given host env (or process.env).
  *   stripAgentPrefix(agentType) — "oh-my-beads:worker" → "worker".
  *   beadsVillageCommand(toolName) — "mcp__[plugin_x_]beads-village__ls" → "ls" (null if not a beads-village tool).
  *
  * pi port P1.1: the `build*` functions and printOutput are the pure form a core
- * module (scripts/core/<hook>.mjs) uses with a `host`. The old `hookOutput` /
- * `simpleOutput` / `stopBlockOutput` wrappers stay for the wrappers that have not
- * migrated yet; each one is `printOutput(build…())` plus the returned object, so
- * every existing caller keeps working and stdout stays byte-identical. They are
- * removed when the last hook migrates.
+ * module (scripts/core/<hook>.mjs) uses with a `host`.
  *
  * All hook scripts import from this module instead of defining inline copies.
  * CJS scripts (persistent-mode.cjs, state-bridge.cjs) use helpers.cjs shim.
@@ -140,41 +133,6 @@ export function printOutput(output, host) {
   if (typeof write === "function") write(text);
   else process.stdout.write(text);
   return text;
-}
-
-/**
- * Produce standard hook output JSON and write to stdout.
- * @param {string} hookEventName — Hook event name (e.g., "UserPromptSubmit").
- * @param {string|null} [additionalContext] — Advisory context for Claude.
- * @param {string} [systemMessage] — Optional warning shown to the user (discarded by PreCompact, PostCompact, SessionEnd).
- * @returns {object} The output object (also serialized to stdout).
- */
-export function hookOutput(hookEventName, additionalContext, systemMessage) {
-  const output = buildHookOutput(hookEventName, additionalContext, systemMessage);
-  printOutput(output);
-  return output;
-}
-
-/**
- * Produce plain hook output JSON without hookSpecificOutput.
- * @param {string} [systemMessage] — Optional warning shown to the user.
- * @returns {object} The output object (also serialized to stdout).
- */
-export function simpleOutput(systemMessage) {
-  const output = buildSimpleOutput(systemMessage);
-  printOutput(output);
-  return output;
-}
-
-/**
- * Stop / SubagentStop block: keeps the agent running and delivers `reason` as its next instruction.
- * @param {string} reason
- * @returns {object} The output object (also serialized to stdout).
- */
-export function stopBlockOutput(reason) {
-  const output = buildStopBlockOutput(reason);
-  printOutput(output);
-  return output;
 }
 
 /**

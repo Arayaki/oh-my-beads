@@ -52,14 +52,15 @@ import { join } from "path";
 import { getProjectStateRoot } from "../state-tools/resolve-state-dir.mjs";
 import { workflowIdentityOf, workflowSelection } from "./workflow.mjs";
 import { trackingStateDir } from "./workflow.mjs";
-import { withLeaseSync } from "../workflow-lease.mjs";
+import { withLeaseSync, withLeaseAsync } from "../workflow-lease.mjs";
 import {
   readJson, writeJsonAtomic, buildHookOutput, getQuietLevel, beadsVillageCommand, stripAgentPrefix, isRegularFile,
 } from "../helpers.mjs";
 import {
-  updateReview, readAllReviews, updateHealth, computeCandidate, toRelPath, writeDigest, writeAffectsBead,
-  parsePlanSeats, applyReserve, applyWrite, applyPlan, applyVerdict, applyReceipt, applyAccept,
-  applyChangesRequested, applyBlock,
+  updateReview, readReview, blankReview, readAllReviews, updateHealth, computeCandidate, toRelPath,
+  normalizeGlobPath, pathMatchesReservation, writeDigest, writeAffectsBead, affectsSharedPeer,
+  recordSharedPeerDisk, parsePlanSeats, applyReserve, applyRelease, applyDone, applyWrite, applyPlan,
+  applyVerdict, applyReceipt, applyAccept, applyChangesRequested, applyBlock,
 } from "../review-state.mjs";
 import { getSupervisorConfig } from "../config.mjs";
 import { startRun, readSupervisor, findRun } from "../supervisor-launch.mjs";
@@ -89,7 +90,7 @@ const FAILURE_KEYWORDS = [
   /\bcommand failed\b/i,        // Generic command failure
 ];
 
-const CODE_TOOLS = new Set(["Write", "Edit"]);
+const CODE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const HOT_PATH_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit"]);
 const BASH_TOOL = "Bash";
 
@@ -137,7 +138,7 @@ const DENY_KEYS = ["denied", "conflicts", "rejected", "failed"];
  *
  * @returns {{paths: string[], unverified: boolean, partial: boolean, denied: string[]}}
  */
-function grantedPaths(resp, requested) {
+function grantedPaths(resp, requested, cwd) {
   const o = parseResponse(resp);
   if (o && typeof o === "object") {
     const denied = pathList(o, DENY_KEYS);
@@ -146,7 +147,9 @@ function grantedPaths(resp, requested) {
         const paths = o[k].map((x) => (typeof x === "string" ? x : x?.path)).filter(Boolean);
         // CONTRACTS C4: a grant that does not cover every requested path (or that
         // names denied ones) is partial — never read it as the whole request.
-        const missing = requested.filter((p) => !paths.includes(p) && !/[*?[\]{}]/.test(String(p)));
+        // AUD-07: normalize both sides so `./src/a.ts` vs `src/a.ts` is not a false partial-grant.
+        const normGranted = new Set(paths.map((p) => normalizeGlobPath(cwd, p)));
+        const missing = requested.filter((p) => !normGranted.has(normalizeGlobPath(cwd, p)) && !/[*?[\]{}]/.test(String(p)));
         return { paths, unverified: false, partial: denied.length > 0 || missing.length > 0, denied };
       }
     }
@@ -155,23 +158,34 @@ function grantedPaths(resp, requested) {
   return { paths: requested, unverified: true, partial: false, denied: [] };
 }
 
+function checkLock(res, label, id, ctx) {
+  if (res && res.ok === false && ctx) {
+    const msg = `[oh-my-beads] WARNING: review-state lock contention dropped ${label} for ${id}`;
+    ctx.slp = ctx.slp ? `${ctx.slp}\n${msg}` : msg;
+  }
+  return res;
+}
+
+function isErrorResponse(resp) {
+  const o = parseResponse(resp);
+  return Boolean(o && typeof o === "object" && (o.error || o.err || o.ok === 0 || o.ok === false));
+}
+
 const bodyField = (body, key) => {
   const m = new RegExp(`^${key}:[ \\t]*(.*)$`, "m").exec(body || "");
   return m ? m[1].trim() : null;
 };
 
-function parseCounts(text) {
-  const m = /P1=(\d+)\s+P2=(\d+)\s+P3=(\d+)/.exec(text || "");
-  return m ? { p1: +m[1], p2: +m[2], p3: +m[3] } : { p1: 0, p2: 0, p3: 0 };
-}
+const COUNTS_RE = /\bP1\s*=\s*(\d+)[,\s]+P2\s*=\s*(\d+)[,\s]+P3\s*=\s*(\d+)\b/i;
 
 /**
- * CONTRACTS C2 wants *explicit* Counts. `parseCounts` defaults to zeros, which is
- * right for the CC verdict path (unchanged) but cannot tell an absent line from
- * "P1=0 P2=0 P3=0", so a receipt uses this instead: `null` when the line is missing.
+ * Parse `Counts:` strictly (AUD-06, CONTRACTS C2). Accepts optional commas and
+ * case-insensitivity (e.g. `P1=2, P2=0, P3=0` or `p1=2 p2=0 p3=0`), and returns
+ * `null` when missing or unparseable so callers fail closed instead of defaulting
+ * to P1=0.
  */
-function parseCountsExact(text) {
-  const m = /P1=(\d+)\s+P2=(\d+)\s+P3=(\d+)/.exec(text || "");
+function parseCounts(text) {
+  const m = COUNTS_RE.exec(text || "");
   return m ? { p1: +m[1], p2: +m[2], p3: +m[3] } : null;
 }
 
@@ -277,22 +291,37 @@ function permitDrift(data) {
   if (!permit || typeof permit !== "object") {
     return { kind: "no-permit", detail: `issuer ${issuer || "main-thread"}` };
   }
-  if (permit.target !== undefined && permit.target !== data.tool_name) {
+  if (typeof permit.target !== "string" || !permit.target) {
+    return { kind: "target-drift", detail: `missing target (expected ${data.tool_name})` };
+  }
+  if (permit.target !== data.tool_name) {
     return { kind: "target-drift", detail: `${permit.target} != ${data.tool_name}` };
   }
-  if (permit.args !== undefined && stableJson(permit.args) !== stableJson(data.tool_input)) {
+  if (permit.args === undefined) {
+    return { kind: "input-drift", detail: `${permit.target} missing args` };
+  }
+  if (stableJson(permit.args) !== stableJson(data.tool_input)) {
     return { kind: "input-drift", detail: `${permit.target ?? data.tool_name} args changed` };
   }
   const permitRole = stripAgentPrefix(permit.role);
   const actualRole = stripAgentPrefix(data.agent_type) ?? stripAgentPrefix(identity?.role);
   const generation = typeof identity?.generation === "number" ? identity.generation : null;
-  if (permit.caller !== undefined && String(permit.caller) !== String(issuer)) {
+  if (permit.caller === undefined || permit.caller === null) {
+    return { kind: "issuer-drift", detail: `missing caller (expected ${issuer || "main-thread"})` };
+  }
+  if (String(permit.caller) !== String(issuer)) {
     return { kind: "issuer-drift", detail: `caller ${permit.caller} != ${issuer}` };
   }
-  if (permitRole !== null && actualRole !== null && permitRole !== actualRole) {
+  if (permitRole === null) {
+    return { kind: "issuer-drift", detail: `missing role (expected ${actualRole || "unknown"})` };
+  }
+  if (actualRole !== null && permitRole !== actualRole) {
     return { kind: "issuer-drift", detail: `role ${permitRole} != ${actualRole}` };
   }
-  if (permit.generation !== undefined && permit.generation !== generation) {
+  if (generation !== null && (permit.generation === undefined || permit.generation === null)) {
+    return { kind: "issuer-drift", detail: `missing generation (expected ${generation})` };
+  }
+  if (permit.generation !== undefined && permit.generation !== null && permit.generation !== generation) {
     return { kind: "issuer-drift", detail: `generation ${permit.generation} != ${generation}` };
   }
   return null;
@@ -315,10 +344,10 @@ function permitDrift(data) {
 function recordSeatReceipt(data, S, id, { label, body, round, agentId, host, ctx, assignment }) {
   const drift = permitDrift(data);
   const identity = workflowIdentityOf(data);
-  const counts = parseCountsExact(bodyField(body, "Counts"));
+  const counts = parseCounts(bodyField(body, "Counts"));
   const res = updateReview(S, id, (rec) => applyReceipt(rec, {
     seat: bodyField(body, "Seat"), round,
-    candidate: bodyField(body, "Candidate") ?? bodyField(body, "Digest"),
+    candidate: bodyField(body, "Candidate") || bodyField(body, "Digest") || null,
     verdict: label, counts: counts ? bodyField(body, "Counts") : null,
     p1: counts?.p1, p2: counts?.p2, p3: counts?.p3,
     peer: identity?.peerId ?? agentId,
@@ -347,7 +376,7 @@ function recordSeatReceipt(data, S, id, { label, body, round, agentId, host, ctx
  * @param {object} host — the core host
  * @param {{slp: string|null}} ctx — this call's output context
  */
-function handleReviewState(data, S, directory, toolName, host, ctx) {
+async function handleReviewState(data, S, directory, toolName, host, ctx) {
   const bv = beadsVillageCommand(toolName);
   const input = data.tool_input || {};
   const now = iso(host);
@@ -369,7 +398,7 @@ function handleReviewState(data, S, directory, toolName, host, ctx) {
         ctx.slp = `[oh-my-beads] AP-6 polling: the same ${bv} call ran 5 times with no state change. Wait for an event instead of polling.`;
       }
     }, host);
-  } else if ((bv && MUTATING_BV.has(bv)) || ["Write", "Edit", "MultiEdit", "Agent"].includes(toolName)) {
+  } else if ((bv && MUTATING_BV.has(bv)) || CODE_TOOLS.has(toolName) || toolName === "Agent") {
     updateHealth(S, (h) => { if (h.poll) h.poll = null; }, host);
   }
 
@@ -378,18 +407,31 @@ function handleReviewState(data, S, directory, toolName, host, ctx) {
     const m = /^bead:(\S+)/.exec(String(input.reason ?? ""));
     if (!m) return;
     const requested = (Array.isArray(input.paths) ? input.paths : [input.paths]).filter((p) => typeof p === "string");
-    const { paths, unverified, partial, denied } = grantedPaths(data.tool_response, requested);
-    const rel = (p) => (/[*?[\]{}]/.test(p) ? p : toRelPath(directory, p));
-    updateReview(S, m[1], (rec) => applyReserve(rec, {
+    const { paths, unverified, partial, denied } = grantedPaths(data.tool_response, requested, directory);
+    const rel = (p) => normalizeGlobPath(directory, p);
+    checkLock(updateReview(S, m[1], (rec) => applyReserve(rec, {
       agent_id: agentId, paths: paths.map(rel),
       mode: input.mode, region: input.region, unverified, partial, denied: denied.map(rel), now,
-    }), host);
+    }), host), "reserve", m[1], ctx);
     return;
   }
 
-  // Write/Edit/MultiEdit: log per bead, void after freeze.
-  if (toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit") {
-    const fp = input.file_path;
+  // release: prune released paths from active pre-freeze, pre-[DONE] reservations.
+  if (bv === "release") {
+    if (isErrorResponse(data.tool_response)) return;
+    const rawPaths = Array.isArray(input.paths) ? input.paths : (typeof input.paths === "string" ? [input.paths] : []);
+    const normPaths = rawPaths.filter((p) => typeof p === "string" && p).map((p) => normalizeGlobPath(directory, p));
+    for (const rec of readAllReviews(S)) {
+      if (rec.status === "frozen" || rec.status === "reviewed" || rec.status === "accepted" || rec.done_at) continue;
+      if (!(rec.reservations || []).some((r) => (r.agent_id || "") === agentId)) continue;
+      checkLock(updateReview(S, rec.bead, (r) => applyRelease(r, { agent_id: agentId, paths: normPaths, now }), host), "release", rec.bead, ctx);
+    }
+    return;
+  }
+
+  // Write/Edit/MultiEdit/NotebookEdit: log per bead, void after freeze.
+  if (CODE_TOOLS.has(toolName)) {
+    const fp = input.file_path ?? input.notebook_path;
     if (typeof fp !== "string") return;
     const rel = toRelPath(directory, fp);
     const digests = toolName === "MultiEdit" && Array.isArray(input.edits)
@@ -398,21 +440,24 @@ function handleReviewState(data, S, directory, toolName, host, ctx) {
     const isWorker = stripAgentPrefix(agentType) === "worker";
     for (const rec of readAllReviews(S)) {
       const kind = writeAffectsBead(rec, agentId, rel);
-      if (!kind) continue;
-      updateReview(S, rec.bead, (r) => {
-        for (const digest of digests) applyWrite(r, { agent_id: agentId, path: rel, digest, kind, now });
-        if (isWorker && kind === "agent") {
-          // AP-7: a Worker wrote outside its own reservations.
-          const own = (r.reservations || []).filter((x) => x.agent_id === agentId).flatMap((x) => x.paths || []);
-          const covered = own.some((p) => { const q = String(p).replace(/\/$/, ""); return rel === q || rel.startsWith(q + "/"); });
-          if (!covered) {
-            r.ap = r.ap || [];
-            r.ap.push("AP-7");
-            r.facts = r.facts || [];
-            r.facts.push({ fact: "out-of-scope-write", detail: rel, at: now });
+      if (kind) {
+        checkLock(updateReview(S, rec.bead, (r) => {
+          for (const digest of digests) applyWrite(r, { agent_id: agentId, path: rel, digest, kind, now });
+          if (isWorker && kind === "agent") {
+            // AP-7: a Worker wrote outside its own reservations.
+            const own = (r.reservations || []).filter((x) => x.agent_id === agentId).flatMap((x) => x.paths || []);
+            const covered = own.some((p) => pathMatchesReservation(rel, p));
+            if (!covered) {
+              r.ap = r.ap || [];
+              r.ap.push("AP-7");
+              r.facts = r.facts || [];
+              r.facts.push({ fact: "out-of-scope-write", detail: rel, at: now });
+            }
           }
-        }
-      }, host);
+        }, host), toolName, rec.bead, ctx);
+      } else if (affectsSharedPeer(rec, agentId, rel)) {
+        checkLock(updateReview(S, rec.bead, (r) => recordSharedPeerDisk(r, directory, agentId, rel), host), `${toolName}:shared`, rec.bead, ctx);
+      }
     }
     return;
   }
@@ -433,7 +478,7 @@ function handleReviewState(data, S, directory, toolName, host, ctx) {
       h.seq = (h.seq || 0) + 1;
       h.rounds = h.rounds || {};
       const r = (h.rounds[k] = h.rounds[k] || {});
-      if (label === "ROUND-REVIEW") r.review = { seq: h.seq, seats: bodyField(body, "Seats") || "", reason: bodyField(body, "Reason") || "", at: now };
+      if (label === "ROUND-REVIEW") r.review = { seq: h.seq, seats: bodyField(body, "Seats") || "", mode: bodyField(body, "Mode") || "", reason: bodyField(body, "Reason") || "", at: now };
       else r.close = { seq: h.seq, at: now };
     }, host);
   }
@@ -453,27 +498,49 @@ function handleReviewState(data, S, directory, toolName, host, ctx) {
 
   const round = parseInt(bodyField(body, "Round") ?? "", 10);
   switch (label) {
+    case "DONE": {
+      checkLock(updateReview(S, id, (rec) => applyDone(rec, { agent_id: agentId, now }), host), "DONE", id, ctx);
+      return;
+    }
     case "REVIEW-PLAN": {
       if (agentId) {
-        updateReview(S, id, (rec) => { rec.ignored.push({ event: "PLAN", reason: "REVIEW-PLAN from a Peer", at: now }); }, host);
+        checkLock(updateReview(S, id, (rec) => { rec.ignored.push({ event: "PLAN", reason: "REVIEW-PLAN from a Peer", at: now }); }, host), "REVIEW-PLAN", id, ctx);
         return;
       }
       const { seats, dropped } = parsePlanSeats(bodyField(body, "Seats"));
       const downgrade = bodyField(body, "Downgrade-Reason");
       if (!seats) {
-        updateReview(S, id, (rec) => { rec.ignored.push({ event: "PLAN", reason: `unknown seats: ${dropped.join(" ")}`, at: now }); }, host);
+        checkLock(updateReview(S, id, (rec) => { rec.ignored.push({ event: "PLAN", reason: `unknown seats: ${dropped.join(" ")}`, at: now }); }, host), "REVIEW-PLAN", id, ctx);
         ctx.slp = `REVIEW-PLAN ignored for ${id}: unknown seats "${dropped.join(" ")}". Use none or a list of reviewer, verifier, code-reviewer, security-reviewer, then send it again.`;
         return;
       }
-      const res = updateReview(S, id, (rec) => {
-        const cand = computeCandidate(directory, rec);
-        const ok = applyPlan(rec, {
-          round, bead_risk: bodyField(body, "Bead-Risk"), risk: bodyField(body, "Risk"),
-          downgrade_reason: downgrade === "none" ? "" : downgrade, seats, reason: bodyField(body, "Reason"),
-          candidate: cand.candidate, manifest: cand.manifest, facts: cand.facts, now,
-        });
-        return ok ? { round: rec.round, candidate: rec.candidate } : { rejected: rec.ignored[rec.ignored.length - 1]?.reason };
-      }, host);
+      // AUD-07 / AUD-25: compute candidate outside the lock with injected host (async piGit on pi)
+      // so concurrent writes/verdicts are not starved, then verify revision under the lock.
+      let res;
+      const maxAttempts = pi ? 3 : 1;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const snap = readReview(S, id) || blankReview(id);
+        const snapRev = snap.revision || 0;
+        const cand = await computeCandidate(directory, snap, { host, now: host?.now });
+        let retry = false;
+        res = checkLock(updateReview(S, id, (rec) => {
+          let useCand = cand;
+          if ((rec.revision || 0) !== snapRev) {
+            if (pi) {
+              if (attempt + 1 < maxAttempts) { retry = true; return null; }
+            } else {
+              useCand = computeCandidate(directory, rec, { host, now: host?.now });
+            }
+          }
+          const ok = applyPlan(rec, {
+            round, bead_risk: bodyField(body, "Bead-Risk"), risk: bodyField(body, "Risk"),
+            downgrade_reason: downgrade === "none" ? "" : downgrade, seats, reason: bodyField(body, "Reason"),
+            candidate: useCand.candidate, manifest: useCand.manifest, manifest_source: useCand.manifest_source, facts: useCand.facts, now,
+          });
+          return ok ? { round: rec.round, candidate: rec.candidate } : { rejected: rec.ignored[rec.ignored.length - 1]?.reason };
+        }, host), "REVIEW-PLAN", id, ctx);
+        if (!retry) break;
+      }
       if (res.ok && res.value?.rejected) {
         ctx.slp = `REVIEW-PLAN ignored for ${id}: ${res.value.rejected}. Send it again with a valid Round.`;
       } else if (res.ok && res.value) {
@@ -492,20 +559,22 @@ function handleReviewState(data, S, directory, toolName, host, ctx) {
         return;
       }
       const counts = parseCounts(bodyField(body, "Counts"));
-      updateReview(S, id, (rec) => applyVerdict(rec, {
+      const tracking = readJson(join(S, "subagent-tracking.json"));
+      checkLock(updateReview(S, id, (rec) => applyVerdict(rec, {
         agent_id: agentId, agent_type: agentType, seat: bodyField(body, "Seat"), round,
-        candidate: bodyField(body, "Candidate"), verdict: label, ...counts, now,
-      }), host);
+        candidate: bodyField(body, "Candidate") || bodyField(body, "Digest") || null, verdict: label,
+        p1: counts?.p1, p2: counts?.p2, p3: counts?.p3, now, tracking,
+      }), host), label, id, ctx);
       return;
     }
     case "ACCEPT":
-      updateReview(S, id, (rec) => applyAccept(rec, { agent_id: agentId, round, candidate: bodyField(body, "Candidate"), now }), host);
+      checkLock(updateReview(S, id, (rec) => applyAccept(rec, { agent_id: agentId, round, candidate: bodyField(body, "Candidate") || bodyField(body, "Digest") || null, now }), host), "ACCEPT", id, ctx);
       return;
     case "CHANGES_REQUESTED":
-      updateReview(S, id, (rec) => applyChangesRequested(rec, { agent_id: agentId, round, now }), host);
+      checkLock(updateReview(S, id, (rec) => applyChangesRequested(rec, { agent_id: agentId, round, now }), host), "CHANGES_REQUESTED", id, ctx);
       return;
     case "BLOCKED":
-      if (!agentId) updateReview(S, id, (rec) => applyBlock(rec, { agent_id: agentId, now }), host);
+      if (!agentId) checkLock(updateReview(S, id, (rec) => applyBlock(rec, { agent_id: agentId, now }), host), "BLOCKED", id, ctx);
       return;
     default:
   }
@@ -535,17 +604,30 @@ function handlePeerReviewState(data, S, directory, toolName, host, ctx) {
     const m = /^bead:(\S+)/.exec(String(input.reason ?? ""));
     if (!m) return;
     const requested = (Array.isArray(input.paths) ? input.paths : [input.paths]).filter((p) => typeof p === "string");
-    const { paths, unverified, partial, denied } = grantedPaths(data.tool_response, requested);
-    const rel = (p) => (/[*?[\]{}]/.test(p) ? p : toRelPath(directory, p));
-    updateReview(S, m[1], (rec) => applyReserve(rec, {
+    const { paths, unverified, partial, denied } = grantedPaths(data.tool_response, requested, directory);
+    const rel = (p) => normalizeGlobPath(directory, p);
+    checkLock(updateReview(S, m[1], (rec) => applyReserve(rec, {
       agent_id: peerId, paths: paths.map(rel), peer_session: assignment.session, generation: assignment.generation,
       mode: input.mode, region: input.region, unverified, partial, denied: denied.map(rel), now,
-    }), host);
+    }), host), "reserve", m[1], ctx);
     return;
   }
 
-  if (toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit") {
-    const fp = input.file_path;
+  if (bv === "release") {
+    const assignment = issuerAssignment(S, data);
+    if (!assignment || isErrorResponse(data.tool_response)) return;
+    const rawPaths = Array.isArray(input.paths) ? input.paths : (typeof input.paths === "string" ? [input.paths] : []);
+    const normPaths = rawPaths.filter((p) => typeof p === "string" && p).map((p) => normalizeGlobPath(directory, p));
+    for (const rec of readAllReviews(S)) {
+      if (rec.status === "frozen" || rec.status === "reviewed" || rec.status === "accepted" || rec.done_at) continue;
+      if (!(rec.reservations || []).some((r) => (r.agent_id || "") === peerId)) continue;
+      checkLock(updateReview(S, rec.bead, (r) => applyRelease(r, { agent_id: peerId, paths: normPaths, now }), host), "release", rec.bead, ctx);
+    }
+    return;
+  }
+
+  if (CODE_TOOLS.has(toolName)) {
+    const fp = input.file_path ?? input.notebook_path;
     if (typeof fp !== "string") return;
     const assignment = issuerAssignment(S, data);
     if (!assignment) return;
@@ -553,38 +635,49 @@ function handlePeerReviewState(data, S, directory, toolName, host, ctx) {
     const digests = toolName === "MultiEdit" && Array.isArray(input.edits)
       ? input.edits.map((e) => writeDigest(rel, "Edit", e || {}))
       : [writeDigest(rel, toolName, input)];
-    const isWorker = stripAgentPrefix(data.agent_type || "") === "worker";
+    const peerRole = stripAgentPrefix(data.agent_type) ?? stripAgentPrefix(identity?.role) ?? stripAgentPrefix(assignment?.role);
+    const isWorker = peerRole === "worker";
     for (const rec of readAllReviews(S)) {
       const kind = writeAffectsBead(rec, peerId, rel);
-      if (!kind) continue;
-      updateReview(S, rec.bead, (r) => {
-        for (const digest of digests) {
-          applyWrite(r, { agent_id: peerId, path: rel, digest, kind, now, peer: true, peer_session: assignment.session, generation: assignment.generation });
-        }
-        if (isWorker && kind === "agent") {
-          // AP-7: a Worker wrote outside its own reservations.
-          const own = (r.reservations || []).filter((x) => x.agent_id === peerId).flatMap((x) => x.paths || []);
-          const covered = own.some((p) => { const q = String(p).replace(/\/$/, ""); return rel === q || rel.startsWith(q + "/"); });
-          if (!covered) {
-            r.ap = r.ap || [];
-            r.ap.push("AP-7");
-            r.facts = r.facts || [];
-            r.facts.push({ fact: "out-of-scope-write", detail: rel, at: now });
+      if (kind) {
+        checkLock(updateReview(S, rec.bead, (r) => {
+          for (const digest of digests) {
+            applyWrite(r, { agent_id: peerId, path: rel, digest, kind, now, peer: true, peer_session: assignment.session, generation: assignment.generation });
           }
-        }
-      }, host);
+          if (isWorker && kind === "agent") {
+            // AP-7: a Worker wrote outside its own reservations.
+            const own = (r.reservations || []).filter((x) => x.agent_id === peerId).flatMap((x) => x.paths || []);
+            const covered = own.some((p) => pathMatchesReservation(rel, p));
+            if (!covered) {
+              r.ap = r.ap || [];
+              r.ap.push("AP-7");
+              r.facts = r.facts || [];
+              r.facts.push({ fact: "out-of-scope-write", detail: rel, at: now });
+            }
+          }
+        }, host), toolName, rec.bead, ctx);
+      } else if (affectsSharedPeer(rec, peerId, rel)) {
+        checkLock(updateReview(S, rec.bead, (r) => recordSharedPeerDisk(r, directory, peerId, rel), host), `${toolName}:shared`, rec.bead, ctx);
+      }
     }
     return;
   }
 
-  // Only a delivered seat verdict, and only as a provisional receipt. C2 peer write
+  // Only a delivered seat verdict (as a provisional receipt) or Worker [DONE] timestamp. C2 peer write
   // scope: a sender whose assignment the parent did not issue (issuerAssignment null:
   // wrong child session, stale generation, unknown peer) writes nothing, no receipt
   // and no fact.
   if (bv !== "msg") return;
   const body = String(input.body ?? "");
   const lm = /^\[([A-Z][A-Z_-]*)\]\s+(\S+)/.exec(String(input.subj ?? ""));
-  if (!lm || (lm[1] !== "APPROVE" && lm[1] !== "FINDINGS")) return;
+  if (!lm) return;
+  if (lm[1] === "DONE") {
+    const assignment = issuerAssignment(S, data);
+    if (!assignment) return;
+    checkLock(updateReview(S, lm[2], (rec) => applyDone(rec, { agent_id: peerId, now }), host), "DONE", lm[2], ctx);
+    return;
+  }
+  if (lm[1] !== "APPROVE" && lm[1] !== "FINDINGS") return;
   const assignment = issuerAssignment(S, data);
   if (!assignment) return;
   const round = parseInt(bodyField(body, "Round") ?? "", 10);
@@ -648,8 +741,8 @@ function stringifyResponse(resp) {
 }
 
 function extractFilePath(data) {
-  // Write/Edit tools pass file_path
-  return data.tool_input?.file_path ?? null;
+  // Write/Edit/MultiEdit pass file_path; NotebookEdit passes notebook_path
+  return data.tool_input?.file_path ?? data.tool_input?.notebook_path ?? null;
 }
 
 // --- Main ---
@@ -743,7 +836,13 @@ export async function handle(input, host) {
 
   // Mr.Beads review state (hook-owned files under the session dir); never blocks the tool.
   if (session.mode === "mr.beads") {
-    try { handleReviewState(data, stateDir, directory, toolName, host, ctx); } catch { /* best effort */ }
+    try {
+      if (host?.kind === "pi") {
+        await withLeaseAsync(stateDir, () => handleReviewState(data, stateDir, directory, toolName, host, ctx), { pid: host?.pid });
+      } else {
+        await handleReviewState(data, stateDir, directory, toolName, host, ctx);
+      }
+    } catch { /* best effort */ }
   }
 
   // Detect failures in Bash output

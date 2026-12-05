@@ -22,11 +22,22 @@ const TASK_KEYWORDS = {
   analysis: ["analyze", "explain", "break down", "diagnose", "root cause", "debug", "trace", "why"],
 };
 
+function compileKeywordRegex(kw) {
+  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`, "i");
+}
+
+const TASK_PATTERNS = Object.fromEntries(
+  Object.entries(TASK_KEYWORDS).map(([task, keywords]) => [
+    task,
+    keywords.map(compileKeywordRegex),
+  ])
+);
+
 export function detectTask(prompt) {
-  const lowered = prompt.toLowerCase();
   const scores = {};
-  for (const [task, keywords] of Object.entries(TASK_KEYWORDS)) {
-    scores[task] = keywords.filter((kw) => lowered.includes(kw)).length;
+  for (const [task, patterns] of Object.entries(TASK_PATTERNS)) {
+    scores[task] = patterns.filter((re) => re.test(prompt)).length;
   }
   let bestTask = "analysis";
   let bestScore = 0;
@@ -42,11 +53,11 @@ export function detectTask(prompt) {
 // --- Intensity Inference ---
 
 const DEEP_TOKENS = ["careful", "deep", "thorough", "high stakes", "production", "critical", "complex", "security", "architecture"];
+const DEEP_PATTERNS = DEEP_TOKENS.map(compileKeywordRegex);
 const STANDARD_TASKS = new Set(["coding", "research", "review", "analysis"]);
 
 export function inferIntensity(prompt, task) {
-  const lowered = prompt.toLowerCase();
-  if (DEEP_TOKENS.some((t) => lowered.includes(t))) return "Deep";
+  if (DEEP_PATTERNS.some((re) => re.test(prompt))) return "Deep";
   if (STANDARD_TASKS.has(task)) return "Standard";
   return "Light";
 }
@@ -118,7 +129,7 @@ function buildVerification(task) {
  * @returns {{ augmented: string, task: string, intensity: string }}
  */
 export function upgradePrompt(rawPrompt, options = {}) {
-  const normalized = rawPrompt.replace(/\s+/g, " ").trim();
+  const normalized = rawPrompt.replace(/\r\n/g, "\n").trim();
   const task = options.task || detectTask(normalized);
   let intensity = inferIntensity(normalized, task);
 
@@ -138,8 +149,12 @@ export function upgradePrompt(rawPrompt, options = {}) {
   parts.push("");
   parts.push(toolRules);
 
-  if (intensity !== "Light") {
+  if (intensity === "Standard" || intensity === "Deep") {
     parts.push("Understand the problem broadly first, then go deep where risk is highest. Use first-principles reasoning before proposing changes.");
+  }
+
+  if (intensity === "Deep") {
+    parts.push("Explicitly enumerate edge cases, failure modes, and rollback or security implications before finalizing.");
   }
 
   parts.push(outputContract);

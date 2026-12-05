@@ -39,6 +39,7 @@ import { readJson, writeJsonAtomic, isRegularFile } from "./helpers.mjs";
 import { getSupervisorConfig, loadConfig, getModelForRole } from "./config.mjs";
 import { withLock, readAllReviews, readHealth } from "./review-state.mjs";
 import { readOnlySet } from "./readonly-set.mjs";
+import { auditFacts, renderDeterministicReport } from "./supervisor-audit.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = dirname(SELF);
@@ -212,6 +213,11 @@ const SEAT_MIN = { R0: [], R1: ["reviewer"], R2: ["reviewer", "verifier"], R3: [
 export function riskFacts(rec, skipMaxFiles) {
   const out = [];
   const risk = rec.risk, beadRisk = rec.bead_risk;
+  if (risk == null || String(risk).trim() === "") {
+    out.push("risk-missing");
+  } else if (RISK_RANK[risk] === undefined) {
+    out.push("risk-invalid");
+  }
   if (RISK_RANK[risk] !== undefined && RISK_RANK[beadRisk] !== undefined && RISK_RANK[risk] < RISK_RANK[beadRisk]) {
     out.push("risk-below-bead-risk");
     const dr = String(rec.downgrade_reason || "").trim().toLowerCase();
@@ -243,9 +249,26 @@ export function buildFacts(S, n, trigger, slug, host) {
   }));
   const ap_totals = {};
   for (const b of beads) for (const id of b.ap || []) ap_totals[id] = (ap_totals[id] || 0) + 1;
+  const tracking = readJson(join(S, "subagent-tracking.json"));
+  const handback_anomalies = [];
+  if (tracking && typeof tracking === "object") {
+    if (tracking.handbacks && typeof tracking.handbacks === "object") {
+      for (const [key, hb] of Object.entries(tracking.handbacks)) {
+        if (hb && (hb.state === "blocked" || hb.state === "pending-correction" || (Array.isArray(hb.problems) && hb.problems.length > 0))) {
+          handback_anomalies.push({ key, role: hb.role, state: hb.state, bead: hb.bead || null, problems: hb.problems || [] });
+        }
+      }
+    }
+    for (const a of Array.isArray(tracking.agents) ? tracking.agents : []) {
+      if (a && (a.handback_missing === true || a.status === "blocked")) {
+        handback_anomalies.push({ agent_id: a.id, role: a.role, state: a.handback_missing ? "missing-handback" : a.status });
+      }
+    }
+  }
   return {
     n, trigger, feature: slug, generated_at: isoOf(host),
     hook_health: readHealth(S), ap_totals, beads,
+    ...(handback_anomalies.length ? { handback_anomalies } : {}),
   };
 }
 
@@ -303,15 +326,18 @@ export function gitCRules(dir) {
   return ["diff --stat", "log --oneline -n 30", "status --short"].map((c) => `Bash(git -C ${dir} ${c})`);
 }
 
-export function buildArgv({ brief, pluginRoot, transcriptsDir: tdir, S, model, maxBudgetUsd, projectDir }) {
+export function buildArgv({ brief, pluginRoot, transcriptsDir: tdir, S, model, maxBudgetUsd, projectDir, slug, n }) {
   const argv = ["-p", brief, "--agent", "oh-my-beads:supervisor", "--plugin-dir", pluginRoot];
   if (tdir) argv.push("--add-dir", tdir);
+  const reportRule = slug && Number.isInteger(n) && n > 0
+    ? `Edit(${reportRel(slug, n)})`
+    : "Edit(.oh-my-beads/history/*/supervisor-*.md)";
   argv.push("--add-dir", S,
     "--strict-mcp-config",
     "--permission-mode", "dontAsk", "--permission-prompts", "none",
     "--allowedTools", "Read", "Grep", "Glob",
     // BUG-1: Claude Code 2.1.332 does not let `Write(<glob>)` through under dontAsk; `Edit(<glob>)` covers the file-write tools for that glob only (live check: r2d-fix-report.md).
-    "Edit(.oh-my-beads/history/*/supervisor-*.md)",
+    reportRule,
     // PR-06: exact git commands only; `git diff|log --output=<path>` would write any file.
     "Bash(git diff --stat)", "Bash(git log --oneline -n 30)", "Bash(git status --short)", ...gitCRules(projectDir), "Bash(br list *)", "Bash(br show *)",
     "--disallowedTools", "Agent", "AskUserQuestion",
@@ -339,10 +365,53 @@ function runEnv(n, slug, S, token, host) {
  */
 export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
   cfg = cfg || getSupervisorConfig(host);
+  const mode = cfg.mode || "hybrid";
   const slug = resolveSlug(cwd, S, host);
+  const now = isoOf(host);
+
+  // OPT-05: For round-* triggers when mode !== "always", run buildFacts() + deterministic
+  // rule-engine BEFORE preflight() so clean rounds complete at $0 without claude CLI auth.
+  const isRound = typeof trigger === "string" && trigger.startsWith("round-");
+  let escalated = null;
+  if (isRound && mode !== "always") {
+    const previewFacts = buildFacts(S, 0, trigger, slug, host);
+    const audit = auditFacts(previewFacts);
+    if (audit.clean || mode === "deterministic") {
+      const res = updateSupervisor(S, (sup) => {
+        let n = sup.next_n || 1;
+        while (existsSync(join(cwd, reportRel(slug, n)))) n++;
+        sup.next_n = n + 1;
+        const run = {
+          n, token: randomUUID(), trigger, status: "COMPLETE", engine: "deterministic",
+          pid: 0, started_at: now, ended_at: now, denials: 0,
+          report: reportRel(slug, n), p1: audit.p1Count,
+        };
+        sup.runs.push(run);
+        return run;
+      }, host);
+      if (!res.ok) return null;
+      const run = res.value;
+      const facts = {
+        ...previewFacts,
+        n: run.n,
+        ...(audit.findings.length ? { deterministic_findings: audit.findings } : {}),
+      };
+      try {
+        mkdirSync(join(S, "supervisor"), { recursive: true });
+        writeJsonAtomic(join(S, "supervisor", `${run.n}.facts.json`), facts, host);
+        const reportAbs = join(cwd, run.report);
+        mkdirSync(dirname(reportAbs), { recursive: true });
+        writeFileSync(reportAbs, renderDeterministicReport({ n: run.n, trigger, feature: slug, audit, facts }));
+      } catch (err) {
+        finishRun(cwd, S, run.n, { status: "FAILED", reason: `deterministic write error: ${err.message}`, slug, trigger, host });
+      }
+      return { run, started: false };
+    }
+    escalated = { previewFacts, audit };
+  }
+
   const cached = cachedPreflight(readSupervisor(S), cfg.bin, nowOf(host));
   const pf = cached ? { ok: true, bin: cfg.bin, test: cached.test } : preflight(cfg.bin, host);
-  const now = isoOf(host);
   const res = updateSupervisor(S, (sup) => {
     if (pf.ok && !cached) sup.preflight = { ok: true, bin: cfg.bin, test: pf.test, at: nowOf(host) };
     let n = sup.next_n || 1;
@@ -350,7 +419,9 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
     while (existsSync(join(cwd, reportRel(slug, n)))) n++;
     sup.next_n = n + 1;
     const run = {
-      n, token: randomUUID(), trigger, status: pf.ok ? "running" : "FAILED", pid: 0, started_at: now,
+      n, token: randomUUID(), trigger, status: pf.ok ? "running" : "FAILED",
+      ...(pf.ok ? { engine: "llm" } : {}),
+      pid: 0, started_at: now,
       ended_at: pf.ok ? null : now, denials: 0, report: reportRel(slug, n), p1: pf.ok ? null : 0,
     };
     if (!pf.ok) run.reason = `preflight: ${pf.reason}`;
@@ -359,22 +430,48 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
   }, host);
   if (!res.ok) return null;
   const run = res.value;
+  const facts = escalated
+    ? { ...escalated.previewFacts, n: run.n, deterministic_findings: escalated.audit.findings }
+    : buildFacts(S, run.n, trigger, slug, host);
   if (!pf.ok) {
+    if (escalated) {
+      try {
+        mkdirSync(join(S, "supervisor"), { recursive: true });
+        writeJsonAtomic(join(S, "supervisor", `${run.n}.facts.json`), facts, host);
+      } catch { /* best effort */ }
+    }
     writeStub(cwd, run.report, { n: run.n, trigger, slug, status: "FAILED", reason: run.reason });
     return { run, started: false };
   }
   try {
     mkdirSync(join(S, "supervisor"), { recursive: true });
-    writeJsonAtomic(join(S, "supervisor", `${run.n}.facts.json`), buildFacts(S, run.n, trigger, slug, host));
+    writeJsonAtomic(join(S, "supervisor", `${run.n}.facts.json`), facts, host);
     const args = [SELF, "--run", String(run.n)];
     if (transcript) args.push("--transcript", transcript);
     const child = spawnOf(host)(execPathOf(host), args, {
       detached: true, stdio: "ignore", cwd, env: runEnv(run.n, slug, S, run.token, host),
     });
+    if (child?.pid) {
+      run.wrapper_pid = child.pid;
+      const recRes = updateSupervisor(S, (s) => {
+        const r = s.runs.find((x) => x.n === run.n);
+        if (!r || TERMINAL.has(r.status) || r.token !== run.token) return false;
+        r.wrapper_pid = child.pid;
+        return true;
+      }, host);
+      if (recRes.ok && recRes.value === false) {
+        const kill = typeof host?.kill === "function" ? host.kill : process.kill;
+        try { kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
+        child.unref();
+        return { run, started: false };
+      }
+    }
     child.unref();
   } catch (err) {
     finishRun(cwd, S, run.n, { status: "FAILED", reason: `launch error: ${err.message}`, slug, trigger, host });
     run.status = "FAILED";
+    run.reason = `launch error: ${err.message}`;
+    return { run, started: false };
   }
   return { run, started: true };
 }
@@ -396,7 +493,11 @@ function finishRun(cwd, S, n, { status, reason, slug, trigger, p1, token, host }
   }, host);
   const run = res.ok ? res.value : null;
   if (run && (status === "FAILED" || status === "TIMEOUT")) {
-    writeStub(cwd, run.report, { n, trigger: trigger || run.trigger, slug: slug || "unknown", status, reason });
+    // Never clobber an existing valid COMPLETE/PARTIAL report with a P1-Count: 0 stub.
+    const existing = classifyReport(cwd, run.report, n);
+    if (!existing.status) {
+      writeStub(cwd, run.report, { n, trigger: trigger || run.trigger, slug: slug || "unknown", status, reason });
+    }
   }
   return !!run;
 }
@@ -418,26 +519,39 @@ export function isSupervisorChild(pid, procRoot, host) {
   return !!c && c.includes("--agent oh-my-beads:supervisor");
 }
 
-/** Kill the process group (then the pid) of a run. Returns true when a signal was delivered. */
+/** True only when `pid` is a Supervisor launcher wrapper (`... supervisor-launch.mjs --run ...`). */
+export function isSupervisorWrapper(pid, procRoot, host) {
+  const c = childCommand(pid, procRoot, host);
+  return !!c && c.includes("supervisor-launch.mjs") && c.includes("--run");
+}
+
+/** Kill the process group (then the pid) of a run's child and wrapper. Returns true when a signal was delivered. */
 function killChild(S, run, host) {
   const kill = typeof host?.kill === "function" ? host.kill : process.kill;
+  let signaled = false;
   let pid = run.pid;
   if (!pid) {
     try { pid = parseInt(readFileSync(join(S, "supervisor", `${run.n}.pid`), "utf8"), 10); } catch { /* none */ }
   }
-  if (!(pid > 0)) return false;
-  if (!isSupervisorChild(pid, undefined, host)) return false; // pid reused by a foreign process, dead, or unreadable: do not kill
-  for (const target of [-pid, pid]) {
-    try { kill(target, "SIGKILL"); return true; } catch { /* not alive */ }
+  if (pid > 0 && isSupervisorChild(pid, undefined, host)) {
+    for (const target of [-pid, pid]) {
+      try { kill(target, "SIGKILL"); signaled = true; break; } catch { /* not alive */ }
+    }
   }
-  return false;
+  const wpid = run.wrapper_pid;
+  if (wpid > 0 && wpid !== pid && isSupervisorWrapper(wpid, undefined, host)) {
+    for (const target of [-wpid, wpid]) {
+      try { kill(target, "SIGKILL"); signaled = true; break; } catch { /* not alive */ }
+    }
+  }
+  return signaled;
 }
 
 /** Kill every running child of the session and mark its run FAILED (session end, cancel). */
 export function killRuns(cwd, S, reason, host) {
   let killed = 0;
   for (const run of readSupervisor(S).runs) {
-    if (TERMINAL.has(run.status)) continue;
+    if (TERMINAL.has(run.status) || run.status === "MANUAL") continue;
     if (killChild(S, run, host)) killed++;
     finishRun(cwd, S, run.n, { status: "FAILED", reason, slug: resolveSlug(cwd, S, host), trigger: run.trigger, host });
   }
@@ -446,7 +560,7 @@ export function killRuns(cwd, S, reason, host) {
 
 // --- Gate handshake (2.3) ---
 
-const GATE_RE = /^GATE ([123])(?: (\d+))?\b/;
+const GATE_RE = /^GATE ([123])(?:[ \t]+(?:[Pp]hase[ \t]+([A-Za-z0-9_-]+)|(\d+[A-Za-z0-9_-]*|[A-Za-z](?:[-_]?\d+)?))(?=$|[\s*_:—–-]))?\b/;
 const GATE_WAIT_GRACE_MS = 5000;
 
 /** Question text of an AskUserQuestion tool_input (shape unverified, U3). */
@@ -472,10 +586,11 @@ function fullQuestionText(toolInput) {
 }
 
 export function parseGate(text) {
-  const first = String(text).split("\n")[0].replace(/^\s+/, "");
+  const first = String(text).split("\n")[0].replace(/^\s*(?:#+\s*)?(?:\*+\s*)?/, "");
   const m = GATE_RE.exec(first);
   if (!m) return null;
-  const N = m[1], k = m[2] || "1";
+  const N = m[1];
+  const k = m[2] ? `phase-${m[2].toLowerCase()}` : (m[3] || "1").toLowerCase();
   return { N, k, g: `${N}-${k}`, key: `gate-${N}-${k}` };
 }
 
@@ -496,12 +611,14 @@ export function gateCheck({ cwd, S, toolInput, transcript, cfg, host }) {
   if (!run) {
     const started = startRun({ cwd, S, trigger: gate.key, transcript, cfg, host });
     if (!started) return { allow: true }; // lock failure: never strand the gate
-    if (!started.started) return { allow: true }; // pre-flight failed: FAILED stub, allow at once
+    if (!started.started) return { allow: true }; // pre-flight or launch failed: FAILED stub, allow at once
     run = started.run;
-    updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === run.n); if (r) r.denials = 1; });
+    updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === run.n); if (r) r.denials = 1; }, host);
     return retry(run);
   }
-  if (run.status === "FAILED" && String(run.reason || "").startsWith("preflight:")) return { allow: true };
+  if (run.status === "FAILED" && (String(run.reason || "").startsWith("preflight:") || String(run.reason || "").startsWith("launch error:"))) {
+    return { allow: true };
+  }
 
   if (!TERMINAL.has(run.status)) {
     // #8: the cap is elapsed time since started_at (timeoutSec plus a grace so the wrapper's own kill wins),
@@ -509,29 +626,62 @@ export function gateCheck({ cwd, S, toolInput, transcript, cfg, host }) {
     const startedMs = Date.parse(run.started_at);
     if (!(nowOf(host) - startedMs < cfg.timeoutSec * 1000 + GATE_WAIT_GRACE_MS)) {
       killChild(S, run, host);
-      finishRun(cwd, S, run.n, { status: "TIMEOUT", reason: `gate wait cap of ${cfg.timeoutSec}s elapsed`, slug: resolveSlug(cwd, S, host), trigger: run.trigger });
+      const cls = classifyReport(cwd, run.report, run.n);
+      if (cls.status === "COMPLETE" || cls.status === "PARTIAL") {
+        finishRun(cwd, S, run.n, {
+          status: cls.status,
+          reason: cls.status === "PARTIAL" ? `gate wait cap of ${cfg.timeoutSec}s elapsed` : undefined,
+          slug: resolveSlug(cwd, S, host),
+          trigger: run.trigger,
+          p1: cls.p1,
+          host,
+        });
+      } else {
+        finishRun(cwd, S, run.n, { status: "TIMEOUT", reason: `gate wait cap of ${cfg.timeoutSec}s elapsed`, slug: resolveSlug(cwd, S, host), trigger: run.trigger, host });
+      }
     } else {
-      updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === run.n); if (r) r.denials = (r.denials || 0) + 1; });
+      updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === run.n); if (r) r.denials = (r.denials || 0) + 1; }, host);
       return retry(run);
     }
     sup = readSupervisor(S);
     run = sup.runs.find((r) => r.n === run.n) || run;
   }
 
-  // Terminal: the question must name the report and answer every unanswered P1.
+  // Terminal: the question must name the report and answer every unanswered P1 (including manual /supervise reports).
   const text = fullQuestionText(toolInput);
   if (!text.includes(`supervisor-${run.n}.md`)) {
     return { allow: false, reason: `GATE-SUPERVISOR: question must include supervisor-${run.n}.md` };
   }
-  const pending = sup.runs.filter((r) => TERMINAL.has(r.status) && !r.answered && (r.p1 || 0) > 0);
-  const need = pending.reduce((a, r) => a + (r.p1 || 0), 0);
-  if (need > 0) {
-    const idx = text.indexOf("SUPERVISOR-P1-RESPONSE:");
-    const lines = idx < 0 ? [] : text.slice(idx).match(/S\d+-F\d+: (?:ACT|REJECT|ESCALATE) - \S/g) || [];
-    if (idx < 0 || lines.length < need) return { allow: false, reason: "GATE-SUPERVISOR: P1 response missing" };
+  const pending = [];
+  for (const r of sup.runs) {
+    if (r.answered) continue;
+    if (TERMINAL.has(r.status) && (r.p1 || 0) > 0) {
+      pending.push({ n: r.n, p1: r.p1 });
+    } else if (r.status === "MANUAL") {
+      const cls = classifyReport(cwd, r.report, r.n);
+      if (cls.status && (cls.p1 || 0) > 0) pending.push({ n: r.n, p1: cls.p1 });
+    }
   }
-  if (pending.length) {
-    updateSupervisor(S, (s) => { for (const r of s.runs) if (pending.some((p) => p.n === r.n)) r.answered = true; });
+  if (pending.length > 0) {
+    const idx = text.indexOf("SUPERVISOR-P1-RESPONSE:");
+    if (idx < 0) return { allow: false, reason: "GATE-SUPERVISOR: P1 response missing" };
+    const byReport = new Map();
+    for (const m of text.slice(idx).matchAll(/\bS(\d+)-F(\d+):\s*(?:ACT|REJECT|ESCALATE)\s*-\s*\S/g)) {
+      const rn = parseInt(m[1], 10);
+      if (!byReport.has(rn)) byReport.set(rn, new Set());
+      byReport.get(rn).add(m[2]);
+    }
+    for (const p of pending) {
+      if ((byReport.get(p.n)?.size || 0) < p.p1) {
+        return { allow: false, reason: "GATE-SUPERVISOR: P1 response missing" };
+      }
+    }
+    updateSupervisor(S, (s) => {
+      for (const r of s.runs) {
+        const p = pending.find((x) => x.n === r.n);
+        if (p) { r.answered = true; r.p1 = p.p1; }
+      }
+    }, host);
   }
   return { allow: true };
 }
@@ -541,6 +691,7 @@ export function gateCheck({ cwd, S, toolInput, transcript, cfg, host }) {
 /**
  * #5: take the next report number under the supervisor.json lock. A number is handed out once:
  * next_n moves past it before the lock is released, and a number whose report file exists is skipped.
+ * Appends a MANUAL run entry so gateCheck() enforces any P1 findings written by user-run /oh-my-beads:supervise.
  * @returns {{ n: number, report: string } | null} null when the lock could not be taken
  */
 export function reserveNumber(cwd, S, host) {
@@ -551,8 +702,19 @@ export function reserveNumber(cwd, S, host) {
       let n = sup.next_n || 1;
       while (existsSync(join(cwd, reportRel(slug, n)))) n++;
       sup.next_n = n + 1;
+      sup.runs.push({
+        n,
+        trigger: "manual",
+        status: "MANUAL",
+        pid: 0,
+        started_at: isoOf(host),
+        ended_at: null,
+        denials: 0,
+        report: reportRel(slug, n),
+        p1: null,
+      });
       return n;
-    });
+    }, host);
     if (res.ok) return { n: res.value, report: reportRel(slug, res.value) };
   }
   return null;
@@ -592,6 +754,10 @@ export function runWrapper(n, transcript, host = {}) {
   if (!S) return done(1);
   const cfg = getSupervisorConfig(host);
   const token = env.OMB_RUN_TOKEN || null;
+  const isCancelled = () => {
+    const cur = readSupervisor(S).runs.find((r) => r.n === n);
+    return !cur || TERMINAL.has(cur.status) || (token && cur.token !== token);
+  };
   const run = readSupervisor(S).runs.find((r) => r.n === n);
   if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) return done(0);
 
@@ -599,8 +765,10 @@ export function runWrapper(n, transcript, host = {}) {
   const copied = copyTranscripts(S, n, transcriptPaths(S, transcript));
   const brief = buildBrief({ cwd, S, n, trigger: run.trigger, slug, transcripts: copied });
   const argv = buildArgv({
-    brief, pluginRoot, transcriptsDir: copied.length ? transcriptsDir(S, n) : null, S, model: getModelForRole("supervisor", host), maxBudgetUsd: cfg.maxBudgetUsd, projectDir: cwd,
+    brief, pluginRoot, transcriptsDir: copied.length ? transcriptsDir(S, n) : null, S, model: getModelForRole("supervisor", host), maxBudgetUsd: cfg.maxBudgetUsd, projectDir: cwd, slug, n,
   });
+  // Re-check cancellation right before opening the log and spawning `claude -p`.
+  if (isCancelled()) return done(0);
   mkdirSync(join(S, "supervisor"), { recursive: true });
   const logFd = openSync(join(S, "supervisor", `${n}.log`), "a");
   let finished = false;
@@ -611,15 +779,26 @@ export function runWrapper(n, transcript, host = {}) {
     if (finished) return;
     finished = true;
     clearTimeout(timer);
-    const cls = classifyReport(cwd, run.report, n);
-    if (cls.status === "COMPLETE") {
-      finishRun(cwd, S, n, { token, status: "COMPLETE", slug, trigger: run.trigger, p1: cls.p1, host });
-    } else if (timedOut) {
-      finishRun(cwd, S, n, { token, status: "TIMEOUT", reason: `no complete report after ${cfg.timeoutSec}s`, slug, trigger: run.trigger, host });
-    } else if (cls.status === "PARTIAL") {
-      finishRun(cwd, S, n, { token, status: "PARTIAL", slug, trigger: run.trigger, p1: cls.p1, host });
-    } else {
-      finishRun(cwd, S, n, { token, status: "FAILED", reason: `child exited early (code ${code}, signal ${signal})`, slug, trigger: run.trigger, host });
+    if (!isCancelled()) {
+      const cls = classifyReport(cwd, run.report, n);
+      if (cls.status === "COMPLETE") {
+        finishRun(cwd, S, n, { token, status: "COMPLETE", slug, trigger: run.trigger, p1: cls.p1, host });
+      } else if (cls.status === "PARTIAL") {
+        // Check PARTIAL before timedOut so a valid partial report (with P1s) is never overwritten by a TIMEOUT stub.
+        finishRun(cwd, S, n, {
+          token,
+          status: "PARTIAL",
+          reason: timedOut ? `partial report before ${cfg.timeoutSec}s timeout` : undefined,
+          slug,
+          trigger: run.trigger,
+          p1: cls.p1,
+          host,
+        });
+      } else if (timedOut) {
+        finishRun(cwd, S, n, { token, status: "TIMEOUT", reason: `no complete report after ${cfg.timeoutSec}s`, slug, trigger: run.trigger, host });
+      } else {
+        finishRun(cwd, S, n, { token, status: "FAILED", reason: `child exited early (code ${code}, signal ${signal})`, slug, trigger: run.trigger, host });
+      }
     }
     try { closeSync(logFd); } catch { /* ignore */ }
     done(0);
@@ -629,6 +808,7 @@ export function runWrapper(n, transcript, host = {}) {
   try {
     child = spawnOf(host)(cfg.bin, argv, { detached: true, stdio: ["ignore", logFd, logFd], env, cwd });
   } catch (err) {
+    try { closeSync(logFd); } catch { /* ignore */ }
     finishRun(cwd, S, n, { token, status: "FAILED", reason: `spawn error: ${err.message}`, slug, trigger: run.trigger, host });
     return done(0);
   }
@@ -641,9 +821,20 @@ export function runWrapper(n, transcript, host = {}) {
     done(0);
   });
   if (child.pid) {
-    // A stale wrapper (its supervisor.json was deleted and recreated, same n, new token) must not
-    // leave its pid in the new run's pid file.
-    const mine = updateSupervisor(S, (s) => { const r = s.runs.find((x) => x.n === n); if (r && (!token || r.token === token)) { r.pid = child.pid; return true; } return false; }, host);
+    // A stale or cancelled wrapper (its supervisor.json was deleted/recreated or marked terminal) must not
+    // leave an orphaned child running or overwrite a new run's pid file.
+    const mine = updateSupervisor(S, (s) => {
+      const r = s.runs.find((x) => x.n === n);
+      if (r && !TERMINAL.has(r.status) && (!token || r.token === token)) { r.pid = child.pid; return true; }
+      return false;
+    }, host);
+    if (mine.ok && !mine.value) {
+      const kill = typeof host.kill === "function" ? host.kill : process.kill;
+      try { kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
+      try { closeSync(logFd); } catch { /* ignore */ }
+      finished = true;
+      return done(0);
+    }
     if (!mine.ok || mine.value) { try { writeFileSync(join(S, "supervisor", `${n}.pid`), String(child.pid)); } catch { /* best effort */ } }
   }
   timer = setTimeout(() => {
@@ -662,8 +853,9 @@ function isMain() {
 if (isMain()) {
   const argv = process.argv.slice(2);
   if (argv.includes("--preflight")) {
-    const bin = argValue(argv, "--bin") || getSupervisorConfig().bin;
-    process.stdout.write(JSON.stringify({ ...preflight(bin), at: getSupervisorConfig().at }) + "\n");
+    const cfg = getSupervisorConfig();
+    const bin = argValue(argv, "--bin") || cfg.bin;
+    process.stdout.write(JSON.stringify({ ...preflight(bin), at: cfg.at, mode: cfg.mode }) + "\n");
   } else if (argv.includes("--reserve")) {
     const S = argValue(argv, "--state-dir") || process.env.OMB_STATE_DIR;
     const r = S ? reserveNumber(argValue(argv, "--cwd") || process.cwd(), S) : null;

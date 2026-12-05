@@ -37,6 +37,9 @@ claude-code-main-ref/
 .beads-village/
 .mail/
 
+# Mr.Fast temporary analysis brief
+BRIEF.md
+
 # Benchmark reports
 benchmark-report.md
 

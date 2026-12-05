@@ -46,7 +46,7 @@
         ]
       },
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion|SendMessage",
         "hooks": [
           {
             "type": "command",

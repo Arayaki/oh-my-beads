@@ -67,7 +67,7 @@ export const HOST_CONTRACT_FIELDS = Object.freeze([
 ]);
 
 /** Default head read for a transcript (a CC `.jsonl` or a pi session file). */
-const TRANSCRIPT_HEAD_BYTES = 65536;
+const TRANSCRIPT_HEAD_BYTES = 262144;
 
 /**
  * Process IO as the cores need it: two write functions, nothing else.
@@ -206,13 +206,10 @@ export function piHost(overrides = {}) {
  * unreadable file. The same shape serves a pi session file once a reader is
  * provided on `host.transcript`; `readTranscript()` below is the single seam.
  *
- * The 65536-byte cap and the mid-line cut are the pre-extraction CC reader's own
- * (`git show HEAD:scripts/subagent-stop.mjs`, `readSpawnMode`): 65536 bytes, then
- * `split("\n")`, then the caller scans the first five lines. The tail line is
- * therefore KEPT, `truncated` marks it as possibly partial, and a caller that
- * scans the first five lines sees exactly what the old reader saw (review round 3
- * P2). It is not dropped: a dropped line would shift nothing but lose a line the
- * old reader still offered to the JSON parse.
+ * The 262144-byte (256 KiB) cap and the mid-line cut preserve the CC reader's
+ * behavior: read head bytes, `split("\n")`, and let the caller scan the first
+ * five lines (with raw-line fallback when line 1 JSON is truncated). The tail
+ * line is KEPT and `truncated` marks it as possibly partial.
  *
  * @param {string|null} path
  * @param {{maxBytes?: number}} [options]

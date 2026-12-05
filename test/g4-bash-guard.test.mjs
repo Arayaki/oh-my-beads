@@ -469,4 +469,98 @@ test("G4 speed: the 150-500 KB shapes of r4/r5-verify and the new rules stay wel
   }
 });
 
+// ---- AUD-12: live-verified bypasses, http.sslVerify contradiction, and false positives ----
+
+test("AUD-12: sed --sandbox after -- is not honored; before -- still works", () => {
+  slpReset();
+  assert(denied('sed -e "1e br close b1" -- --sandbox'), "sed -- --sandbox denied");
+  assert(denied('sed -e --sandbox -e "1e br close b1" f.txt'), "sed -e --sandbox denied");
+  assert(!denied('sed --sandbox -e "1e br close b1" f.txt'), "sed --sandbox before -- allowed");
+});
+
+test("AUD-12: git global value options (--attr-source, --config-env, --super-prefix) in execClass", () => {
+  slpReset();
+  for (const cmd of [
+    'git --attr-source HEAD rebase -x "br close b1" HEAD~1',
+    'git --config-env user.name=USER rebase -x "br close b1" HEAD~1',
+    'git --super-prefix sub/ rebase -x "br close b1" HEAD~1',
+  ]) {
+    assert(denied(cmd), `git global opt execClass denied: ${cmd}`);
+  }
+});
+
+test("AUD-12: nested $(...) inside double quotes is denied for both Peer and Master", () => {
+  slpReset();
+  const cmd = 'echo "$( (br close b1) )"';
+  assert(denied(cmd), "parse-level nested $(...) denied");
+  assert(hookDenied(cmd, WORKER), "Worker denied on nested $(...)");
+  assert(masterBlocked(cmd), "Master CLOSE-BYPASS on nested $(...)");
+  assert(denied('echo "$(echo "$(br close b1)")"'), "double-nested $(...) denied");
+});
+
+test("AUD-12: beadsWriteTarget catches $(...) in double quotes, ANSI-C $'...', and piped interpreters", () => {
+  slpReset();
+  for (const cmd of [
+    'echo "$(rm -rf .beads)"',
+    "rm -rf $'\\x2ebeads'",
+    'echo "$(rm -rf $\'\\x2ebeads\')"',
+    'echo \'require("fs").unlinkSync(".beads/issues.jsonl")\' | node',
+    'echo \'import os; os.remove(".beads/issues.jsonl")\' | python3',
+    'echo \'File.delete(".beads/issues.jsonl")\' | ruby',
+    'echo \'unlink ".beads/issues.jsonl"\' | perl',
+    'echo \'rm -rf .beads\' | sh',
+    'echo \'rm -rf .beads\' | bash',
+    "python3 << 'EOF'\nopen('.beads/issues.jsonl', 'w').write('')\nEOF",
+  ]) {
+    assert(bbMod.beadsWriteTarget(cmd), `beadsWriteTarget true: ${cmd}`);
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)).includes("BEAD-AUTHORITY"), `Worker hook denied: ${cmd}`);
+  }
+});
+
+test("AUD-12: default (fence: off) Bash state-owner denies Peer writes to .claude/settings*.json and .mcp.json", () => {
+  slpReset();
+  for (const cmd of [
+    "echo '{}' > .mcp.json",
+    "echo '{}' > .claude/settings.json",
+    "echo '{}' > .claude/settings.local.json",
+    "rm -f .mcp.json",
+    "node -e 'require(\"fs\").writeFileSync(\".claude/settings.json\", \"{}\")'",
+  ]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)).includes("STATE-OWNER"), `Peer Bash write denied: ${cmd}`);
+  }
+  for (const cmd of [
+    "cat .mcp.json",
+    "cat .claude/settings.json",
+    "OMB_HOME=/tmp/test node test.mjs",
+    "export OMB_HOME=/tmp/test && node test.mjs",
+  ]) {
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)) === "", `Peer Bash read / temp OMB_HOME allowed: ${cmd}`);
+  }
+  assert(denyText(pre("Bash", { command: 'rm -rf "$OMB_HOME/projects"' }, WORKER)).includes("STATE-OWNER"), "real $OMB_HOME write still denied");
+});
+
+test("AUD-12: http.sslVerify=false denied (matches AGENTS.md); 5 false positives fixed", () => {
+  slpReset();
+  assert(denied("git -c http.sslVerify=false status"), "http.sslVerify=false denied");
+  assert(denied("git config http.sslVerify false"), "git config http.sslVerify false denied");
+  assert(denied('PAGER="less +!br close b1" git diff'), "unsafe less +!cmd denied");
+  assert(denied('PAGER="less -o .beads/x" git diff'), "unsafe less -o denied");
+  for (const cmd of [
+    "git grep include.path src/",
+    'PAGER="less -R" git diff',
+    'GIT_PAGER="less -FRX" git log',
+    'git -c core.pager="less -FRX" log',
+    "sed 's/[a/b]/echo/g' f.txt",
+    "sed 's/[[:alpha:]/]/echo/g' f.txt",
+    "sed 's/[]/]/echo/g' f.txt",
+  ]) {
+    assert(!denied(cmd), `false positive allowed: ${cmd}`);
+    assert(!hookDenied(cmd, WORKER), `Worker hook allowed: ${cmd}`);
+  }
+  assert(denied("sed 's/[a/b]/echo/e' f.txt"), "sed with [a/b] AND /e flag still denied");
+  const multiHeredoc = "cat .beads/issues.jsonl > /dev/null && python3 << 'EOF'\nprint(1)\nEOF";
+  assert(!bbMod.beadsWriteTarget(multiHeredoc), "multi-command .beads read + unrelated heredoc allowed");
+  assert(denyText(pre("Bash", { command: multiHeredoc }, WORKER)) === "", "Worker hook allows unrelated heredoc after .beads read");
+});
+
 finish();

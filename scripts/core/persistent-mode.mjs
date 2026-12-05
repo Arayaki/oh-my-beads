@@ -172,6 +172,7 @@ function writeCheckpoint(request, host) {
     writeJsonAtomic(join(stateDir, "checkpoint.json"), checkpoint, host);
 
     // Write handoff markdown
+    const mode = state.mode || "mr.beads";
     if (!existsSync(handoffsDir)) mkdirSync(handoffsDir, { recursive: true });
     const handoff =
       `## Handoff: ${reason} checkpoint\n\n` +
@@ -180,8 +181,10 @@ function writeCheckpoint(request, host) {
       `**Time:** ${now}\n` +
       `**Reinforcements:** ${checkpoint.reinforcement_count}\n\n` +
       `### Resume\n` +
-      `1. Read .oh-my-beads/state/session.json for current phase\n` +
-      `2. Check beads_village ls(status="ready") for next work\n`;
+      `1. Read session state via state-bridge.cjs read (stateDir: ${stateDir})\n` +
+      (mode === "mr.beads"
+        ? `2. Check beads_village ls(status="ready") for next work\n`
+        : `2. Continue the Mr.Fast workflow from the current phase\n`);
     writeFileSync(join(handoffsDir, `checkpoint-${host.now()}.md`), handoff);
   } catch { /* best effort */ }
 }
@@ -205,11 +208,12 @@ function blockReason(state, phase, count) {
   const mode = state.mode || "mr.beads";
   const modeLabel = mode === "mr.fast" ? "Mr.Fast" : "Oh-My-Beads (Mr.Beads)";
   const workflowDesc = mode === "mr.fast" ? "The Mr.Fast workflow is active." : "The 7-step workflow is active.";
+  const cancelCmd = mode === "mr.fast" ? "cancel mrfast" : "cancel omb";
 
   return `[${modeLabel.toUpperCase()} — Phase: ${phase} | Reinforcement ${count}/${MAX_REINFORCEMENTS}] ` +
     `${workflowDesc}${feature} ${continuation} ` +
     `Do NOT stop until all phases complete. ` +
-    `When finished, set session.json active=false or say "cancel omb".`;
+    `When finished, run state-bridge.cjs write --active false or say "${cancelCmd}".`;
 }
 
 /**
@@ -290,6 +294,9 @@ export function stopDecision(input, host) {
     const expiresAt = new Date(cancelSignal.expires_at).getTime();
     if (host.now() < expiresAt) return allow("cancel_signal", phase, count);
   }
+
+  // beads_village MCP server down (set by post-tool-use-failure) → allow stop
+  if (state.bv_server_down) return allow("bv_server_down", phase, count);
 
   // Awaiting confirmation (skill not yet initialized) → allow stop
   if (state.awaiting_confirmation) return allow("awaiting_confirmation", phase, count);

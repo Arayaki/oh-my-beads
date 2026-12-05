@@ -9,13 +9,13 @@
   "script": "keyword-detector.mjs",
   "stdin": "{\"prompt\": \"mr.fast remove console.log in auth.ts:42\", \"cwd\": \"{{PROJECT}}\"}",
   "setup": {},
-  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: mr-fast]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:executor\\n\\nIntent: turbo\\n\\nUser request:\\nmr.fast remove console.log in auth.ts:42\\n\\nTrace the problem systematically. Read actual code/data before forming hypotheses.\\nRoot cause analysis with evidence, affected scope, and recommended action.\\nCheck correctness, completeness, and edge cases. Improve obvious weaknesses if a better approach is available within scope.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: mr-fast]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:mr-fast\\n\\nIntent: turbo\\n\\nUser request:\\nmr.fast remove console.log in auth.ts:42\\n\\nTrace the problem systematically. Read actual code/data before forming hypotheses.\\nRoot cause analysis with evidence, affected scope, and recommended action.\\nCheck correctness, completeness, and edge cases. Improve obvious weaknesses if a better approach is available within scope.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
  },
  "kw-mrfast-standard": {
   "script": "keyword-detector.mjs",
   "stdin": "{\"prompt\": \"mr.fast fix the login validation bug\", \"cwd\": \"{{PROJECT}}\"}",
   "setup": {},
-  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: mr-fast]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:fast-scout\\n\\nIntent: standard\\n\\nUser request:\\nmr.fast fix the login validation bug\\n\\nInspect relevant files and dependencies first. Validate with the narrowest useful checks before broadening scope.\\nConcise summary, concrete changes or code, validation notes, and any remaining risks.\\nVerify: code compiles/passes lint, tests cover the change, no regressions introduced, edge cases considered.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"[MAGIC KEYWORD: mr-fast]\\n\\nYou MUST invoke the skill using the Skill tool:\\n\\nSkill: oh-my-beads:mr-fast\\n\\nIntent: standard\\n\\nUser request:\\nmr.fast fix the login validation bug\\n\\nInspect relevant files and dependencies first. Validate with the narrowest useful checks before broadening scope.\\nConcise summary, concrete changes or code, validation notes, and any remaining risks.\\nVerify: code compiles/passes lint, tests cover the change, no regressions introduced, edge cases considered.\\n\\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.\"}}"
  },
  "kw-mrfast-complex": {
   "script": "keyword-detector.mjs",
@@ -199,7 +199,7 @@
   "setup": {
    "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{\n  \"active\": true,\n  \"mode\": \"mr.fast\",\n  \"current_phase\": \"fast_execution\",\n  \"started_at\": \"<ISO>\",\n  \"failure_count\": 3,\n  \"feature_slug\": \"login\"\n}"
   },
-  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded. Active: Mr.Fast [fast_execution] (<ELAPSED> elapsed)\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n\\nACTIVE Mr.Fast SESSION \u2014 Phase: fast_execution (<ELAPSED> ago) | Retries: 3 | Task: login\\nOptions:\\n  1. Resume \u2014 say \\\"mr.fast\\\" to continue from fast_execution\\n  2. Restart \u2014 say \\\"mr.fast restart\\\" to clear state and start fresh\\n  3. Cancel \u2014 say \\\"cancel omb\\\" to deactivate session\"}}"
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded. Active: Mr.Fast [fast_execution] (<ELAPSED> elapsed)\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n\\nACTIVE Mr.Fast SESSION \u2014 Phase: fast_execution (<ELAPSED> ago) | Retries: 3 | Task: login\\nOptions:\\n  1. Resume \u2014 say \\\"mr.fast\\\" to continue from fast_execution\\n  2. Cancel \u2014 say \\\"cancel mrfast\\\" (or \\\"cancel omb\\\") to clear state and start fresh\"}}"
  },
  "ss-beads-active": {
   "script": "session-start.mjs",
@@ -258,15 +258,16 @@
    "{{OMB_HOME}}/config.json": "{broken",
    "{{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json": "{broken"
   },
-  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\nSTATE: {{OMB_HOME}}/config.json does not parse as JSON, so the hooks read it as missing (config: the defaults, fence off; session: no session, gates off). Fix or delete it before closing beads.\\nSTATE: {{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json does not parse as JSON, so the hooks read it as missing (config: the defaults, fence off; session: no session, gates off). Fix or delete it before closing beads.\"}}"
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nOMB-STATE: session_id=s1 dir={{OMB_HOME}}/projects/{{HASH}}/sessions/s1\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\nSTATE: {{OMB_HOME}}/config.json does not parse as JSON, so the hooks read it as missing (config: the defaults, fence off; session: no session, gates off). Fix or delete it before closing beads.\\nSTATE: {{OMB_HOME}}/projects/{{HASH}}/sessions/s1/session.json does not parse as JSON, so the hooks read it as missing (config: the defaults, fence off; session: no session, gates off). Fix or delete it before closing beads.\\n[oh-my-beads] fence: on (<BACKEND>). A Peer's Bash runs with .beads and the OMB state root read-only; cd does not persist between its Bash calls.\"}}",
+  "stderr": "[oh-my-beads] config.json ({{OMB_HOME}}/config.json) failed to parse (<PARSE_ERR>); failing closed (enforce.fence=on, doneGate=deny)\n"
  },
  "ss-model-config": {
   "script": "session-start.mjs",
   "stdin": "{\"cwd\": \"{{PROJECT}}\", \"source\": \"startup\"}",
   "setup": {
-   "{{OMB_HOME}}/config.json": "{\n  \"models\": {\n    \"master\": \"sonnet\",\n    \"worker\": \"opus\"\n  }\n}"
+   "{{OMB_HOME}}/config.json": "{\n  \"models\": {\n    \"master\": \"opus\",\n    \"worker\": \"opus\"\n  }\n}"
   },
-  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n[Model Config] Custom model overrides active: master=sonnet, worker=opus\"}}"
+  "stdout": "{\"continue\":true,\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[FIRST RUN] Oh-My-Beads is installed but not configured. Run 'setup omb' to complete installation.\\noh-my-beads v1.4.0 loaded.\\nModes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'\\n[Model Config] Custom model overrides active: master=opus, worker=opus\"}}"
  },
  "ss-invalid": {
   "script": "session-start.mjs",

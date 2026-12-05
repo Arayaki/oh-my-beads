@@ -95,12 +95,9 @@ function readJSON(filePath) {
   }
 }
 
-function readSession(directory) {
-  // System-level first, then legacy fallback
-  const systemPath = join(getProjectStateRoot(directory), "session.json");
-  const result = readJSON(systemPath);
-  if (result) return result;
-  return readJSON(join(directory, ".oh-my-beads", "state", "session.json"));
+function readSession(directory, sessionId) {
+  // AUD-01: Check sessions/<id>/session.json first, then project root, then legacy fallback.
+  return readTracking(directory, sessionId, "session.json");
 }
 
 // BUG-5: the trackers write into projects/{hash}/sessions/{session_id}/ when the hook input has a
@@ -321,8 +318,10 @@ function buildStatus(session, stdin, directory) {
   const sessionEl = renderSessionDuration(session.started_at);
   if (sessionEl) elements.push(sessionEl);
 
+  const sessionId = stdin?.session_id || stdin?.sessionId || process.env.CLAUDE_SESSION_ID || null;
+
   // Active agents
-  const tracking = readSubagentTracking(directory, stdin?.session_id);
+  const tracking = readSubagentTracking(directory, sessionId);
   const agentsEl = renderAgents(tracking);
   if (agentsEl) elements.push(agentsEl);
 
@@ -333,7 +332,7 @@ function buildStatus(session, stdin, directory) {
   }
 
   // Files modified
-  const toolTracking = readToolTracking(directory, stdin?.session_id);
+  const toolTracking = readToolTracking(directory, sessionId);
   const filesEl = renderFilesModified(toolTracking);
   if (filesEl) elements.push(filesEl);
 
@@ -409,7 +408,8 @@ async function render() {
     directory = process.argv[2];
   }
 
-  const session = readSession(directory);
+  const sessionId = stdin?.session_id || stdin?.sessionId || process.env.CLAUDE_SESSION_ID || null;
+  const session = readSession(directory, sessionId);
   return buildStatus(session, stdin, directory);
 }
 

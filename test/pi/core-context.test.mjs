@@ -28,6 +28,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { piHost } from "../../scripts/core/host.mjs";
+import { loadConfig, getModelForRole, MODEL_PROFILES, DEFAULT_PROFILE, DEFAULT_MODELS } from "../../scripts/config.mjs";
 import { projectHash } from "../../scripts/state-tools/resolve-state-dir.mjs";
 import { handle as skillInjector } from "../../scripts/core/skill-injector.mjs";
 import { handle as sessionStart } from "../../scripts/core/session-start.mjs";
@@ -68,7 +69,9 @@ function norm(text) {
   return text
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g, "<ISO>")
     .replace(/\b1\d{12}\b/g, "<EPOCH_MS>")
-    .replace(/\((?:\d+h )?\d+m (elapsed|ago)\)/g, "(<ELAPSED> $1)");
+    .replace(/\((?:\d+h )?\d+m (elapsed|ago)\)/g, "(<ELAPSED> $1)")
+    .replace(/\[oh-my-beads\] fence: on \((?:bwrap|landlock)\)\./g, "[oh-my-beads] fence: on (<BACKEND>).")
+    .replace(/failed to parse \(.+?\); failing closed/g, "failed to parse (<PARSE_ERR>); failing closed");
 }
 
 function writeFile(ws, relPath, content) {
@@ -491,6 +494,300 @@ test("CC parity: keyword-detector selects the shell cwd, not the payload cwd", (
     assert.ok(readState(join(ws.ombHome, "projects", projectHash(ws.project), "cancel-signal.json")),
       "the cancel signal landed in the process cwd's store");
     assert.ok(!existsSync(join(ws.ombHome, "projects", projectHash(decoy))), "the payload cwd selects no store");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// --- AUD-01: Unified CC session store & MODE CONFLICT / cancel / resume ------
+
+test("AUD-01: omb with session_id writes sessions/<id>/session.json visible to session-start and statusline", () => {
+  const ws = workspace();
+  try {
+    const kw = runShell("keyword-detector.mjs", { prompt: "omb build x", cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(kw.status, 0, kw.stderr);
+    const sessionPath = join(ws.ombHome, "projects", projectHash(ws.project), "sessions", "s1", "session.json");
+    const state = readState(sessionPath);
+    assert.ok(state, "sessions/s1/session.json is written");
+    assert.equal(state.active, true);
+    assert.equal(state.mode, "mr.beads");
+    assert.equal(readState(stateRoot(ws)), null, "project root has no split-brain copy");
+
+    const ss = runShell("session-start.mjs", { cwd: ws.project, source: "startup", session_id: "s1" }, ws);
+    assert.equal(ss.status, 0, ss.stderr);
+    assert.match(ss.stdout, /Active: Mr\.Beads \[bootstrap\]/, "session-start sees the session");
+
+    const sl = runShell("statusline.mjs", { cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(sl.status, 0, sl.stderr);
+    assert.match(sl.stdout, /Mr\.Beads/, "statusline reads sessions/s1/session.json");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("AUD-01: state-bridge write --active false mirror-deactivates project root and unblocks mr.fast", () => {
+  const ws = workspace();
+  try {
+    const projRoot = join(ws.ombHome, "projects", projectHash(ws.project));
+    const s1Path = join(projRoot, "sessions", "s1", "session.json");
+    const rootPath = join(projRoot, "session.json");
+    const activeBeads = JSON.stringify({ active: true, mode: "mr.beads", current_phase: "phase_7_summary", started_at: new Date().toISOString() });
+    mkdirSync(dirname(s1Path), { recursive: true });
+    writeFileSync(s1Path, activeBeads);
+    writeFileSync(rootPath, activeBeads);
+
+    const bridge = spawnSync(
+      process.execPath,
+      [join(SCRIPTS, "state-tools", "state-bridge.cjs"), "write", "--active", "false", "--phase", "complete", "--session-id", "s1"],
+      { encoding: "utf8", cwd: ws.project, env: { ...process.env, OMB_HOME: ws.ombHome } },
+    );
+    assert.equal(bridge.status, 0, bridge.stderr);
+    assert.equal(readState(s1Path).active, false, "sessions/s1/session.json deactivated");
+    assert.equal(readState(rootPath).active, false, "project-root session.json mirror-deactivated");
+
+    const fast = runShell("keyword-detector.mjs", { prompt: "mr.fast fix y", cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(fast.status, 0, fast.stderr);
+    assert.ok(!fast.stdout.includes("[MODE CONFLICT]"), "no MODE CONFLICT after Phase 7 completion");
+    assert.match(fast.stdout, /MAGIC KEYWORD: mr-fast/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("AUD-01: stale (>2h) or terminal-phase sessions do not trigger MODE CONFLICT", () => {
+  const ws = workspace();
+  try {
+    const s1Path = join(ws.ombHome, "projects", projectHash(ws.project), "sessions", "s1", "session.json");
+    mkdirSync(dirname(s1Path), { recursive: true });
+
+    // Stale: last_checked_at 3 hours ago
+    const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+    writeFileSync(s1Path, JSON.stringify({
+      active: true, mode: "mr.beads", current_phase: "phase_5_execution",
+      started_at: threeHoursAgo, last_checked_at: threeHoursAgo,
+    }));
+    const staleRes = runShell("keyword-detector.mjs", { prompt: "mr.fast fix y", cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(staleRes.status, 0, staleRes.stderr);
+    assert.ok(!staleRes.stdout.includes("[MODE CONFLICT]"), "stale session does not block mr.fast");
+    assert.match(staleRes.stdout, /MAGIC KEYWORD: mr-fast/);
+
+    // Terminal phase: active: true but current_phase: "complete"
+    const now = new Date().toISOString();
+    writeFileSync(s1Path, JSON.stringify({
+      active: true, mode: "mr.beads", current_phase: "complete",
+      started_at: now, last_checked_at: now,
+    }));
+    const termRes = runShell("keyword-detector.mjs", { prompt: "mr.fast fix z", cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(termRes.status, 0, termRes.stderr);
+    assert.ok(!termRes.stdout.includes("[MODE CONFLICT]"), "terminal-phase session does not block mr.fast");
+    assert.match(termRes.stdout, /MAGIC KEYWORD: mr-fast/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("AUD-01: bare mr.fast on an active Mr.Fast session preserves phase, failure_count, and feature_slug", () => {
+  const ws = workspace();
+  try {
+    const s1Path = join(ws.ombHome, "projects", projectHash(ws.project), "sessions", "s1", "session.json");
+    mkdirSync(dirname(s1Path), { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(s1Path, JSON.stringify({
+      active: true, mode: "mr.fast", current_phase: "fast_execution",
+      failure_count: 2, feature_slug: "fix-login", started_at: now, last_checked_at: now,
+    }));
+
+    const r = runShell("keyword-detector.mjs", { prompt: "mr.fast", cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Skill: oh-my-beads:mr-fast/, "resumes mr-fast from fast_execution");
+    const after = readState(s1Path);
+    assert.equal(after.current_phase, "fast_execution", "current_phase preserved");
+    assert.equal(after.failure_count, 2, "failure_count preserved");
+    assert.equal(after.feature_slug, "fix-login", "feature_slug preserved");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("AUD-01: cancel omb with session_id deactivates both session and project root and writes session cancel-signal", () => {
+  const ws = workspace();
+  try {
+    const projRoot = join(ws.ombHome, "projects", projectHash(ws.project));
+    const s1Dir = join(projRoot, "sessions", "s1");
+    const s1Path = join(s1Dir, "session.json");
+    const rootPath = join(projRoot, "session.json");
+    const activeBeads = JSON.stringify({ active: true, mode: "mr.beads", current_phase: "phase_5_execution", started_at: new Date().toISOString() });
+    mkdirSync(s1Dir, { recursive: true });
+    writeFileSync(s1Path, activeBeads);
+    writeFileSync(rootPath, activeBeads);
+
+    const r = runShell("keyword-detector.mjs", { prompt: "cancel omb", cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readState(s1Path).active, false, "sessions/s1/session.json deactivated");
+    assert.equal(readState(rootPath).active, false, "project-root session.json deactivated");
+    assert.ok(readState(join(s1Dir, "cancel-signal.json"))?.expires_at, "sessions/s1/cancel-signal.json written");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("AUD-01: skill-injector and session-end share sessions/<id>/injected-skills.json and session-end mirror-deactivates root", () => {
+  const ws = workspace();
+  try {
+    const skill = join(ws.project, ".oh-my-beads", "skills", "auth-fix.md");
+    mkdirSync(dirname(skill), { recursive: true });
+    writeFileSync(skill, "---\nname: auth-fix\ndescription: Auth tip\ntriggers:\n  - auth\n---\nCheck expiry.\n");
+
+    const projRoot = join(ws.ombHome, "projects", projectHash(ws.project));
+    const s1Dir = join(projRoot, "sessions", "s1");
+    mkdirSync(s1Dir, { recursive: true });
+    const activeBeads = JSON.stringify({ active: true, mode: "mr.beads", current_phase: "phase_2_planning", started_at: new Date().toISOString() });
+    writeFileSync(join(s1Dir, "session.json"), activeBeads);
+    writeFileSync(join(projRoot, "session.json"), activeBeads);
+
+    const inj = runShell("skill-injector.mjs", { prompt: "fix auth bug", cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(inj.status, 0, inj.stderr);
+    const injFile = join(s1Dir, "injected-skills.json");
+    assert.deepEqual(readState(injFile)?.skills, ["auth-fix"], "skill-injector writes sessions/s1/injected-skills.json");
+
+    const end = runShell("session-end.mjs", { cwd: ws.project, session_id: "s1" }, ws);
+    assert.equal(end.status, 0, end.stderr);
+    assert.equal(readState(injFile)?.reason, "session_end", "session-end clears the same injected-skills.json");
+    assert.equal(readState(join(s1Dir, "session.json")).active, false, "sessions/s1/session.json deactivated");
+    assert.equal(readState(join(projRoot, "session.json")).active, false, "project-root session.json mirror-deactivated");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("AUD-03: mr.fast Turbo and Standard both route to oh-my-beads:mr-fast with Intent", () => {
+  const ws = workspace();
+  try {
+    const turbo = runShell("keyword-detector.mjs", { prompt: "mr.fast remove console.log in auth.ts:42", cwd: ws.project, session_id: "s-turbo" }, ws);
+    assert.equal(turbo.status, 0, turbo.stderr);
+    assert.match(turbo.stdout, /Skill: oh-my-beads:mr-fast/, "turbo routes to oh-my-beads:mr-fast");
+    assert.match(turbo.stdout, /Intent: turbo/, "turbo passes Intent: turbo");
+    assert.ok(!turbo.stdout.includes("oh-my-beads:executor"), "turbo never routes to non-existent executor skill");
+
+    const std = runShell("keyword-detector.mjs", { prompt: "mr.fast fix the login validation bug", cwd: ws.project, session_id: "s-std" }, ws);
+    assert.equal(std.status, 0, std.stderr);
+    assert.match(std.stdout, /Skill: oh-my-beads:mr-fast/, "standard routes to oh-my-beads:mr-fast");
+    assert.match(std.stdout, /Intent: standard/, "standard passes Intent: standard");
+    assert.ok(!std.stdout.includes("oh-my-beads:fast-scout"), "standard never routes directly to read-only fast-scout skill");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("AUD-03: SessionStart emits OMB-STATE for active mr.fast and lists cancel mrfast without mr.fast restart", () => {
+  const ws = workspace();
+  try {
+    const s1Dir = join(ws.ombHome, "projects", projectHash(ws.project), "sessions", "s-fast");
+    mkdirSync(s1Dir, { recursive: true });
+    writeFileSync(join(s1Dir, "session.json"), JSON.stringify({
+      active: true, mode: "mr.fast", current_phase: "fast_scout",
+      started_at: new Date().toISOString(),
+    }));
+    const r = runShell("session-start.mjs", { cwd: ws.project, source: "startup", session_id: "s-fast" }, ws);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes(`OMB-STATE: session_id=s-fast dir=${s1Dir}`), "emits OMB-STATE for active mr.fast session");
+    assert.ok(r.stdout.includes("cancel mrfast"), "lists cancel mrfast option");
+    assert.ok(!r.stdout.includes("mr.fast restart"), "does not advertise unimplemented mr.fast restart");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("AUD-03: SessionEnd during fast_scout preserves active: true", () => {
+  const ws = workspace();
+  try {
+    const s1Dir = join(ws.ombHome, "projects", projectHash(ws.project), "sessions", "s-scout");
+    const s1Path = join(s1Dir, "session.json");
+    mkdirSync(s1Dir, { recursive: true });
+    writeFileSync(s1Path, JSON.stringify({
+      active: true, mode: "mr.fast", current_phase: "fast_scout",
+      started_at: new Date().toISOString(),
+    }));
+    const r = runShell("session-end.mjs", { cwd: ws.project, session_id: "s-scout" }, ws);
+    assert.equal(r.status, 0, r.stderr);
+    const after = readState(s1Path);
+    assert.equal(after.active, true, "fast_scout stays active across SessionEnd");
+    assert.ok(after.session_ended_at, "records session_ended_at");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("OPT-06: getModelForRole 4-tier precedence and profile routing (balanced / max / economy)", () => {
+  const ws = workspace();
+  try {
+    const h = host(ws);
+    // Default (no config.json) -> balanced
+    assert.equal(DEFAULT_PROFILE, "balanced");
+    assert.equal(DEFAULT_MODELS, MODEL_PROFILES.balanced);
+    assert.equal(loadConfig(h).profile, "balanced");
+    assert.equal(getModelForRole("master", h), "sonnet");
+    assert.equal(getModelForRole("fast-scout", h), "haiku");
+    assert.equal(getModelForRole("architect", { host: h, mode: "planning" }), "opus");
+    assert.equal(getModelForRole("architect", { host: h, mode: "planning-revision" }), "opus");
+    assert.equal(getModelForRole("architect", { host: h, mode: "decomposition" }), "sonnet");
+    assert.equal(getModelForRole("architect", { host: h, mode: "testcases" }), "sonnet");
+    assert.equal(getModelForRole("architect", { host: h, mode: "lite" }), "sonnet");
+    assert.equal(getModelForRole("code-reviewer", { host: h, risk: "R3" }), "opus");
+    assert.equal(getModelForRole("code-reviewer", { host: h, risk: "R2" }), "sonnet");
+    assert.equal(getModelForRole("executor", { host: h, mode: "trivial" }), "haiku");
+    assert.equal(getModelForRole("executor", { host: h, mode: "standard" }), "sonnet");
+    assert.equal(getModelForRole("unknown-role", { host: h }), "sonnet");
+
+    // Tier 1 explicit override beats Tier 2 mode rule
+    writeFileSync(join(ws.ombHome, "config.json"), JSON.stringify({ models: { architect: "opus" } }));
+    assert.equal(getModelForRole("architect", { host: h, mode: "decomposition" }), "opus");
+
+    // profile: "max" -> opus on master/scout/architect/code-reviewer/supervisor, no downgrades
+    writeFileSync(join(ws.ombHome, "config.json"), JSON.stringify({ profile: "max" }));
+    assert.equal(getModelForRole("master", { host: h }), "opus");
+    assert.equal(getModelForRole("supervisor", { host: h }), "opus");
+    assert.equal(getModelForRole("architect", { host: h, mode: "decomposition" }), "opus");
+    assert.equal(getModelForRole("code-reviewer", { host: h, risk: "R2" }), "opus");
+    assert.equal(getModelForRole("executor", { host: h, mode: "trivial" }), "sonnet");
+
+    // profile: "economy" -> no opus escalations, trivial executor -> haiku
+    writeFileSync(join(ws.ombHome, "config.json"), JSON.stringify({ profile: "economy" }));
+    assert.equal(getModelForRole("architect", { host: h, mode: "planning" }), "sonnet");
+    assert.equal(getModelForRole("code-reviewer", { host: h, risk: "R3" }), "sonnet");
+    assert.equal(getModelForRole("executor", { host: h, mode: "trivial" }), "haiku");
+
+    // Invalid profile falls back to balanced
+    writeFileSync(join(ws.ombHome, "config.json"), JSON.stringify({ profile: "bogus" }));
+    assert.equal(loadConfig(h).profile, "balanced");
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test("OPT-06: keyword-detector and session-start model config banners are silent on balanced default and show non-default profiles", () => {
+  const ws = workspace();
+  try {
+    // Default balanced with no overrides -> silent in both hooks
+    const kdDefault = runShell("keyword-detector.mjs", { prompt: "omb build feature", cwd: ws.project }, ws);
+    assert.equal(kdDefault.status, 0, kdDefault.stderr);
+    assert.ok(!kdDefault.stdout.includes("Model Configuration"), "keyword-detector silent on default balanced");
+
+    const ssDefault = runShell("session-start.mjs", { cwd: ws.project, source: "startup" }, ws);
+    assert.equal(ssDefault.status, 0, ssDefault.stderr);
+    assert.ok(!ssDefault.stdout.includes("[Model Config]"), "session-start silent on default balanced");
+
+    // Non-default profile with an override differing from that profile
+    writeFileSync(join(ws.ombHome, "config.json"), JSON.stringify({ profile: "max", models: { worker: "opus" } }));
+    const kdMax = runShell("keyword-detector.mjs", { prompt: "omb build feature", cwd: ws.project }, ws);
+    assert.equal(kdMax.status, 0, kdMax.stderr);
+    assert.match(kdMax.stdout, /Profile: max/);
+    assert.match(kdMax.stdout, /worker: opus/);
+    assert.ok(!kdMax.stdout.includes("master: opus"), "does not list roles matching max profile default");
+
+    const ssMax = runShell("session-start.mjs", { cwd: ws.project, source: "startup" }, ws);
+    assert.equal(ssMax.status, 0, ssMax.stderr);
+    assert.match(ssMax.stdout, /\[Model Config\] Profile: max \| Custom model overrides active: worker=opus/);
   } finally {
     ws.cleanup();
   }

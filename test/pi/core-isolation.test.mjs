@@ -30,7 +30,7 @@ import { STATUS, SEAT_NAMES } from "../../scripts/review-state.mjs";
 import { handle as enforce } from "../../scripts/core/pre-tool-enforcer.mjs";
 import { beadCliCalls, isBeadRead, fenceEscapeLaunchers, BEAD_READ_SUBS, FENCE_LAUNCHERS } from "../../scripts/bash-beads.mjs";
 import {
-  loadConfig, getSupervisorConfig, getEnforceConfig, DEFAULT_MODELS, DEFAULT_SUPERVISOR, DEFAULT_ENFORCE, DEFAULT_REVIEW,
+  loadConfig, getSupervisorConfig, getEnforceConfig, DEFAULT_MODELS, MODEL_PROFILES, DEFAULT_SUPERVISOR, DEFAULT_ENFORCE, DEFAULT_REVIEW,
 } from "../../scripts/config.mjs";
 import { PREFLIGHT_TTL_MS, TERMINAL, cachedPreflight, readSupervisor, updateSupervisor } from "../../scripts/supervisor-launch.mjs";
 import { getProjectStateRoot } from "../../scripts/state-tools/resolve-state-dir.mjs";
@@ -233,7 +233,8 @@ test("config: a caller that mutates a loaded config cannot change the next load 
     getEnforceConfig(hostA).fence = "on";
 
     const c2 = loadConfig(hostB);
-    assert.equal(c2.models.master, "opus");
+    assert.equal(c2.models.master, "sonnet");
+    assert.equal(c2.models.architect, "opus");
     assert.deepEqual(c2.supervisor.at, ["round"]);
     assert.equal(c2.enforce.doneGate, "deny");
     assert.equal(c2.review.skipMaxFiles, 1);
@@ -325,18 +326,20 @@ test("P1-1: each default CC host has its own transcript reader; a default pi hos
 
 test("P1-2: mutating an exported default or policy table cannot change a later load or decision", () => {
   const attempt = (fn) => { try { fn(); } catch { /* strict mode throws on a frozen object; either way the value must hold */ } };
-  const before = JSON.stringify({ m: DEFAULT_MODELS, s: DEFAULT_SUPERVISOR, e: DEFAULT_ENFORCE, r: DEFAULT_REVIEW });
+  const before = JSON.stringify({ m: DEFAULT_MODELS, p: MODEL_PROFILES, s: DEFAULT_SUPERVISOR, e: DEFAULT_ENFORCE, r: DEFAULT_REVIEW });
   const ws = workspace();
   try {
     const host = () => ccHost({ projectDir: ws.project, homeDir: ws.root, env: { OMB_HOME: ws.ombHome } });
     const cfg0 = JSON.stringify(loadConfig(host()));
     attempt(() => { DEFAULT_MODELS.master = "haiku"; });
     attempt(() => { DEFAULT_MODELS.extra = "x"; });
+    attempt(() => { MODEL_PROFILES.max.master = "haiku"; });
+    attempt(() => { MODEL_PROFILES.custom = {}; });
     attempt(() => { DEFAULT_SUPERVISOR.at.push("gate"); });
     attempt(() => { DEFAULT_SUPERVISOR.bin = "evil"; });
     attempt(() => { DEFAULT_ENFORCE.doneGate = "off"; });
     attempt(() => { DEFAULT_REVIEW.skipMaxFiles = 99; });
-    assert.equal(JSON.stringify({ m: DEFAULT_MODELS, s: DEFAULT_SUPERVISOR, e: DEFAULT_ENFORCE, r: DEFAULT_REVIEW }), before);
+    assert.equal(JSON.stringify({ m: DEFAULT_MODELS, p: MODEL_PROFILES, s: DEFAULT_SUPERVISOR, e: DEFAULT_ENFORCE, r: DEFAULT_REVIEW }), before);
     assert.equal(JSON.stringify(loadConfig(host())), cfg0, "a later load is unchanged");
     assert.equal(getEnforceConfig(host()).doneGate, "deny");
     assert.deepEqual(getSupervisorConfig(host()).at, ["round"]);
@@ -344,7 +347,7 @@ test("P1-2: mutating an exported default or policy table cannot change a later l
     const got = loadConfig(host());
     got.models.master = "haiku";
     got.supervisor.at.push("gate");
-    assert.equal(loadConfig(host()).models.master, "opus");
+    assert.equal(loadConfig(host()).models.master, "sonnet");
     assert.deepEqual(loadConfig(host()).supervisor.at, ["round"]);
 
     // Policy tables: no mutator, and the Set prototype cannot reach the data.

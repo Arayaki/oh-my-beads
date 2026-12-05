@@ -787,3 +787,30 @@ test("pi: a peer event the selector cannot verify writes nothing", async () => {
     ws.cleanup();
   }
 });
+
+test("OPT-04: post-tool-verifier records mode on [ROUND-REVIEW] in hook-health.json", async () => {
+  const ws = workspace();
+  try {
+    const host = ccHostFor(ws);
+    const dir = ccStateDir(ws, host);
+    writeJson(dir, "session.json", { active: true, mode: "mr.beads", current_phase: "phase_6_review" });
+
+    await handle({
+      tool_name: "mcp__beads-village__msg",
+      tool_input: {
+        subj: "[ROUND-REVIEW] slug 1",
+        to: "all",
+        body: "Seats: none\nMode: skipped-r0-r1\nReason: all R0/R1 passed batch",
+      },
+      tool_response: "Sent.",
+      cwd: ws.project,
+    }, host);
+
+    const health = readJsonFile(join(dir, "hook-health.json"));
+    assert.equal(health?.rounds?.["1"]?.review?.seats, "none");
+    assert.equal(health?.rounds?.["1"]?.review?.mode, "skipped-r0-r1");
+    assert.equal(health?.rounds?.["1"]?.review?.reason, "all R0/R1 passed batch");
+  } finally {
+    ws.cleanup();
+  }
+});

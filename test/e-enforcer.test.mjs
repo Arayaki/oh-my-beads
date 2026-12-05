@@ -99,6 +99,23 @@ test("P2-3: the rule runs only in an active Mr.Beads session", () => {
   assert(denyText(pre("Write", { file_path: join(TEMP_DIR, ".mcp.json"), content: "x" }, WORKER)) === "", "Mr.Fast untouched");
 });
 
+test("AUD-13: --plugin-dir <this repo> dev mode skips CLAUDE_PLUGIN_ROOT consistently while installed plugins outside cwd stay denied", () => {
+  slpReset();
+  const home = join(TEMP_DIR, "fake-home");
+  const outsidePlugin = join(home, "installed-plugin");
+  mkdirSync(join(outsidePlugin, "scripts"), { recursive: true });
+  // Dev mode: cwd === CLAUDE_PLUGIN_ROOT
+  const devEnv = { HOME: home, CLAUDE_PLUGIN_ROOT: TEMP_DIR };
+  assert(denyText(pre("Write", { file_path: join(TEMP_DIR, "scripts", "a.mjs"), content: "x" }, WORKER, devEnv)) === "", "dev mode (cwd === pluginRoot): Peer Write allowed");
+  assert(denyText(pre("Edit", { file_path: join(TEMP_DIR, "scripts", "a.mjs") }, WORKER, devEnv)) === "", "dev mode (cwd === pluginRoot): Peer Edit allowed");
+  // Still denied on .mcp.json, .claude/settings.json, OMB_HOME even in dev mode
+  assert(denyText(pre("Write", { file_path: join(TEMP_DIR, ".mcp.json"), content: "x" }, WORKER, devEnv)).includes("STATE-OWNER"), "dev mode: .mcp.json still denied");
+  assert(denyText(pre("Write", { file_path: join(OMB_HOME, "config.json"), content: "x" }, WORKER, devEnv)).includes("STATE-OWNER"), "dev mode: OMB_HOME still denied");
+  // Installed plugin outside cwd: strictly denied
+  const prodEnv = { HOME: home, CLAUDE_PLUGIN_ROOT: outsidePlugin };
+  assert(denyText(pre("Write", { file_path: join(outsidePlugin, "scripts", "a.mjs"), content: "x" }, WORKER, prodEnv)).includes("STATE-OWNER"), "installed plugin outside cwd: strictly denied");
+});
+
 // ---------------------------------------------------------------- N8: keyword
 
 const kw = (prompt) => {
@@ -118,6 +135,18 @@ test("N8: a real negation still holds", () => {
   assert(kw("skip omb, mr.fast fix it") === "fast", "skip omb");
   assert(kw("skip the omb ceremony, mr.fast fix it") === "fast", "skip the omb");
   assert(kw("skip ahead of omb, mr.fast fix it") === "fast", "skip ahead of omb");
+});
+
+test("AUD-04: cancel symmetry, informational/negator guards, and invoke precedence", () => {
+  assert(kw("cancel mr. fast") === "cancel-omb", "cancel mr. fast");
+  assert(kw("cancel mr. beads") === "cancel-omb", "cancel mr. beads");
+  assert(kw("stop oh-my-beads") === "cancel-omb", "stop oh-my-beads");
+  assert(kw("what is mr fast?") === "none", "what is mr fast?");
+  assert(kw("what does cancel omb do?") === "none", "what does cancel omb do?");
+  assert(kw("don't cancel omb") === "none", "don't cancel omb");
+  assert(kw("supervise omb") === "none", "supervise omb");
+  assert(kw("mr.fast fix the fetch docs button") === "fast", "leading mr.fast beats fetch docs");
+  assert(kw("mr.fast analyze why the API returns 500 errors") === "fast", "imperative why");
 });
 
 // ---------------------------------------------------------------- F4: state-bridge

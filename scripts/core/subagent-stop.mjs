@@ -38,7 +38,8 @@ import { readFileSync, existsSync, readdirSync } from "fs";
 import { join } from "path";
 import { resolveStateDir, getArtifactsDir, getProjectStateRoot } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, buildStopBlockOutput, stripAgentPrefix, isRegularFile } from "../helpers.mjs";
-import { readReview, updateReview } from "../review-state.mjs";
+import { readReview, updateReview, withLock } from "../review-state.mjs";
+import { withLeaseSync } from "../workflow-lease.mjs";
 import { readTranscript } from "./host.mjs";
 import { workflowSelection, workflowIdentityOf } from "./workflow.mjs";
 
@@ -50,7 +51,7 @@ const ROLE_DELIVERABLES = {
   },
   "fast-scout": {
     messages: true,
-    description: "Analysis summary with root cause and affected files",
+    description: "Structured inline brief (## Brief / ## Analysis or Root cause:) with affected files and fix plan",
   },
   architect: {
     files: ["plans/plan.md"],
@@ -59,6 +60,10 @@ const ROLE_DELIVERABLES = {
   worker: {
     messages: true,
     description: "HANDBACK: Engineer DONE and [DONE] <id> message to Master",
+  },
+  "test-engineer": {
+    messages: true,
+    description: "HANDBACK: TestEngineer DONE and [DONE] <id> message to Master",
   },
   reviewer: {
     messages: true,
@@ -101,8 +106,13 @@ const EXPECTATIONS = {
       },
       {
         name: "CONTEXT.md has locked decisions",
-        check: (dir, _feature) => {
+        check: (dir, feature) => {
           const historyDir = join(dir, ".oh-my-beads", "history");
+          if (feature) {
+            const ctxFile = join(historyDir, feature, "CONTEXT.md");
+            if (!isRegularFile(ctxFile)) return false;
+            return /D\d+\s*[:—–-]/m.test(readFileSync(ctxFile, "utf8"));
+          }
           if (!existsSync(historyDir)) return false;
           const entries = readdirSync(historyDir, { withFileTypes: true });
           for (const e of entries) {
@@ -121,8 +131,9 @@ const EXPECTATIONS = {
   "fast-scout": {
     checks: [
       {
-        name: "Analysis summary delivered",
-        check: (_dir, _feature, _agentId, ctx) => hasFinalMessage(ctx),
+        name: "Structured inline brief delivered",
+        check: (_dir, _feature, _agentId, ctx) =>
+          hasFinalMessage(ctx) && /##\s*(?:Brief|Analysis)|Root cause:/i.test(ctx.lastMessage),
       },
     ],
   },
@@ -153,7 +164,28 @@ const EXPECTATIONS = {
           // one wrote files. Upgrade by recording the agent id per modified file.
           const trackingFile = ctx?.stateDir ? join(ctx.stateDir, "tool-tracking.json") : resolveStateFile(dir, "tool-tracking.json");
           const tracking = safeReadJson(trackingFile);
-          return tracking?.files_modified?.length > 0;
+          const modified = (tracking?.files_modified || []).filter(
+            (f) => typeof f === "string" && !/(?:^|[\\/])\.oh-my-beads[\\/]plans[\\/]worker-[^\\/]+\.md$/.test(f)
+          );
+          return modified.length > 0;
+        },
+      },
+    ],
+  },
+
+  "test-engineer": {
+    checks: [
+      {
+        name: "Tool tracking shows test file modifications",
+        check: (dir, _feature, _agentId, ctx) => {
+          const hb = parseHandback(ctx?.lastMessage);
+          if (hb && hb.result !== "DONE") return true;
+          const trackingFile = ctx?.stateDir ? join(ctx.stateDir, "tool-tracking.json") : resolveStateFile(dir, "tool-tracking.json");
+          const tracking = safeReadJson(trackingFile);
+          const modified = (tracking?.files_modified || []).filter(
+            (f) => typeof f === "string" && (/\.(?:test|spec)\.[^/\\]+$/.test(f) || /(?:^|[/\\])(?:tests?|__tests__)[/\\]/.test(f))
+          );
+          return modified.length > 0;
         },
       },
     ],
@@ -177,15 +209,29 @@ function hasFinalMessage(ctx) {
 // --- Helpers ---
 const KNOWN_ROLES = new Set([
   "fast-scout", "scout", "architect", "worker", "reviewer", "master", "executor", "explorer", "verifier",
-  "code-reviewer", "security-reviewer", "test-engineer", "supervisor",
+  "code-reviewer", "security-reviewer", "test-engineer", "testcase-author", "supervisor",
 ]);
 
 // --- Handback block (spec W1) ---
 const HANDBACK_RE = /^HANDBACK: (Engineer|Architect|Reviewer|Scout|TestEngineer|TestcaseAuthor) (DONE|APPROVE|FINDINGS|REOPEN_REQUEST|DEPENDENCY_REQUEST|BLOCKED)\s*$/gm;
 const REVIEWER_ROLES = new Set(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
+const ROLE_ALLOWED_DISPOSITIONS = {
+  worker: ["Engineer"],
+  scout: ["Scout"],
+  explorer: ["Scout"],
+  architect: ["Architect", "TestcaseAuthor"],
+  reviewer: ["Reviewer"],
+  verifier: ["Reviewer"],
+  "code-reviewer": ["Reviewer"],
+  "security-reviewer": ["Reviewer"],
+  "test-engineer": ["TestEngineer"],
+  "testcase-author": ["TestcaseAuthor"],
+};
+const NON_DONE_RESULTS = new Set(["BLOCKED", "REOPEN_REQUEST", "DEPENDENCY_REQUEST"]);
 // Exempt from the handback check: explorer, master, executor and fast-scout (Mr.Fast), and the Supervisor.
 const HANDBACK_EXEMPT = new Set(["explorer", "master", "executor", "fast-scout", "supervisor", "unknown"]);
 const CMD_LINE_RE = /=> exit \d+/;
+const RAW_MODE_RE = /(?:^|\\n|[\r\n]|")(?:##\s*)?MODE:\s*([A-Za-z0-9_-]+)/i;
 
 /**
  * Last matching header line of the final message, or null. Pure: the one parser
@@ -221,6 +267,10 @@ export function parseHandback(text) {
 function handbackProblems(role, hb, mode) {
   const header = 'HANDBACK: header missing or invalid. End your final message with a line "HANDBACK: <Disposition> <RESULT>" (see W1).';
   if (!hb) return [header];
+  const allowedDisps = ROLE_ALLOWED_DISPOSITIONS[role];
+  if (allowedDisps && !allowedDisps.includes(hb.disposition)) {
+    return [`HANDBACK: disposition "${hb.disposition}" is not allowed for role "${role}" (expected ${allowedDisps.join(" or ")}).`];
+  }
   const reviewerDisp = hb.disposition === "Reviewer";
   const allowed = reviewerDisp
     ? ["APPROVE", "FINDINGS", "REOPEN_REQUEST", "DEPENDENCY_REQUEST", "BLOCKED"]
@@ -252,6 +302,22 @@ function handbackProblems(role, hb, mode) {
     const c = hb.field("Checks-After-Last-Write");
     if (c !== "yes" && c !== "no") problems.push('HANDBACK: Engineer DONE needs "Checks-After-Last-Write: yes|no".');
   }
+  if (hb.disposition === "TestEngineer" && hb.result === "DONE") {
+    if (hb.block("Commands") === null || !CMD_LINE_RE.test(hb.block("Commands"))) {
+      problems.push('HANDBACK: TestEngineer DONE needs "Commands:" with at least one "<cmd> => exit <n>" line.');
+    }
+    if (!(hb.block("Coverage") || "").trim()) {
+      problems.push('HANDBACK: TestEngineer DONE needs "Coverage:".');
+    }
+  }
+  if (hb.disposition === "TestcaseAuthor" && hb.result === "DONE") {
+    if (!(hb.field("Bead") || "").trim()) {
+      problems.push('HANDBACK: TestcaseAuthor DONE needs "Bead:".');
+    }
+    if (!(hb.block("Cases") || "").trim()) {
+      problems.push('HANDBACK: TestcaseAuthor DONE needs "Cases:".');
+    }
+  }
   return problems;
 }
 
@@ -274,11 +340,14 @@ const sameValue = (a, b) =>
 
 /**
  * Parent-issued binding facts the handback must match (C6: "explicit valid match
- * can promote"). A missing or different Bead/Round/Seat/Candidate/Digest/Counts
- * is a binding failure, so a provisional `msg` or a wrong peer's numbers never
- * promote. Pure; an absent binding adds nothing.
+ * can promote"). A missing or different Bead/Candidate/Digest/Counts is a binding
+ * failure, so a provisional `msg` or a wrong peer's numbers never promote.
+ * W1/W2 (AUD-25): Round and Seat live in W2 `msg` / receipt / assignment rather
+ * than inside the W1 handback block; if present in the handback or receipt they
+ * must match, and Seat falls back to the assigned role when absent from W1.
+ * Pure; an absent binding adds nothing.
  */
-function bindingProblems(hb, binding) {
+function bindingProblems(hb, binding, assignedRole = null) {
   if (!binding || typeof binding !== "object") return [];
   const facts = [];
   const add = (fact, wanted, got) => facts.push({
@@ -288,11 +357,22 @@ function bindingProblems(hb, binding) {
   if (binding.bead !== undefined && !sameValue(binding.bead, hb.field("Bead"))) {
     add("bead-mismatch", binding.bead, hb.field("Bead"));
   }
-  if (binding.round !== undefined && !sameValue(binding.round, hb.field("Round"))) {
-    add("round-mismatch", binding.round, hb.field("Round"));
+  if (binding.round !== undefined) {
+    const hbRound = hb.field("Round");
+    const receiptRound = binding.receiptRound ?? binding.receipt?.round ?? null;
+    if (hbRound !== null && !sameValue(binding.round, hbRound)) {
+      add("round-mismatch", binding.round, hbRound);
+    } else if (receiptRound !== null && !sameValue(binding.round, receiptRound)) {
+      add("round-mismatch", binding.round, receiptRound);
+    }
   }
-  if (binding.seat !== undefined && !sameValue(binding.seat, hb.field("Seat"))) {
-    add("seat-mismatch", binding.seat, hb.field("Seat"));
+  if (binding.seat !== undefined) {
+    const hbSeat = hb.field("Seat");
+    const receiptSeat = binding.receiptSeat ?? binding.receipt?.seat ?? null;
+    const effectiveSeat = hbSeat ?? receiptSeat ?? assignedRole;
+    if (effectiveSeat !== null && effectiveSeat !== undefined && !sameValue(binding.seat, effectiveSeat)) {
+      add("seat-mismatch", binding.seat, effectiveSeat);
+    }
   }
   const wantDigest = binding.digest ?? binding.candidate;
   if (wantDigest !== undefined) {
@@ -327,7 +407,7 @@ const HB_FIELDS = ["Bead", "Phase-Review", "Round", "Seat", "Candidate", "Digest
 export function validateHandback(text, assignedRole, verifiedMode, binding = null) {
   const hb = parseHandback(text);
   const problems = handbackProblems(assignedRole, hb, verifiedMode);
-  const facts = hb ? bindingProblems(hb, binding) : [];
+  const facts = hb ? bindingProblems(hb, binding, assignedRole) : [];
   for (const f of facts) problems.push(f.detail);
   const fields = {};
   if (hb) for (const name of HB_FIELDS) { const v = hb.field(name); if (v !== null) fields[name] = v; }
@@ -357,12 +437,19 @@ function readSpawnMode(path, host) {
   const lines = Array.isArray(transcript?.lines) ? transcript.lines.slice(0, 5) : [];
   for (const line of lines) {
     if (!line) continue;
-    let obj; try { obj = JSON.parse(line); } catch { continue; }
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      const raw = RAW_MODE_RE.exec(line);
+      if (raw) return normalizeMode(raw[1]);
+      continue;
+    }
     const strings = [];
     const walk = (v) => { if (typeof v === "string") strings.push(v); else if (v && typeof v === "object") Object.values(v).forEach(walk); };
     walk(obj);
     // `MODE: x` label, or the Scout's `## Mode: Exploration|Synthesis` heading (same word, any case).
-    for (const t of strings) { const m = /^(?:## )?MODE: (\S+)/im.exec(t); if (m) return normalizeMode(m[1]); }
+    for (const t of strings) { const m = /^(?:## )?MODE:\s*(\S+)/im.exec(t); if (m) return normalizeMode(m[1]); }
   }
   return null;
 }
@@ -406,26 +493,42 @@ function verifyDeliverables(directory, role, agentId, featureSlug, ctx) {
   return { verified: results.every(r => r.passed), checks: results };
 }
 
+function hasTestcasesFile(dir) {
+  const plansDir = join(getArtifactsDir(dir), "plans");
+  if (!existsSync(plansDir)) return false;
+  try {
+    return readdirSync(plansDir, { withFileTypes: true }).some(
+      (e) => e.isFile() && /^testcases-.+\.md$/.test(e.name)
+    );
+  } catch { return false; }
+}
+
 /**
  * The deliverable warnings of one stop event, in the order the CC shell has always
  * printed them. Shared by both hosts: the checks only read the project and the
  * workflow state dir the host selected.
  */
 function deliverableWarnings({ directory, stateDir, role, agentId, featureSlug, lastMessage, spawnMode }) {
+  const hb = parseHandback(lastMessage);
+  const nonDoneExempt = (role === "scout" || role === "architect") && Boolean(hb && NON_DONE_RESULTS.has(hb.result));
   // B6: a Scout spawned in Exploration Mode returns questions; CONTEXT.md is the Synthesis deliverable.
   // No mode label (or any other mode) keeps the CONTEXT.md checks.
   const exploring = role === "scout" && spawnMode === "exploration";
-  // B7: in planning modes the Architect returns the draft plan in its message; Master writes plan.md after Gate 2.
-  const draftPlan = role === "architect" && (spawnMode === "planning" || spawnMode === "planning-revision");
+  // B7 / OPT-02: in planning and lite modes the Architect returns the draft in its message; Master writes plan.md after gate approval.
+  const draftPlan = role === "architect" && (spawnMode === "planning" || spawnMode === "planning-revision" || spawnMode === "lite");
+  const testcases = role === "architect" && spawnMode === "testcases";
 
   // 2. Collect missing deliverables from file-based checks
   const warnings = [];
-  const expected = exploring || draftPlan ? null : ROLE_DELIVERABLES[role];
+  const expected = exploring || draftPlan || testcases || nonDoneExempt ? null : ROLE_DELIVERABLES[role];
 
   if (expected?.files) {
     for (const glob of expected.files) {
+      const targetGlob = role === "scout" && featureSlug && glob === "history/*/CONTEXT.md"
+        ? `history/${featureSlug}/CONTEXT.md`
+        : glob;
       const baseDir = getArtifactsDir(directory);
-      const parts = glob.split("/");
+      const parts = targetGlob.split("/");
       let checkPath = baseDir;
       let found = false;
 
@@ -456,13 +559,19 @@ function deliverableWarnings({ directory, stateDir, role, agentId, featureSlug, 
       }
 
       if (!found) {
-        warnings.push(`Missing expected deliverable: ${glob}`);
+        warnings.push(`Missing expected deliverable: ${targetGlob}`);
       }
     }
   }
 
   // 3. Detailed deliverable verification
-  if (draftPlan && !hasFinalMessage({ lastMessage })) {
+  if (nonDoneExempt) {
+    // Non-DONE results (BLOCKED, REOPEN_REQUEST, DEPENDENCY_REQUEST) on scout/architect are exempt from file deliverables.
+  } else if (testcases) {
+    if (!hasTestcasesFile(directory)) {
+      warnings.push("Missing expected deliverable: plans/testcases-*.md");
+    }
+  } else if (draftPlan && !hasFinalMessage({ lastMessage })) {
     warnings.push("Deliverable check failed: draft plan in the final message (NOT FOUND)");
   } else if (!exploring && !draftPlan) {
     const verification = verifyDeliverables(directory, role, agentId, featureSlug, { lastMessage, stateDir });
@@ -475,7 +584,7 @@ function deliverableWarnings({ directory, stateDir, role, agentId, featureSlug, 
 }
 
 /** Candidate and Counts of a Reviewer handback are checked against the stored bead record (facts only). */
-function recordHandbackFacts(stateDir, hb, host) {
+function recordHandbackFacts(stateDir, role, hb, host) {
   if (hb.disposition !== "Reviewer") return;
   const bead = hb.field("Bead");
   if (!bead) return;
@@ -486,16 +595,16 @@ function recordHandbackFacts(stateDir, hb, host) {
   const issues = [];
   if (cand && cand !== "unreported" && rec.candidate && cand !== rec.candidate) issues.push("candidate-mismatch");
   const m = counts && /P1=(\d+)\s+P2=(\d+)\s+P3=(\d+)/.exec(counts);
-  if (m) {
-    const seats = Object.values(rec.seats_returned || {});
-    const match = seats.some((r) => r.p1 === +m[1] && r.p2 === +m[2] && r.p3 === +m[3]);
-    if (seats.length && !match) issues.push("counts-mismatch");
+  const seatRec = rec.seats_returned?.[role];
+  if (m && seatRec) {
+    const match = seatRec.p1 === +m[1] && seatRec.p2 === +m[2] && seatRec.p3 === +m[3];
+    if (!match) issues.push("counts-mismatch");
   }
   if (!issues.length) return;
   updateReview(stateDir, bead, (r) => {
     r.facts = r.facts || [];
     for (const f of issues) r.facts.push({ fact: f, detail: counts || cand || "", at: new Date(host.now()).toISOString() });
-  });
+  }, host);
 }
 
 /**
@@ -518,6 +627,13 @@ function missingSeatVerdict(stateDir, role, hb) {
   ];
 }
 
+/** Elapsed duration in ms between an ISO `started_at` and `nowMs`, or null if unavailable. */
+function computeDurationMs(startedAt, nowMs) {
+  const startMs = typeof startedAt === "string" ? Date.parse(startedAt) : NaN;
+  if (!Number.isFinite(startMs) || !Number.isFinite(nowMs)) return null;
+  return Math.max(0, nowMs - startMs);
+}
+
 // --- CC: write before validation, exactly as the shell has always done -------
 
 async function handleCc(input, host) {
@@ -528,15 +644,33 @@ async function handleCc(input, host) {
   const role = detectRole(input);
   const agentId = input.agent_id ?? `${role}-${host.now()}`;
 
-  // 1. Update subagent tracking state
-  const tracking = readJson(trackingFile) || { agents: [] };
-  const agent = tracking.agents.find(a => a.id === agentId);
-  if (agent) {
-    agent.status = "stopped";
-    agent.stopped_at = new Date(host.now()).toISOString();
-    if (typeof input.agent_transcript_path === "string") agent.transcript_path = input.agent_transcript_path;
+  // 1. Update subagent tracking state (AUD-09: locked RMW, upsert if SubagentStart missed/raced)
+  withLock(join(stateDir, "subagent-tracking.lock"), () => {
+    const tracking = readJson(trackingFile) || { agents: [] };
+    if (!Array.isArray(tracking.agents)) tracking.agents = [];
+    const nowMs = host.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const agent = tracking.agents.find(a => a.id === agentId);
+    if (agent) {
+      agent.status = "stopped";
+      agent.stopped_at = nowIso;
+      const durationMs = computeDurationMs(agent.started_at, nowMs);
+      if (durationMs !== null) agent.duration_ms = durationMs;
+      if (typeof input.agent_transcript_path === "string") agent.transcript_path = input.agent_transcript_path;
+    } else {
+      const entry = {
+        id: agentId,
+        role,
+        started_at: nowIso,
+        status: "stopped",
+        stopped_at: nowIso,
+        duration_ms: 0,
+      };
+      if (typeof input.agent_transcript_path === "string") entry.transcript_path = input.agent_transcript_path;
+      tracking.agents.push(entry);
+    }
     writeJsonAtomic(trackingFile, tracking, host);
-  }
+  }, { now: host?.now, tries: 25, waitMs: 15 });
 
   // Loop guard: already continuing because of a stop hook → never block again.
   if (input.stop_hook_active === true) return null;
@@ -573,7 +707,7 @@ async function handleCc(input, host) {
     // (recordHandbackFacts), never a block — unchanged behavior.
     warnings.push(...validateHandback(input.last_assistant_message, role, mode, null).problems);
     if (hb) {
-      try { recordHandbackFacts(stateDir, hb, host); } catch { /* facts are best effort */ }
+      try { recordHandbackFacts(stateDir, role, hb, host); } catch { /* facts are best effort */ }
       try { warnings.push(...missingSeatVerdict(stateDir, role, hb)); } catch { /* best effort */ }
     }
   }
@@ -702,13 +836,6 @@ async function handlePi(input, host) {
   const key = assignmentKey(identity, agentId);
   const generation = generationOf(identity);
 
-  const trackingFile = join(stateDir, "subagent-tracking.json");
-  const tracking = readJson(trackingFile) || { agents: [] };
-  if (!Array.isArray(tracking.agents)) tracking.agents = [];
-  const handbacks = tracking.handbacks && typeof tracking.handbacks === "object" && !Array.isArray(tracking.handbacks)
-    ? tracking.handbacks
-    : {};
-
   const mode = spawnModeOf(input, identity, host);
   const binding = bindingOf(input, identity);
   const verdict = validateHandback(input.last_assistant_message, role, mode, binding);
@@ -724,42 +851,60 @@ async function handlePi(input, host) {
   });
   if (session.mode === "mr.beads" && !HANDBACK_EXEMPT.has(role)) warnings.push(...verdict.problems);
 
-  // A stored record of another generation is not a prior attempt (review P1-2).
-  const stored = handbacks[key] ?? null;
-  const prior = stored && (stored.generation ?? 0) === generation ? stored : null;
-  const at = new Date(host.now()).toISOString();
-  const attempt = (prior?.attempts ?? 0) + 1;
+  const trackingFile = join(stateDir, "subagent-tracking.json");
+  const nowMs = host.now();
+  const at = new Date(nowMs).toISOString();
+  let attempt = 1;
+  let account = "stopped";
 
-  let account;
-  if (prior?.state === "blocked") account = "blocked"; // terminal: never a third run, never acceptance
-  else if (warnings.length === 0) account = "stopped";
-  else if (attempt < PI_MAX_ATTEMPTS) account = "pending-correction";
-  else account = "blocked";
+  withLeaseSync(stateDir, () => {
+    withLock(join(stateDir, "subagent-tracking.lock"), () => {
+      const tracking = readJson(trackingFile) || { agents: [] };
+      if (!Array.isArray(tracking.agents)) tracking.agents = [];
+      const handbacks = tracking.handbacks && typeof tracking.handbacks === "object" && !Array.isArray(tracking.handbacks)
+        ? tracking.handbacks
+        : {};
 
-  handbacks[key] = {
-    state: account,
-    attempts: attempt,
-    problems: warnings,
-    role,
-    mode,
-    bead: binding?.bead ?? verdict.fields.Bead ?? null,
-    round: binding?.round ?? verdict.fields.Round ?? null,
-    generation,
-    at,
-  };
-  tracking.handbacks = handbacks;
+      // A stored record of another generation is not a prior attempt (review P1-2).
+      const stored = handbacks[key] ?? null;
+      const prior = stored && (stored.generation ?? 0) === generation ? stored : null;
+      attempt = (prior?.attempts ?? 0) + 1;
 
-  // Accounting: the entry is marked stopped only for a valid result (or its
-  // correction); a rejected first handback leaves it pending, never stopped.
-  const entry = trackingRow(tracking.agents, agentId, identity);
-  if (entry && account === "stopped") {
-    entry.status = "stopped";
-    entry.stopped_at = at;
-  } else if (entry && account === "blocked") {
-    entry.status = "blocked";
-    entry.blocked_at = at;
-  }
-  writeJsonAtomic(trackingFile, tracking, host);
+      if (prior?.state === "blocked") account = "blocked"; // terminal: never a third run, never acceptance
+      else if (warnings.length === 0) account = "stopped";
+      else if (attempt < PI_MAX_ATTEMPTS) account = "pending-correction";
+      else account = "blocked";
+
+      handbacks[key] = {
+        state: account,
+        attempts: attempt,
+        problems: warnings,
+        role,
+        mode,
+        bead: binding?.bead ?? verdict.fields.Bead ?? null,
+        round: binding?.round ?? verdict.fields.Round ?? null,
+        generation,
+        at,
+      };
+      tracking.handbacks = handbacks;
+
+      // Accounting: the entry is marked stopped only for a valid result (or its
+      // correction); a rejected first handback leaves it pending, never stopped.
+      const entry = trackingRow(tracking.agents, agentId, identity);
+      if (entry && account === "stopped") {
+        entry.status = "stopped";
+        entry.stopped_at = at;
+        const durationMs = computeDurationMs(entry.started_at, nowMs);
+        if (durationMs !== null) entry.duration_ms = durationMs;
+      } else if (entry && account === "blocked") {
+        entry.status = "blocked";
+        entry.blocked_at = at;
+        const durationMs = computeDurationMs(entry.started_at, nowMs);
+        if (durationMs !== null) entry.duration_ms = durationMs;
+      }
+      writeJsonAtomic(trackingFile, tracking, host);
+    }, { now: host?.now, tries: 25, waitMs: 15 });
+  }, { pid: host?.pid });
 
   return {
     account,

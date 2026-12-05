@@ -40,7 +40,7 @@
 import { readdirSync, readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { buildHookOutput, readJson, writeJsonAtomic, getQuietLevel, isRegularFile } from "../helpers.mjs";
-import { getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
+import { getSystemRoot, getProjectStateRoot } from "../state-tools/resolve-state-dir.mjs";
 import { isWorkflowRoot, workflowSelection } from "./workflow.mjs";
 
 const HOOK_EVENT = "UserPromptSubmit";
@@ -325,8 +325,15 @@ export async function handle(input, host) {
   if (pi && !isWorkflowRoot(data, host)) return buildHookOutput(HOOK_EVENT, null);
 
   // P1-1: one selector. An incomplete or contradictory identity selects nothing.
-  // R2-P1-3: the prompt hooks keep the old CC project-level store (no `sessions/<id>`).
-  const selection = workflowSelection(data, host, { ccDir: data?.cwd ?? data?.directory ?? host.projectDir, ccState: "project" });
+  // AUD-01: when CC supplies session_id, scope injected-skills.json & session.json under
+  // sessions/<session_id>/ (falling back to project root only when session_id is absent).
+  const env = host?.env ?? {};
+  const ccSessionId = data?.session_id || data?.sessionId || env.CLAUDE_SESSION_ID || null;
+  const selection = workflowSelection(data, host, {
+    ccDir: data?.cwd ?? data?.directory ?? host.projectDir,
+    ccSessionId,
+    ccState: "session",
+  });
   if (!selection.ok) return buildHookOutput(HOOK_EVENT, null);
   const prompt = data ? promptOf(data) : (typeof input === "string" ? input : "");
   const cwd = selection.dir;
@@ -384,8 +391,14 @@ export async function handle(input, host) {
     return buildHookOutput(HOOK_EVENT, null);
   }
 
-  // Feedback-based suppression: skip skills with too much negative feedback
-  const feedback = stateDir ? loadSkillFeedback(stateDir) : {};
+  // Feedback-based suppression: skip skills with too much negative feedback.
+  // post-tool-verifier writes skill-feedback.json at projectStateRoot, so fall back
+  // there when session-scoped stateDir has none.
+  let feedback = stateDir ? loadSkillFeedback(stateDir) : {};
+  if (!pi && Object.keys(feedback).length === 0) {
+    const projectRoot = getProjectStateRoot(cwd, host);
+    if (projectRoot !== stateDir) feedback = loadSkillFeedback(projectRoot);
+  }
   const unsuppressed = newSkills.filter(s => !isSkillSuppressed(feedback, s.name, host.now()));
 
   if (unsuppressed.length === 0) {

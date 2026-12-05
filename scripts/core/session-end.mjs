@@ -43,7 +43,8 @@ export { isWorkflowRoot };
 
 // A session that ends inside one of these phases stays `active` so it is resumable.
 const CRITICAL_PHASES = new Set([
-  "phase_5_execution", "phase_6_review", "phase_6_5_full_review", "fast_execution", "fast_turbo",
+  "phase_5_execution", "phase_6_review", "phase_6_5_full_review",
+  "fast_scout", "fast_execution", "fast_turbo",
 ]);
 
 // Roles that own the workflow (C1) live in ./workflow.mjs: a peer marker wins
@@ -72,6 +73,7 @@ export async function handle(input, host) {
   const pi = host?.kind === "pi";
   let directory;
   let stateDir;
+  let projectRoot = null;
   if (pi) {
     const selection = workflowSelection(input, host);
     if (!selection.ok || !selection.stateDir || !selection.isRoot) return null;
@@ -80,7 +82,9 @@ export async function handle(input, host) {
   } else {
     // CC keeps the old resolver and the old payload fallback byte for byte.
     directory = input.cwd || host.projectDir;
-    stateDir = resolveStateDir(directory, input, host).stateDir;
+    const resolved = resolveStateDir(directory, input, host);
+    stateDir = resolved.stateDir;
+    projectRoot = resolved.projectRoot;
   }
   const sessionFile = join(stateDir, "session.json");
 
@@ -108,6 +112,20 @@ export async function handle(input, host) {
 
   // Write updated state
   writeJsonAtomic(sessionFile, session, host);
+
+  // AUD-01: Mirror-deactivate any matching project-root session.json on CC so
+  // stale root files can never cause ghost [MODE CONFLICT]s.
+  if (!pi && !session.active && projectRoot && projectRoot !== stateDir) {
+    const rootSessionFile = join(projectRoot, "session.json");
+    const rootSession = readJson(rootSessionFile);
+    if (rootSession && rootSession.active && (!session.mode || !rootSession.mode || rootSession.mode === session.mode)) {
+      rootSession.active = false;
+      rootSession.session_ended_at = now;
+      rootSession.last_checked_at = now;
+      rootSession.deactivated_reason = "session_ended";
+      writeJsonAtomic(rootSessionFile, rootSession, host);
+    }
+  }
 
   // Clean up transient state files (no value across sessions)
   const errorFile = join(stateDir, "last-tool-error.json");

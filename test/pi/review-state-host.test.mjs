@@ -141,3 +141,24 @@ test("evaluateDoneGate: the pi gate reports its git evidence and still verifies 
     ws.cleanup();
   }
 });
+
+test("computeCandidate: directory-rooted globs expand identically on pi and CC (AUD-07)", async () => {
+  const ws = scratch();
+  try {
+    const auth = join(ws.project, "src", "auth");
+    mkdirSync(auth, { recursive: true });
+    writeFileSync(join(auth, "jwt.ts"), "export const jwt = 1;\n");
+    writeFileSync(join(auth, "readme.md"), "ignore me\n");
+    const rec = { reservations: [{ agent_id: "w1", mode: "exclusive", paths: ["src/auth/*.ts"] }], writes: [] };
+    const pi = piHost({ projectDir: ws.project, env: { PATH: process.env.PATH }, now: () => FROZEN });
+    pi.exec = async () => ({ code: 0, stdout: "false\n", stderr: "" });
+    const viaPi = await computeCandidate(ws.project, rec, { host: pi, now: () => FROZEN });
+    const viaCc = computeCandidate(ws.project, rec, {});
+    assert.equal(viaPi.candidate, viaCc.candidate, "pi and CC produce identical glob candidate hash");
+    assert.ok("src/auth/jwt.ts" in viaPi.manifest, "matching .ts file included");
+    assert.ok(!("src/auth/readme.md" in viaPi.manifest), "non-matching .md file excluded");
+    assert.equal(viaPi.manifest_source, "walk", "manifest_source recorded");
+  } finally {
+    ws.cleanup();
+  }
+});

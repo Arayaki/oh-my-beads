@@ -669,11 +669,12 @@ test("review round 3 P2: the CC head reader keeps the partial 64 KiB tail line, 
   const transcript = join(ws.root, "agent-64k.jsonl");
   writeFileSync(transcript, head + "x".repeat(64));
 
-  const read = readTranscriptHead(transcript);
+  const read = readTranscriptHead(transcript, { maxBytes: 65536 });
   assert.equal(read.bytes, 65536);
   assert.equal(read.truncated, true);
   assert.deepEqual(read.lines, head.split("\n"), "the tail line is kept exactly as the old reader's split()");
   assert.equal(read.lines.length, 5);
+  assert.equal(readTranscriptHead(transcript).truncated, false, "default 256 KiB head reads >64 KiB without truncation");
 
   const exploring = runCcShell("subagent-stop.mjs", {
     cwd: ws.project,
@@ -684,4 +685,156 @@ test("review round 3 P2: the CC head reader keeps the partial 64 KiB tail line, 
   }, { cwd: ws.project, ombHome: ws.ombHome });
   assert.equal(exploring.status, 0);
   assert.equal(exploring.stdout, "", "the MODE label on the boundary line is still read: no CONTEXT.md is required");
+});
+
+test("OPT-02: pi architect with spawnMode 'lite' stops cleanly without plan.md; decomposition still requires plan.md", async () => {
+  const HB_ARCH_OK = [
+    "Lite draft complete.",
+    "HANDBACK: Architect DONE",
+    "Feature: f",
+    "Problem: small change",
+    "Ownership-Lifecycle-Failure: worker owns edits",
+    "Alternatives: none",
+    "Recommendation: proceed",
+    "Strongest-Counterargument: none",
+    "Reversal-Conditions: scope expands",
+    "Beads-Proposed: 2",
+    "Is-Final-Phase: true",
+  ].join("\n");
+
+  const { ws, host } = piWorkspace();
+  const lite = await handle(piEvent(ws, {
+    agent_id: "run-1",
+    agent_type: "oh-my-beads:architect",
+    last_assistant_message: HB_ARCH_OK,
+    workflow: PI_PEER(ws, { role: "architect", spawnMode: "lite" }),
+  }), host);
+  assert.equal(lite.account, "stopped", "MODE: lite exempts plan.md on disk");
+  assert.deepEqual(lite.warnings, []);
+  assert.equal(lite.handback.mode, "lite");
+
+  const { ws: ws2, host: host2 } = piWorkspace();
+  const decomp = await handle(piEvent(ws2, {
+    agent_id: "run-1",
+    agent_type: "oh-my-beads:architect",
+    last_assistant_message: HB_ARCH_OK,
+    workflow: PI_PEER(ws2, { role: "architect", spawnMode: "decomposition" }),
+  }), host2);
+  assert.equal(decomp.account, "pending-correction", "decomposition still demands plan.md");
+  assert.ok(decomp.warnings.some((w) => w.includes("plan")), decomp.warnings.join(" | "));
+});
+
+test("AUD-18: subagent-stop validates test-engineer deliverables and handback", async () => {
+  const HB_TE_OK = [
+    "Tests added.",
+    "HANDBACK: TestEngineer DONE",
+    "Feature: f",
+    "Bead: bd-9",
+    "Commands:",
+    "- node --test tests/auth.test.ts => exit 0",
+    "Coverage: auth login & token refresh",
+    "Gaps: none",
+  ].join("\n");
+
+  const HB_TE_BLOCKED = [
+    "Blocked on fixture.",
+    "HANDBACK: TestEngineer BLOCKED",
+    "Missing: auth test fixture",
+    "Evidence: tests/fixtures missing",
+    "Decision-Needed: add fixture",
+  ].join("\n");
+
+  // 1. No test file modifications recorded -> pending-correction
+  const { ws, host, stateDir } = piWorkspace();
+  const noMods = await handle(piEvent(ws, {
+    agent_id: "te-1",
+    agent_type: "oh-my-beads:test-engineer",
+    last_assistant_message: HB_TE_OK,
+    workflow: PI_PEER(ws, { role: "test-engineer", peerId: "te-p1" }),
+  }), host);
+  assert.equal(noMods.account, "pending-correction", "missing test file modification blocks DONE");
+  assert.ok(noMods.warnings.some((w) => w.includes("test file modifications")), noMods.warnings.join(" | "));
+
+  // 2. Non-test file only in tool-tracking.json still fails test-engineer deliverable check
+  writeJson(stateDir, "tool-tracking.json", { files_modified: ["src/auth.ts"] });
+  const srcOnly = await handle(piEvent(ws, {
+    agent_id: "te-2",
+    agent_type: "oh-my-beads:test-engineer",
+    last_assistant_message: HB_TE_OK,
+    workflow: PI_PEER(ws, { role: "test-engineer", peerId: "te-p2" }),
+  }), host);
+  assert.equal(srcOnly.account, "pending-correction", "non-test file does not satisfy test-engineer deliverable");
+
+  // 3. Test file recorded in tool-tracking.json + valid handback -> stopped with 0 warnings
+  writeJson(stateDir, "tool-tracking.json", { files_modified: ["tests/auth.test.ts"] });
+  const ok = await handle(piEvent(ws, {
+    agent_id: "te-3",
+    agent_type: "oh-my-beads:test-engineer",
+    last_assistant_message: HB_TE_OK,
+    workflow: PI_PEER(ws, { role: "test-engineer", peerId: "te-p3" }),
+  }), host);
+  assert.equal(ok.account, "stopped");
+  assert.deepEqual(ok.warnings, []);
+  assert.equal(ok.handback.valid, true);
+  assert.equal(ok.handback.disposition, "TestEngineer");
+
+  // 4. BLOCKED handback is exempt from test file modification check
+  const { ws: ws2, host: host2 } = piWorkspace();
+  const blocked = await handle(piEvent(ws2, {
+    agent_id: "te-4",
+    agent_type: "oh-my-beads:test-engineer",
+    last_assistant_message: HB_TE_BLOCKED,
+    workflow: PI_PEER(ws2, { role: "test-engineer", peerId: "te-p4" }),
+  }), host2);
+  assert.equal(blocked.account, "stopped");
+  assert.deepEqual(blocked.warnings, []);
+});
+
+test("OPT-08: subagent-stop records duration_ms from injected host.now() on CC and pi", async () => {
+  const startMs = Date.parse("2026-12-05T00:00:00.000Z");
+  const stopMs = startMs + 12_500;
+
+  // CC branch
+  const wsCc = workspace();
+  const hostCc = ccHostFor(wsCc, { now: () => stopMs });
+  const dirCc = ccStateDir(wsCc, hostCc);
+  writeJson(dirCc, "subagent-tracking.json", {
+    agents: [{
+      id: "w-dur-1",
+      role: "worker",
+      model: "sonnet",
+      started_at: new Date(startMs).toISOString(),
+      status: "running",
+    }],
+  });
+  await handle({ cwd: wsCc.project, agent_id: "w-dur-1", agent_type: "oh-my-beads:worker" }, hostCc);
+  const trackedCc = readJsonFile(join(dirCc, "subagent-tracking.json"));
+  assert.equal(trackedCc.agents[0].status, "stopped");
+  assert.equal(trackedCc.agents[0].duration_ms, 12500);
+
+  // pi branch
+  const wsPi = workspace();
+  const hostPi = piHostFor(wsPi, { now: () => stopMs });
+  const dirPi = piStateDir(wsPi, hostPi);
+  writeJson(dirPi, "session.json", { active: true, mode: "mr.beads", feature_slug: "f" });
+  writeJson(dirPi, "subagent-tracking.json", {
+    agents: [{
+      id: "r-dur-1",
+      role: "reviewer",
+      model: "sonnet",
+      started_at: new Date(startMs).toISOString(),
+      status: "running",
+      workflow: { workflow_id: PI_WORKFLOW_ID, peer_id: "peer-dur-1", generation: 1 },
+    }],
+  });
+  const resPi = await handle(piEvent(wsPi, {
+    agent_id: "r-dur-1",
+    agent_type: "oh-my-beads:reviewer",
+    last_assistant_message: HB_REVIEW_OK,
+    binding: BINDING,
+    workflow: PI_PEER(wsPi, { role: "reviewer", peerId: "peer-dur-1", generation: 1, spawnMode: "review" }),
+  }), hostPi);
+  assert.equal(resPi.account, "stopped");
+  const trackedPi = readJsonFile(join(dirPi, "subagent-tracking.json"));
+  assert.equal(trackedPi.agents[0].duration_ms, 12500);
 });

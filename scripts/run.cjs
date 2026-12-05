@@ -57,7 +57,7 @@ try {
     timeout: 60_000,
   });
 } catch (err) {
-  // Propagate exit code but never block Claude Code hooks
-  const code = err.status ?? 0;
+  // Propagate exit code; exit non-zero on signal kills or spawn failures so onFailure: "block" triggers
+  const code = err.status ?? (err.signal ? 128 : 1);
   process.exit(code);
 }

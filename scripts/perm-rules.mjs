@@ -22,11 +22,19 @@
 import { readFileSync, readdirSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
+import { isRegularFile } from "./helpers.mjs";
 
-const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; } }; // Claude Code reads a file with a BOM
+const readJson = (p) => {
+  try {
+    if (!isRegularFile(p)) return null;
+    return JSON.parse(readFileSync(p, "utf8").replace(/^\uFEFF/, ""));
+  } catch { return null; }
+}; // Claude Code reads a file with a BOM
 
-export function settingsFiles(projectDir) {
-  const cfg = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+export function settingsFiles(projectDir, host) {
+  const env = host?.env ?? process.env;
+  const home = host?.homeDir ?? homedir();
+  const cfg = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
   const files = [join(cfg, "settings.json")];
   if (projectDir) files.push(join(projectDir, ".claude", "settings.json"), join(projectDir, ".claude", "settings.local.json"));
   files.push("/etc/claude-code/managed-settings.json", "/Library/Application Support/ClaudeCode/managed-settings.json");
@@ -36,8 +44,16 @@ export function settingsFiles(projectDir) {
   return files;
 }
 
-/** @returns {{deny: {rule:string, pattern:string|null, file:string}[], ask: {rule:string, pattern:string|null, file:string}[]}} pattern null = the whole tool */
-export function bashRules(projectDir, files = settingsFiles(projectDir)) {
+function resolveFilesAndOpts(projectDir, filesOrOpts, maybeOpts) {
+  if (Array.isArray(filesOrOpts)) return { files: filesOrOpts, opts: maybeOpts || {} };
+  const opts = (filesOrOpts && typeof filesOrOpts === "object") ? filesOrOpts : (maybeOpts || {});
+  return { files: settingsFiles(projectDir, opts.host), opts };
+}
+
+/** @returns {{deny: {rule:string, tool:string, pattern:string|null, file:string}[], ask: {rule:string, tool:string, pattern:string|null, file:string}[]}} pattern null = the whole tool */
+export function bashRules(projectDir, filesOrOpts, maybeOpts) {
+  const { files, opts } = resolveFilesAndOpts(projectDir, filesOrOpts, maybeOpts);
+  const targetTool = opts.toolName || "Bash";
   const out = { deny: [], ask: [] };
   for (const file of files) {
     const perm = readJson(file)?.permissions;
@@ -47,7 +63,9 @@ export function bashRules(projectDir, files = settingsFiles(projectDir)) {
       for (const r of perm[kind]) {
         if (typeof r !== "string") continue;
         const m = /^(Bash|Monitor)(?:\((.*)\))?$/s.exec(r.trim());
-        if (m) out[kind].push({ rule: r.trim(), pattern: m[2] === undefined || m[2] === "*" ? null : m[2], file });
+        if (m && m[1] === targetTool) {
+          out[kind].push({ rule: r.trim(), tool: m[1], pattern: m[2] === undefined || m[2] === "*" ? null : m[2], file });
+        }
       }
     }
   }
@@ -76,31 +94,162 @@ export function matchBashPattern(pattern, text) {
 
 const SEP = new Set(["&", "|", ";", "\n", "(", ")", "{", "}"]);
 
-/** True when any settings file has a Bash deny or ask rule. */
-export function hasBashRules(projectDir, files) {
-  const r = bashRules(projectDir, files);
+/** True when any settings file has a deny or ask rule for the target shell tool. */
+export function hasBashRules(projectDir, filesOrOpts, maybeOpts) {
+  const r = bashRules(projectDir, filesOrOpts, maybeOpts);
   return r.deny.length + r.ask.length > 0;
 }
 
+/** Extract bodies of `$(...)` (with balanced nested parens) and `` `...` `` (skipping single-quoted strings). */
+function extractSubstitutions(cmd) {
+  const subs = [];
+  let q = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (q === "'") {
+      if (c === "'") q = null;
+      continue;
+    }
+    if (q === "$'") {
+      if (c === "\\" && i + 1 < cmd.length) { i++; continue; }
+      if (c === "'") q = null;
+      continue;
+    }
+    if (c === "\\") { i++; continue; }
+    if (q === null && c === "$" && cmd[i + 1] === "'") { q = "$'"; i++; continue; }
+    if (q === null && (c === "'" || c === '"')) { q = c; continue; }
+    if (q === '"' && c === '"') { q = null; continue; }
+    if (c === "$" && cmd[i + 1] === "(") {
+      let parens = 1;
+      let iq = null;
+      let j = i + 2;
+      for (; j < cmd.length && parens > 0; j++) {
+        const ch = cmd[j];
+        if (iq === "'") {
+          if (ch === "'") iq = null;
+          continue;
+        }
+        if (iq === "$'") {
+          if (ch === "\\" && j + 1 < cmd.length) { j++; continue; }
+          if (ch === "'") iq = null;
+          continue;
+        }
+        if (ch === "\\") { j++; continue; }
+        if (iq === null && ch === "$" && cmd[j + 1] === "'") { iq = "$'"; j++; continue; }
+        if (iq === null && (ch === "'" || ch === '"')) { iq = ch; continue; }
+        if (iq === '"' && ch === '"') { iq = null; continue; }
+        if (iq === null) {
+          if (ch === "(") parens++;
+          else if (ch === ")") parens--;
+        }
+      }
+      if (parens === 0) {
+        subs.push(cmd.slice(i + 2, j - 1));
+        i = j - 1;
+      }
+      continue;
+    }
+    if (c === "`") {
+      let j = i + 1;
+      let raw = "";
+      for (; j < cmd.length; j++) {
+        const ch = cmd[j];
+        if (ch === "\\" && j + 1 < cmd.length) {
+          const nxt = cmd[j + 1];
+          if (nxt === "$" || nxt === "`" || nxt === "\\" || (q === '"' && nxt === '"')) raw += nxt;
+          else raw += ch + nxt;
+          j++;
+          continue;
+        }
+        if (ch === "`") break;
+        raw += ch;
+      }
+      if (j < cmd.length && cmd[j] === "`") {
+        subs.push(raw);
+        i = j;
+      }
+    }
+  }
+  return subs;
+}
+
 /** Split on unquoted separators; return the pieces plus the bodies of `$(...)` and backticks (also inside double quotes). */
-function pieces(cmd, depth = 0) {
+function pieces(cmd, depth = 0, limit = Infinity) {
   const out = [];
   let cur = "", q = null;
   const flush = () => { if (cur.trim()) out.push(cur.trim()); cur = ""; };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
+    if (q === "$'") {
+      if (c === "\\" && i + 1 < cmd.length) { cur += c + cmd[++i]; continue; }
+      if (c === "'") q = null;
+      cur += c;
+      continue;
+    }
     if (c === "\\" && q !== "'") { cur += c + (cmd[i + 1] ?? ""); i++; continue; }
     if (q) { if (c === q) q = null; cur += c; continue; } // substitutions inside double quotes are read below
+    if (c === "$" && cmd[i + 1] === "'") { q = "$'"; cur += "$'"; i++; continue; }
     if (c === "'" || c === '"') { q = c; cur += c; continue; }
     if (c === "&" && (cmd[i - 1] === ">" || cmd[i - 1] === "<" || cmd[i + 1] === ">")) { cur += c; continue; } // `2>&1`, `>&2`, `&>file` are redirections
-    if (SEP.has(c)) { flush(); continue; }
+    if (SEP.has(c)) {
+      flush();
+      if (out.length > limit) return out;
+      continue;
+    }
     cur += c;
   }
   flush();
-  if (depth < 4 && cmd.includes("$(") || cmd.includes("`")) {
-    for (const m of cmd.matchAll(/\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)|`([^`]*)`/g)) out.push(...pieces(m[1] ?? m[2], depth + 1));
+  if (out.length > limit) return out;
+  if (depth < 4 && (cmd.includes("$(") || cmd.includes("`"))) {
+    for (const sub of extractSubstitutions(cmd)) {
+      if (out.length > limit) break;
+      out.push(...pieces(sub, depth + 1, limit - out.length));
+    }
   }
   return out;
+}
+
+const ANSI_C_SIMPLE = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+
+/** Decode one ANSI-C `$'...'` segment starting at index `start` (the char after `$'`). Returns `{ text, nextIndex }`. */
+function decodeAnsiC(piece, start) {
+  let text = "";
+  let i = start;
+  while (i < piece.length) {
+    const c = piece[i];
+    if (c === "'") return { text, nextIndex: i };
+    if (c === "\\" && i + 1 < piece.length) {
+      const nxt = piece[i + 1];
+      if (nxt in ANSI_C_SIMPLE) { text += ANSI_C_SIMPLE[nxt]; i += 2; continue; }
+      if (nxt === "x") {
+        const m = /^[0-9a-fA-F]{1,2}/.exec(piece.slice(i + 2));
+        if (m) { text += String.fromCharCode(parseInt(m[0], 16)); i += 2 + m[0].length; continue; }
+      }
+      if (nxt === "u" || nxt === "U") {
+        const max = nxt === "u" ? 4 : 8;
+        const m = new RegExp(`^[0-9a-fA-F]{1,${max}}`).exec(piece.slice(i + 2));
+        if (m) {
+          const cp = parseInt(m[0], 16);
+          if (cp <= 0x10ffff) { text += String.fromCodePoint(cp); i += 2 + m[0].length; continue; }
+        }
+      }
+      if (nxt >= "0" && nxt <= "7") {
+        const m = /^[0-7]{1,3}/.exec(piece.slice(i + 1));
+        if (m) { text += String.fromCharCode(parseInt(m[0], 8) & 0xff); i += 1 + m[0].length; continue; }
+      }
+      if (nxt === "c" && i + 2 < piece.length) {
+        text += String.fromCharCode(piece[i + 2].toUpperCase().charCodeAt(0) ^ 64);
+        i += 3;
+        continue;
+      }
+      text += "\\" + nxt;
+      i += 2;
+      continue;
+    }
+    text += c;
+    i++;
+  }
+  return { text, nextIndex: i };
 }
 
 /** The words of one piece the way the shell sees them: quotes and backslashes removed, any whitespace (space, tab) a separator. `ec""ho`, `"echo"`, `\echo` are `echo`. */
@@ -116,8 +265,13 @@ function words(piece) {
       continue;
     }
     if (c === "\\") { if (i + 1 < piece.length) { cur = (cur ?? "") + piece[++i]; } continue; }
+    if (c === "$" && piece[i + 1] === "'") {
+      const dec = decodeAnsiC(piece, i + 2);
+      cur = (cur ?? "") + dec.text;
+      i = dec.nextIndex;
+      continue;
+    }
     if (c === "'" || c === '"') { q = c; cur ??= ""; continue; }
-    if (c === "$" && piece[i + 1] === "'") continue; // $'..' : the shell runs what is inside
     if (c === " " || c === "\t" || c === "\n" || c === "\r") { if (cur !== null) out.push(cur); cur = null; continue; }
     cur = (cur ?? "") + c;
   }
@@ -133,13 +287,16 @@ const WRAPPER_OPTS = {
   env: new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]), sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "--user", "--group", "--host", "--prompt", "--chdir"]),
   doas: new Set(["-u", "-C"]), exec: new Set(["-a"]), time: new Set(["-f", "-o", "--format", "--output"]), command: new Set(), builtin: new Set(), noglob: new Set(),
   nice: new Set(["-n", "--adjustment"]), nohup: new Set(), stdbuf: new Set(["-i", "-o", "-e"]), timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
-  setsid: new Set(), ionice: new Set(["-c", "-n", "-p", "-P", "-u"]), xargs: new Set(),
+  setsid: new Set(), ionice: new Set(["-c", "-n", "-p", "-P", "-u"]),
+  xargs: new Set(["-n", "-I", "-L", "-P", "-s", "-E", "-d", "-a", "--max-args", "--replace", "--max-lines", "--max-procs", "--max-chars", "--eof", "--delimiter", "--arg-file"]),
 };
+const SHELL_WRAPPERS = new Set(["sh", "bash", "dash", "zsh"]);
+const SHELL_VALUE_OPTS = new Set(["-o", "+o"]);
 
 const envSplitWords = (v) => words(v.replace(/\\_/g, " "));
 
 /** Strip leading redirections, assignments, shell keywords, a directory on the command word and wrappers; every intermediate form is a candidate. */
-function forms(piece) {
+function forms(piece, innerCmds = null) {
   const out = new Set();
   let w = words(piece);
   const add = () => { if (w.length) out.add(w.join(" ")); };
@@ -150,6 +307,22 @@ function forms(piece) {
     if (REDIR.test(first)) { w = w.slice(/^[0-9]*(?:>>?|<<?<?|&>>?|>&|<&|<>)$/.test(first) ? 2 : 1); add(); continue; }
     if (SAFE_ENV.test(first) || KEYWORDS.has(first)) { w = w.slice(1); add(); continue; }
     if (first.includes("/") && !first.startsWith("-")) { w = [first.slice(first.lastIndexOf("/") + 1), ...w.slice(1)]; add(); continue; }
+    if (SHELL_WRAPPERS.has(first)) {
+      if (innerCmds) {
+        for (let k = 1; k < w.length; k++) {
+          const x = w[k];
+          if (x === "--") break;
+          if (SHELL_VALUE_OPTS.has(x)) { k++; continue; }
+          if (/^-[A-Za-z]*c$/.test(x)) {
+            if (w[k + 1] !== undefined) innerCmds.push(w[k + 1]);
+            break;
+          }
+          if ((x.startsWith("-") || x.startsWith("+")) && x.length > 1) continue;
+          break;
+        }
+      }
+      break;
+    }
     const opts = WRAPPER_OPTS[first];
     if (opts) {
       let k = 1;
@@ -185,26 +358,32 @@ function forms(piece) {
 /** Every text a rule is tried on: the whole command (raw and normalised), each sub-command, and each of those with wrappers stripped. No here-document stripping: a body line that looks like a command is tried too (a false match costs a prompt, a skipped one a leak). */
 export function candidates(command, limit = 5000) {
   const set = new Set([command.trim()]);
-  const variants = command.includes("\\\n") ? [command.replace(/\\\n/g, ""), command.replace(/\\\n/g, " ")] : [command];
+  const queue = (command.includes("\\\n") ? [command.replace(/\\\n/g, ""), command.replace(/\\\n/g, " ")] : [command])
+    .map((text) => ({ text, depth: 0 }));
   let n = 0;
-  for (const text of variants) {
-    for (const p of pieces(text)) {
+  for (let qi = 0; qi < queue.length; qi++) {
+    const { text, depth } = queue[qi];
+    for (const p of pieces(text, depth, limit - n + 1)) {
       if (++n > limit) return null; // too many pieces to check against the rules
       set.add(p);
-      for (const f of forms(p)) set.add(f);
+      const inner = depth < 4 ? [] : null;
+      for (const f of forms(p, inner)) set.add(f);
+      if (inner) {
+        for (const sub of inner) queue.push({ text: sub, depth: depth + 1 });
+      }
     }
   }
   return [...set].filter(Boolean);
 }
 
 /**
- * The user's rule that decides this Bash command: deny wins over ask (Claude Code's own order). A command with more than 5000 pieces is
+ * The user's rule that decides this shell command: deny wins over ask (Claude Code's own order). A command with more than 5000 pieces is
  * not read: with any rule present it is an `ask` (the answer is "I could not check it").
  * @returns {null | {decision:"deny"|"ask", rule:string, file:string}}
  */
-export function userBashVerdict(command, projectDir, files) {
-  const rules = bashRules(projectDir, files);
-  if (!rules.deny.length && !rules.ask.length) return null; // no Bash rule: nothing to parse
+export function userBashVerdict(command, projectDir, filesOrOpts, maybeOpts) {
+  const rules = bashRules(projectDir, filesOrOpts, maybeOpts);
+  if (!rules.deny.length && !rules.ask.length) return null; // no rule for this tool: nothing to parse
   const texts = candidates(command);
   if (texts === null) return { decision: "ask", rule: "(command too long to check against your rules)", file: "" };
   for (const kind of ["deny", "ask"]) {

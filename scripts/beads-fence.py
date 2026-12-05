@@ -56,9 +56,17 @@ def landlock_abi():
 
 def bwrap_argv(denies):
     argv = ["bwrap", "--dev-bind", "/", "/"]
+    seen = set()
     for d in denies:
-        if os.path.exists(d):  # a dir or a file; a missing path cannot be bind-mounted: nothing to protect until it exists
-            argv += ["--ro-bind", d, d]
+        # AUD-13: protect both the original path and its realpath so a symlinked target cannot leave the real path writable.
+        candidates = [d]
+        real = os.path.realpath(d)
+        if real != d:
+            candidates.append(real)
+        for p in candidates:
+            if p not in seen and os.path.exists(p):  # a dir or a file; a missing path cannot be bind-mounted: nothing to protect until it exists
+                seen.add(p)
+                argv += ["--ro-bind", p, p]
     return argv + ["--die-with-parent"]
 
 
@@ -86,6 +94,7 @@ class RS(ctypes.Structure):
 
 
 class PB(ctypes.Structure):
+    _layout_ = "ms"
     _pack_ = 1
     _fields_ = [("allowed", ctypes.c_uint64), ("fd", ctypes.c_int32)]
 
@@ -109,6 +118,12 @@ CHMOD_FAMILY = {
     # fchmod fchmodat fchownat fchown | fchmodat2 | setxattr lsetxattr fsetxattr removexattr lremovexattr fremovexattr | io_uring_setup setxattrat removexattrat
     AUDIT_AARCH64: [52, 53, 54, 55, 452, 5, 6, 7, 14, 15, 16, 425, 463, 466],
 }
+# AUD-13: Landlock ABI 1/2 (Linux 5.13-6.1) does not support LANDLOCK_ACCESS_FS_TRUNCATE, so block truncate/ftruncate via seccomp.
+TRUNCATE_FAMILY = {
+    # truncate ftruncate
+    AUDIT_X86_64: [76, 77],
+    AUDIT_AARCH64: [45, 46],
+}
 
 
 def machine_audit_arch():
@@ -116,15 +131,17 @@ def machine_audit_arch():
     return AUDIT_X86_64 if m == "x86_64" else AUDIT_AARCH64 if m in ("aarch64", "arm64") else None
 
 
-def deny_chmod_family():
+def deny_chmod_family(abi=None):
     """Install a seccomp filter: chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat, the setxattr and removexattr families (also setxattrat)
-    and io_uring_setup return EPERM. no_new_privs is set.
+    and io_uring_setup return EPERM; on Landlock ABI < 3 also truncate and ftruncate. no_new_privs is set.
     shortcut: x86-64 and arm64 only (a 32-bit or x32 process gets EPERM for every syscall); elsewhere (or when the kernel has no seccomp filter) the hook's own check (unreadable state = deny) is the guard.
     Cost: a fenced shell cannot `chmod +x` either, and `npm install` / `git checkout` of an executable file fail (use the Write tool and `git update-index --chmod=+x`); it cannot set extended attributes or ACLs (`cp -a`, `tar --xattrs`, `setfacl`, `rsync -X` fail); a program that needs io_uring falls back or fails."""
     arch = machine_audit_arch()
     if arch is None:
         return False
-    nrs = CHMOD_FAMILY[arch]
+    nrs = list(CHMOD_FAMILY[arch])
+    if abi is not None and abi < 3:
+        nrs.extend(TRUNCATE_FAMILY[arch])
     BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x06
     ALLOW, EPERM = 0x7FFF0000, 0x00050000 | 1
     # layout: arch check, load nr, [x32 check], one JEQ per call, ALLOW, EPERM. A match jumps to the last instruction.
@@ -148,7 +165,8 @@ def deny_chmod_family():
     arr = (SockFilter * len(prog))(*prog)
     fp = SockFprog(len(prog), arr)
     libc = ctypes.CDLL(None, use_errno=True)
-    libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        return False
     return libc.prctl(22, 2, ctypes.byref(fp), 0, 0) == 0  # PR_SET_SECCOMP, SECCOMP_MODE_FILTER
 
 
@@ -203,7 +221,9 @@ def landlock_exec(denies, cmd):
         sys.stderr.write("beads-fence: landlock_restrict_self failed (errno %d)\n" % ctypes.get_errno())
         sys.exit(126)
     os.close(fd)
-    deny_chmod_family()
+    if not deny_chmod_family(abi) and machine_audit_arch() is not None:
+        sys.stderr.write("beads-fence: seccomp filter installation failed (errno %d)\n" % ctypes.get_errno())
+        sys.exit(126)
     os.execvp(cmd[0], cmd)
 
 

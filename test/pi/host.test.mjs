@@ -37,10 +37,7 @@ import {
   buildSimpleOutput,
   buildStopBlockOutput,
   getQuietLevel,
-  hookOutput,
   printOutput,
-  simpleOutput,
-  stopBlockOutput,
   writeJsonAtomic,
 } from "../../scripts/helpers.mjs";
 import {
@@ -250,7 +247,7 @@ test("printOutput writes exactly the old bytes, once, with no trailing newline",
 test("golden: a real CC wrapper run serializes exactly as before", () => {
   const helpersUrl = pathToFileURL(join(repoRoot, "scripts", "helpers.mjs")).href;
   const run = (call) => {
-    const code = `import { ${call.name} } from ${JSON.stringify(helpersUrl)}; ${call.name}(${call.args.join(", ")});`;
+    const code = `import { ${call.name}, printOutput } from ${JSON.stringify(helpersUrl)}; printOutput(${call.name}(${call.args.join(", ")}));`;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, "");
@@ -258,36 +255,23 @@ test("golden: a real CC wrapper run serializes exactly as before", () => {
   };
 
   assert.equal(
-    run({ name: "hookOutput", args: ['"UserPromptSubmit"', '"ctx"', '"warn"'] }),
+    run({ name: "buildHookOutput", args: ['"UserPromptSubmit"', '"ctx"', '"warn"'] }),
     '{"continue":true,"systemMessage":"warn","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"ctx"}}',
   );
   assert.equal(
-    run({ name: "hookOutput", args: ['"Stop"'] }),
+    run({ name: "buildHookOutput", args: ['"Stop"'] }),
     '{"continue":true,"hookSpecificOutput":{"hookEventName":"Stop"}}',
   );
-  assert.equal(run({ name: "simpleOutput", args: ['"warn"'] }), '{"continue":true,"systemMessage":"warn"}');
-  assert.equal(run({ name: "stopBlockOutput", args: ['"nope"'] }), '{"decision":"block","reason":"nope"}');
+  assert.equal(run({ name: "buildSimpleOutput", args: ['"warn"'] }), '{"continue":true,"systemMessage":"warn"}');
+  assert.equal(run({ name: "buildStopBlockOutput", args: ['"nope"'] }), '{"decision":"block","reason":"nope"}');
 });
 
-test("the legacy wrappers return the object they printed", () => {
-  // The wrappers have no host argument (the unmigrated shells call them as
-  // before); the golden child-run test above pins the bytes they print. Capture
-  // stdout so the test run itself stays clean.
-  const original = process.stdout.write;
-  const io = recorder();
-  process.stdout.write = io.write;
-  try {
-    assert.deepEqual(hookOutput("Stop"), {
-      continue: true,
-      hookSpecificOutput: { hookEventName: "Stop" },
-    });
-    assert.deepEqual(simpleOutput("warn"), { continue: true, systemMessage: "warn" });
-    assert.deepEqual(stopBlockOutput("nope"), { decision: "block", reason: "nope" });
-  } finally {
-    process.stdout.write = original;
+test("deprecated legacy output wrappers are removed from helpers.mjs and helpers.cjs", async () => {
+  const helpersMjs = await import("../../scripts/helpers.mjs");
+  for (const name of ["hookOutput", "simpleOutput", "stopBlockOutput"]) {
+    assert.equal(name in helpersMjs, false, `helpers.mjs must not export deprecated ${name}`);
+    assert.equal(name in helpersCjs, false, `helpers.cjs must not export deprecated ${name}`);
   }
-  assert.equal(io.chunks.length, 3);
-  assert.equal(io.chunks[0], JSON.stringify({ continue: true, hookSpecificOutput: { hookEventName: "Stop" } }));
 });
 
 test("helpers.cjs mirrors the builders and the CC serialization", () => {
@@ -421,7 +405,7 @@ test("hooks/hooks.json is unchanged", () => {
   assert.equal(pre[0].hooks[0].timeout, 5);
   assert.equal(pre[0].hooks[0].onFailure, "block");
   assert.match(pre[0].hooks[0].command, /scripts\/pre-tool-enforcer\.mjs/);
-  assert.equal(pre[1].matcher, "Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion");
+  assert.equal(pre[1].matcher, "Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion|SendMessage");
   assert.equal(pre[1].hooks[0].onFailure, undefined);
   assert.match(pre[1].hooks[0].command, /scripts\/pre-tool-enforcer\.mjs/);
 });

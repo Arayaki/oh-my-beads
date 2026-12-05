@@ -18,7 +18,7 @@ import {
   resetState, writeState, runScript, slpReset, SLP_SESSION, WORKER, SEAT, MASTER, BVT, pre, post, denyText, warnText, parseOutput,
 } from "./helpers.mjs";
 import { wrapFence, unwrapFence, fenceTargets, probeFence, shq } from "../scripts/fence.mjs";
-import { matchBashPattern, candidates, userBashVerdict } from "../scripts/perm-rules.mjs";
+import { matchBashPattern, candidates, userBashVerdict, bashRules, settingsFiles } from "../scripts/perm-rules.mjs";
 import { loadConfig } from "../scripts/config.mjs";
 
 setup();
@@ -304,7 +304,7 @@ const NORMALISED = [
 test("perm-rules (r3-verify P1-2): quoted or split command words, extra whitespace, a directory on the command, sudo/env/exec/time/command/doas, leading redirects, backslash-newline and a quoted `<<` all match", () => {
   for (const [pat, cmd] of NORMALISED) assert(candidates(cmd).some((t) => matchBashPattern(pat, t)), `${pat} should match: ${JSON.stringify(cmd)}`);
   // and these stay a non-match (the docs say a deny rule is not a wall, and a different command is a different command)
-  for (const [pat, cmd] of [["echo DENYQ *", "echo hello"], ["rm *", "echo rm"], ["rm *", "grep rm file"], ["rm *", "command -v rm"], ["git push *", "git -C . push origin"], ["rm *", "bash -c 'rm x'"]]) {
+  for (const [pat, cmd] of [["echo DENYQ *", "echo hello"], ["rm *", "echo rm"], ["rm *", "grep rm file"], ["rm *", "command -v rm"], ["git push *", "git -C . push origin"]]) {
     assert(!candidates(cmd).some((t) => matchBashPattern(pat, t)), `${pat} should not match: ${JSON.stringify(cmd)}`);
   }
 });
@@ -356,7 +356,7 @@ test("perm-rules: deny and ask rules are read from the user, project and managed
 test("fence on: the user's Bash deny and ask rules still apply to a Peer's own command (Claude Code would only see the fence form)", () => {
   slpReset(FENCE_ON);
   const cfgDir = mkdtempSync(join(SCRATCH, "cfg-"));
-  writeFileSync(join(cfgDir, "settings.json"), JSON.stringify({ permissions: { deny: ["Bash(echo DENYP:*)"] } }));
+  writeFileSync(join(cfgDir, "settings.json"), JSON.stringify({ permissions: { deny: ["Bash(echo DENYP:*)", "Monitor(echo DENYP:*)"] } }));
   mkdirSync(join(TEMP_DIR, ".claude"), { recursive: true });
   writeFileSync(join(TEMP_DIR, ".claude", "settings.local.json"), JSON.stringify({ permissions: { ask: ["Bash(echo ASKP*)"] } }));
   const env = { ...BR_ENV, CLAUDE_CONFIG_DIR: cfgDir };
@@ -407,7 +407,14 @@ test("config: an unreadable config.json or OMB_HOME fails closed (fence on, done
     writeFileSync(join(home, "config.json"), '{"enforce":{"fence":"off","doneGate":"off"}}');
     assert(loadConfig().enforce.doneGate === "off", "readable file: its values");
     writeFileSync(join(home, "config.json"), "{ not json");
-    assert(loadConfig().enforce.fence === "off", "invalid JSON keeps the defaults (as before)");
+    const badJson = loadConfig().enforce;
+    assert(badJson.fence === "on" && badJson.doneGate === "deny", `AUD-13 invalid JSON fails closed: ${JSON.stringify(badJson)}`);
+    writeFileSync(join(home, "config.json"), "");
+    const emptyCfg = loadConfig().enforce;
+    assert(emptyCfg.fence === "on" && emptyCfg.doneGate === "deny", `AUD-13 0-byte empty config fails closed: ${JSON.stringify(emptyCfg)}`);
+    writeFileSync(join(home, "config.json"), "null");
+    const nullCfg = loadConfig().enforce;
+    assert(nullCfg.fence === "on" && nullCfg.doneGate === "deny", `AUD-13 non-object JSON fails closed: ${JSON.stringify(nullCfg)}`);
     writeFileSync(join(home, "config.json"), "\uFEFF" + '{"enforce":{"fence":"on"}}');
     assert(loadConfig().enforce.fence === "on", "a BOM is skipped");
     writeFileSync(join(home, "config.json"), '{"enforce":{"fence":"off","doneGate":"off"}}');
@@ -551,10 +558,21 @@ skipTest("fence (r4-verify P1-1, the 3-step repro): setfacl, setfattr and python
       `${blind(f)}; python3 -c "import os;os.setxattr(os.environ['c'],'system.posix_acl_access',bytes.fromhex('0200000001000000ffffffff04000000ffffffff20000000ffffffff'))"`,
       `${blind(f)}; python3 -c "import os;os.removexattr(os.environ['c'],'system.posix_acl_access')"`);
   }
-  rows.push(`${blind(sj)}; python3 -c "import ctypes,sys;ctypes.CDLL(None,use_errno=True).syscall(425,1,0);sys.exit(7 if ctypes.get_errno()==1 else 0)"`); // io_uring_setup: exit 7 only on EPERM (without the filter it is EFAULT: exit 0 and the row fails)
   for (const c of rows) {
     const r = peerRun(c, WORKER, true); // a spelling the hook already denies is run straight through the fence: the boundary alone must hold
     assert(r.ran && r.status !== 0, `step 2 must fail inside the fence: ${c.slice(c.indexOf("; ") + 2, c.indexOf("; ") + 70)} => ${r.ran ? r.status + " " + r.text.slice(0, 120) : JSON.stringify(denyText(r.out))}`);
+  }
+  const llProbe = spawnSync(process.env.OMB_FENCE_PYTHON || "python3", ["-W", "ignore", join(SCRIPTS_DIR, "beads-fence.py"), "--probe", "--backend", "landlock"], { encoding: "utf8", timeout: 3000 });
+  if (llProbe.status === 0 && llProbe.stdout.trim() === "landlock") {
+    const ioUring = `${blind(sj)}; python3 -c "import ctypes,sys;ctypes.CDLL(None,use_errno=True).syscall(425,1,0);sys.exit(7 if ctypes.get_errno()==1 else 0)"`; // io_uring_setup: exit 7 only on EPERM (without the filter it is EFAULT: exit 0 and the row fails)
+    const saved = { OMB_HOME: process.env.OMB_HOME, HOME: process.env.HOME };
+    process.env.OMB_HOME = OMB_HOME;
+    process.env.HOME = BR_ENV.HOME;
+    let llCmd;
+    try { llCmd = wrapFence(ioUring, fenceTargets(TEMP_DIR).concat(BEADS), "landlock"); }
+    finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+    const ll = spawnSync("bash", ["-c", llCmd], { cwd: TEMP_DIR, encoding: "utf8", timeout: 20000, env: { ...process.env, ...BR_ENV } });
+    assert(ll.status === 7, `step 2 (landlock seccomp) io_uring_setup must return EPERM (exit 7) => ${ll.status} ${(ll.stdout + ll.stderr).slice(0, 120)}`);
   }
   for (const f of [sj, cfg]) assert((statSync(f).mode & 0o777) === 0o644, `${f} mode intact: ${(statSync(f).mode & 0o777).toString(8)}`);
   readFileSync(sj, "utf8"); // still readable
@@ -749,6 +767,199 @@ test("fence on: a Peer's docker/systemd-run/ssh/nsenter/podman call is denied (t
   }
   slpReset();
   assert(denyText(pre("Bash", { command: "docker ps" }, WORKER, BR_ENV)) === "", "off: not denied");
+});
+
+// ---------------------------------------------------------------- AUD-13 regression tests
+
+test("AUD-13: beads-fence.py --probe emits zero stderr warnings (no DeprecationWarning on Python 3.14+)", () => {
+  const r = spawnSync("python3", [join(SCRIPTS_DIR, "beads-fence.py"), "--probe", "--deny", "/tmp"], { encoding: "utf8", timeout: 5000 });
+  assert(r.stderr === "", `expected zero stderr, got: ${JSON.stringify(r.stderr)}`);
+  assert(["bwrap", "landlock", "none"].includes(r.stdout.trim()), `unexpected stdout: ${JSON.stringify(r.stdout)}`);
+});
+
+test("AUD-13: bwrap_argv() bind-mounts both symlink and realpath targets", () => {
+  const bin = mkdtempSync(join(SCRATCH, "stub-sym-"));
+  const log = join(bin, "argv.txt");
+  writeFileSync(join(bin, "bwrap"), `#!/bin/sh\necho "$@" >> ${shq(log)}\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n`);
+  chmodSync(join(bin, "bwrap"), 0o755);
+  const realDir = mkdtempSync(join(SCRATCH, "real-"));
+  const linkDir = join(SCRATCH, "link-deny");
+  symlinkSync(realDir, linkDir);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  const r = spawnSync("python3", [join(SCRIPTS_DIR, "beads-fence.py"), "--deny", linkDir, "--", "echo", "ok"], { encoding: "utf8", env });
+  assert(r.status === 0 && r.stdout.trim() === "ok", `ran: ${r.stdout}${r.stderr}`);
+  const argv = readFileSync(log, "utf8");
+  assertContains(argv, `--ro-bind ${linkDir} ${linkDir}`, "symlink path bound read-only");
+  assertContains(argv, `--ro-bind ${realDir} ${realDir}`, "realpath target bound read-only");
+  // If real bwrap works on this host, verify both symlink and realpath are actually read-only inside bwrap
+  const realProbe = spawnSync("python3", [join(SCRIPTS_DIR, "beads-fence.py"), "--backend", "bwrap", "--probe", "--deny", linkDir], { encoding: "utf8" });
+  if (realProbe.status === 0 && realProbe.stdout.trim() === "bwrap") {
+    const wReal = spawnSync("python3", [join(SCRIPTS_DIR, "beads-fence.py"), "--backend", "bwrap", "--deny", linkDir, "--", "sh", "-c", `touch ${shq(join(realDir, "x"))}`], { encoding: "utf8" });
+    assert(wReal.status !== 0 && !existsSync(join(realDir, "x")), `real target must be read-only inside bwrap: ${wReal.stderr}`);
+    const wLink = spawnSync("python3", [join(SCRIPTS_DIR, "beads-fence.py"), "--backend", "bwrap", "--deny", linkDir, "--", "sh", "-c", `touch ${shq(join(linkDir, "y"))}`], { encoding: "utf8" });
+    assert(wLink.status !== 0 && !existsSync(join(realDir, "y")), `symlink target must be read-only inside bwrap: ${wLink.stderr}`);
+  }
+});
+
+test("AUD-13: Landlock ABI < 3 includes truncate/ftruncate in seccomp and landlock_exec exits 126 if seccomp fails", () => {
+  const pyCheck = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bf", sys.argv[1])
+bf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bf)
+assert bf.TRUNCATE_FAMILY[bf.AUDIT_X86_64] == [76, 77], bf.TRUNCATE_FAMILY
+assert bf.TRUNCATE_FAMILY[bf.AUDIT_AARCH64] == [45, 46], bf.TRUNCATE_FAMILY
+# Verify deny_chmod_family(abi=2) builds a filter that returns EPERM on truncate(2) and ftruncate(2)
+# Run in a child process via fork so we don't restrict the parent
+import os, ctypes
+pid = os.fork()
+if pid == 0:
+    ok = bf.deny_chmod_family(abi=2)
+    if not ok:
+        os._exit(2 if bf.machine_audit_arch() is not None else 0)
+    try:
+        os.truncate("/tmp", 0)
+        os._exit(3)
+    except PermissionError:
+        os._exit(0)
+    except OSError as e:
+        os._exit(0 if e.errno == 1 else 4)
+_, status = os.waitpid(pid, 0)
+assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child status {status}"
+# Verify landlock_exec exits 126 if deny_chmod_family returns False on supported arch
+if bf.machine_audit_arch() is not None and bf.landlock_abi() >= 1:
+    pid2 = os.fork()
+    if pid2 == 0:
+        bf.deny_chmod_family = lambda abi=None: False
+        bf.landlock_exec(["/tmp"], ["true"])
+        os._exit(0)
+    _, st2 = os.waitpid(pid2, 0)
+    assert os.WIFEXITED(st2) and os.WEXITSTATUS(st2) == 126, f"expected 126, got {st2}"
+print("OK")
+`;
+  const r = spawnSync("python3", ["-c", pyCheck, join(SCRIPTS_DIR, "beads-fence.py")], { encoding: "utf8", timeout: 10000 });
+  assert(r.status === 0 && r.stdout.trim() === "OK", `python check failed: status=${r.status} stdout=${r.stdout} stderr=${r.stderr}`);
+});
+
+test("AUD-13: probeFence caches per (interpreter, PATH, targets) for 30s and honors host.now", () => {
+  const cacheHome = mkdtempSync(join(SCRATCH, "pcache-"));
+  let calls = 0;
+  let nowMs = 1000;
+  const host = {
+    env: { PATH: "/usr/bin", OMB_HOME: cacheHome },
+    now: () => nowMs,
+    spawnSync: () => { calls++; return { status: 0, stdout: "landlock\n", stderr: "" }; },
+  };
+  const r1 = probeFence(["/a/.beads", "/b/.beads"], host);
+  assert(r1.ok && r1.backend === "landlock" && calls === 1, `first call: ${calls}`);
+  nowMs += 15_000;
+  const r2 = probeFence(["/b/.beads", "/a/.beads"], host); // same targets in different order
+  assert(r2.ok && r2.backend === "landlock" && calls === 1, `cached within 30s: ${calls}`);
+  nowMs += 15_000; // 30s elapsed
+  const r3 = probeFence(["/a/.beads", "/b/.beads"], host);
+  assert(r3.ok && r3.backend === "landlock" && calls === 2, `re-probed after 30s TTL: ${calls}`);
+  const r4 = probeFence(["/c/.beads"], host); // different targets
+  assert(r4.ok && calls === 3, `different targets bypass cache: ${calls}`);
+});
+
+// ---------------------------------------------------------------- AUD-14 regression tests
+
+test("AUD-14: permissions.deny ['Monitor'] does NOT bleed into fenced Peer Bash, and Bash rules do not bleed into Monitor", () => {
+  slpReset(FENCE_ON);
+  const monOnly = mkdtempSync(join(SCRATCH, "cfg-mon-"));
+  writeFileSync(join(monOnly, "settings.json"), JSON.stringify({ permissions: { deny: ["Monitor"] } }));
+  const monEnv = { ...BR_ENV, CLAUDE_CONFIG_DIR: monOnly };
+  // Bash is NOT blocked by a Monitor deny rule
+  const bashOut = pre("Bash", { command: "echo hi" }, WORKER, monEnv);
+  assert(!denyText(bashOut).includes("PERMISSION-RULE"), `Monitor rule must not block Bash: ${denyText(bashOut)}`);
+  if (!SKIP) assert(hso(bashOut).permissionDecision === "allow" && updated(bashOut), "Bash allowed and fenced");
+  // Monitor IS blocked by a Monitor deny rule
+  assertContains(denyText(pre("Monitor", { command: "echo hi" }, WORKER, monEnv)), "PERMISSION-RULE", "Monitor rule blocks Monitor");
+
+  const bashOnly = mkdtempSync(join(SCRATCH, "cfg-bash-"));
+  writeFileSync(join(bashOnly, "settings.json"), JSON.stringify({ permissions: { deny: ["Bash"] } }));
+  const bashEnv = { ...BR_ENV, CLAUDE_CONFIG_DIR: bashOnly };
+  assertContains(denyText(pre("Bash", { command: "echo hi" }, WORKER, bashEnv)), "PERMISSION-RULE", "Bash rule blocks Bash");
+  const monOut = pre("Monitor", { command: "echo hi" }, WORKER, bashEnv);
+  assert(!denyText(monOut).includes("PERMISSION-RULE"), `Bash rule must not block Monitor: ${denyText(monOut)}`);
+});
+
+test("AUD-14: Bash(rm *) catches nested $(...), ANSI-C quoting, xargs value flags, and sh/bash/dash/zsh -c", () => {
+  slpReset(FENCE_ON);
+  const cfgDir = mkdtempSync(join(SCRATCH, "cfg-aud14-"));
+  writeFileSync(join(cfgDir, "settings.json"), JSON.stringify({ permissions: { deny: ["Bash(rm *)"] } }));
+  const env = { ...BR_ENV, CLAUDE_CONFIG_DIR: cfgDir };
+  const bypasses = [
+    'echo "$( ( (rm -rf /tmp/x) ) )"',
+    "$'\\x72m' -rf /tmp/x",
+    "$'\\u0072m' -rf /tmp/x",
+    "$'\\162m' -rf /tmp/x",
+    "xargs -n 1 rm -rf",
+    "xargs -I % rm -rf %",
+    "xargs -P 4 rm -rf",
+    "xargs -L 1 rm -rf",
+    "xargs -s 1024 rm -rf",
+    "xargs -E EOF rm -rf",
+    "xargs -d '\\n' rm -rf",
+    "xargs -a list.txt rm -rf",
+    "sh -c 'rm -rf /tmp/x'",
+    "bash -c 'rm -rf /tmp/x'",
+    "dash -c 'rm -rf /tmp/x'",
+    "zsh -c 'rm -rf /tmp/x'",
+    "bash -lc 'cd /tmp && rm -rf /tmp/x'",
+    "/bin/sh -e -c 'rm -rf /tmp/x'",
+  ];
+  for (const cmd of bypasses) {
+    assert(candidates(cmd).some((t) => matchBashPattern("rm *", t)), `candidates must catch: ${cmd}`);
+    const out = pre("Bash", { command: cmd }, WORKER, env);
+    assertContains(denyText(out), "PERMISSION-RULE", `hook must deny: ${cmd}`);
+    assert(updated(out) === undefined, `denied command must not be rewritten: ${cmd}`);
+  }
+  // Safe commands remain non-matches
+  for (const safe of ["echo '$(rm -rf /tmp/x)'", "sh script.sh -c 'rm -rf /tmp/x'", "echo hello"]) {
+    assert(!candidates(safe).some((t) => matchBashPattern("rm *", t)), `must not match: ${safe}`);
+  }
+});
+
+test("AUD-14: deeply nested backticks respect the depth < 4 recursion cap", () => {
+  // Build k levels of nested POSIX backticks where the innermost substitution is `rm -rf /tmp/x`
+  const wrapBacktick = (inner) => "`echo " + inner.replace(/([$`\\])/g, "\\$1") + "`";
+  let nested4 = "`rm -rf /tmp/x`";
+  for (let i = 0; i < 3; i++) nested4 = wrapBacktick(nested4);
+  // 4 levels: depth 0 -> 1 -> 2 -> 3 -> 4 (innermost `rm -rf /tmp/x` extracted at depth 3 into depth 4 pieces)
+  assert(candidates(nested4).some((t) => matchBashPattern("rm *", t)), "4 levels of backticks extracted");
+
+  // 5 levels: depth 4 stops recursing (operator precedence bug previously kept recursing on backticks past depth 4)
+  let nested5 = wrapBacktick(nested4);
+  assert(!candidates(nested5).some((t) => matchBashPattern("rm *", t)), "5 levels of backticks capped at depth 4");
+
+  // Many nested backticks complete quickly without runaway recursion
+  const t0 = Date.now();
+  let deep = "`echo ok`";
+  for (let i = 0; i < 12; i++) deep = wrapBacktick(deep);
+  candidates(deep);
+  assert(Date.now() - t0 < 1000, `deep backticks took ${Date.now() - t0} ms`);
+});
+
+test("AUD-14: readJson() ignores FIFOs without hanging and settingsFiles() honors injected host", () => {
+  const fifoDir = mkdtempSync(join(SCRATCH, "fifo-"));
+  const fifoPath = join(fifoDir, "settings.json");
+  const mk = spawnSync("mkfifo", [fifoPath]);
+  assert(mk.status === 0, "mkfifo succeeded");
+  const t0 = Date.now();
+  const r = bashRules(TEMP_DIR, [fifoPath]);
+  assert(r.deny.length === 0 && r.ask.length === 0, "FIFO ignored cleanly");
+  assert(Date.now() - t0 < 1000, `FIFO check did not hang (${Date.now() - t0} ms)`);
+
+  // settingsFiles() uses injected host.env and host.homeDir
+  const fakeHost = { env: { CLAUDE_CONFIG_DIR: "/fake/cfg" }, homeDir: "/fake/home" };
+  const f1 = settingsFiles("/fake/proj", fakeHost);
+  assert(f1[0] === "/fake/cfg/settings.json", `host.env.CLAUDE_CONFIG_DIR used: ${f1[0]}`);
+  assert(f1.includes("/fake/proj/.claude/settings.json"), "project settings included");
+
+  const fakeHostHome = { env: {}, homeDir: "/fake/home2" };
+  const f2 = settingsFiles("/fake/proj", fakeHostHome);
+  assert(f2[0] === "/fake/home2/.claude/settings.json", `host.homeDir used when CLAUDE_CONFIG_DIR unset: ${f2[0]}`);
 });
 
 rmSync(SCRATCH, { recursive: true, force: true });

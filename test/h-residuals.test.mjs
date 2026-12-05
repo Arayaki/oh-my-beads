@@ -116,13 +116,17 @@ test("BUG-3: no block without Bead:, without a plan naming the seat, or for the 
   assertContains(blocked(stop("reviewer", HB("FINDINGS"))), "SendMessage", "control: FINDINGS is treated like APPROVE");
 });
 
-test("BUG-3: the four seat agent files name both msg spellings and forbid SendMessage for a verdict", () => {
-  for (const f of ["reviewer", "verifier", "code-reviewer", "security-reviewer"]) {
+test("BUG-3: per-bead seat agent files name both msg spellings and forbid SendMessage for a verdict; code-reviewer is Phase 6.5 handback-only", () => {
+  for (const f of ["reviewer", "verifier", "security-reviewer"]) {
     const s = read(`agents/${f}.md`);
     assertContains(s, "mcp__plugin_oh-my-beads_beads-village__msg", `${f} plugin spelling`);
     assertContains(s, "mcp__beads-village__msg", `${f} project spelling`);
     assert(/never send a verdict with SendMessage/i.test(s), `${f}: no 'never send a verdict with SendMessage'`);
   }
+  const cr = read("agents/code-reviewer.md");
+  assert(!/mcp__.*beads-village__msg/.test(cr), "code-reviewer must not instruct per-bead beads-village msg verdicts");
+  assertContains(cr, "Phase-Review:", "code-reviewer reports via Phase-Review handback");
+  assert(/never send per-bead verdict messages/i.test(cr), "code-reviewer forbids per-bead verdict messages");
 });
 
 test("BUG-3 (E2E-3 F2): a Phase 6.5 seat's verdict on an accepted bead is tagged late-phase-seat, not forged-verdict; real forgeries stay forged", () => {

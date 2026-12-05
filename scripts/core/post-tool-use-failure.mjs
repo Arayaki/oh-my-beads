@@ -23,9 +23,9 @@
  * the resolved state directory. A failing hook never blocks the host.
  */
 
-import { join, resolve } from "path";
+import { join, resolve, sep } from "path";
 import { getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
-import { trackingStateDir } from "./workflow.mjs";
+import { trackingStateDir, isWorkflowRoot } from "./workflow.mjs";
 import { readJson, writeJsonAtomic, buildHookOutput, beadsVillageCommand } from "../helpers.mjs";
 
 const HOOK_EVENT = "PostToolUseFailure";
@@ -39,7 +39,9 @@ const BV_ESCALATION_THRESHOLD = 2; // beads_village tools escalate faster
 function isPathContained(base, target) {
   const resolvedBase = resolve(base);
   const resolvedTarget = resolve(target);
-  return resolvedTarget.startsWith(resolvedBase);
+  if (resolvedTarget === resolvedBase) return true;
+  const prefix = resolvedBase.endsWith(sep) ? resolvedBase : resolvedBase + sep;
+  return resolvedTarget.startsWith(prefix);
 }
 
 /**
@@ -122,8 +124,9 @@ export async function handle(input, host) {
   // Write atomically
   writeJsonAtomic(errorFile, errorState, host);
 
-  // beads_village-specific escalation: write flag so persistent-mode allows stops
-  if (isBvTool && retryCount >= BV_ESCALATION_THRESHOLD) {
+  // beads_village-specific escalation: write flag so persistent-mode allows stops.
+  // C1 (AUD-25): only the workflow root may mutate session.json (on CC, isWorkflowRoot is true).
+  if (isBvTool && retryCount >= BV_ESCALATION_THRESHOLD && isWorkflowRoot(input, host)) {
     try {
       const sessionFile = join(stateDir, "session.json");
       const session = readJson(sessionFile);

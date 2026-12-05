@@ -132,7 +132,14 @@ function cmdWrite(args) {
   // F4: the keys a --data merge dropped (PR-07), so the caller sees that `active`/`mode` were not set.
   const ignored = [];
   // Merge provided fields
-  if (args.phase) existing.current_phase = args.phase;
+  if (args.phase) {
+    existing.current_phase = args.phase;
+    // AUD-02: advancing past bootstrap clears awaiting_confirmation so persistent-mode
+    // enforces stop-blocking during active phases (unless --data explicitly sets it true).
+    if (args.phase !== "bootstrap" && args.phase !== "fast_bootstrap") {
+      existing.awaiting_confirmation = false;
+    }
+  }
   if (args.active !== undefined) existing.active = args.active === "true";
   if (args.feature) existing.feature_slug = args.feature;
   if (args.data) {
@@ -151,6 +158,20 @@ function cmdWrite(args) {
   if (!existing.started_at) existing.started_at = new Date().toISOString();
 
   writeJsonAtomic(path, existing);
+
+  // AUD-01: When deactivating a session-scoped session, mirror-deactivate any
+  // matching active project-root session.json so stale root files can never
+  // cause ghost [MODE CONFLICT]s.
+  if (args.active === "false" && sessionDir !== projectRoot) {
+    const rootSessionPath = join(projectRoot, "session.json");
+    const rootExisting = readJson(rootSessionPath);
+    if (rootExisting && rootExisting.active && (!existing.mode || !rootExisting.mode || rootExisting.mode === existing.mode)) {
+      rootExisting.active = false;
+      if (args.phase) rootExisting.current_phase = args.phase;
+      rootExisting.last_checked_at = existing.last_checked_at;
+      writeJsonAtomic(rootSessionPath, rootExisting);
+    }
+  }
 
   const out = {
     success: true,
@@ -293,6 +314,77 @@ function cmdClear(args) {
   }));
 }
 
+function readSessionReviews(stateDir) {
+  const dir = join(stateDir, "reviews");
+  try {
+    return readdirSync(dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => readJson(join(dir, f)))
+      .filter((r) => r && r.bead);
+  } catch {
+    return [];
+  }
+}
+
+function computeStatusMetrics(session, subagents, reviews, supervisor) {
+  const agents = Array.isArray(subagents?.agents) ? subagents.agents : [];
+  const spawns_by_role = {};
+  const spawns_by_model = {};
+  for (const agent of agents) {
+    if (!agent || typeof agent !== "object") continue;
+    const role = typeof agent.role === "string" && agent.role.trim() ? agent.role.trim() : "unknown";
+    const model = typeof agent.model === "string" && agent.model.trim() ? agent.model.trim() : "unknown";
+    spawns_by_role[role] = (spawns_by_role[role] || 0) + 1;
+    spawns_by_model[model] = (spawns_by_model[model] || 0) + 1;
+  }
+
+  let wall_clock_ms = null;
+  const startMs = typeof session?.started_at === "string" ? Date.parse(session.started_at) : NaN;
+  if (Number.isFinite(startMs)) {
+    let endMs = Date.now();
+    if (session?.active === false) {
+      const endCandidate = session.ended_at || session.completed_at || session.last_checked_at;
+      const parsedEnd = typeof endCandidate === "string" ? Date.parse(endCandidate) : NaN;
+      if (Number.isFinite(parsedEnd)) endMs = parsedEnd;
+    }
+    wall_clock_ms = Math.max(0, endMs - startMs);
+  }
+
+  const per_bead_retries = {};
+  let round1Accepts = 0;
+  for (const rec of reviews) {
+    if (!rec || typeof rec !== "object" || !rec.bead) continue;
+    const effectiveRound = Number.isInteger(rec.decision_round) && rec.decision_round > 0
+      ? rec.decision_round
+      : (Number.isInteger(rec.round) && rec.round > 0 ? rec.round : 1);
+    per_bead_retries[rec.bead] = Math.max(0, effectiveRound - 1);
+    const accepted = rec.decision === "ACCEPT" || rec.status === "accepted";
+    if (accepted && effectiveRound === 1) round1Accepts += 1;
+  }
+  const beadCount = Object.keys(per_bead_retries).length;
+  const first_pass_accept_rate = beadCount > 0 ? Number((round1Accepts / beadCount).toFixed(2)) : null;
+
+  const supervisor_engines = { deterministic: 0, llm: 0 };
+  const runs = Array.isArray(supervisor?.runs) ? supervisor.runs : [];
+  for (const run of runs) {
+    if (!run || typeof run !== "object") continue;
+    if (run.engine === "deterministic") supervisor_engines.deterministic += 1;
+    else if (run.engine === "llm" || (!run.engine && run.status !== "FAILED")) supervisor_engines.llm += 1;
+    else if (typeof run.engine === "string" && run.engine.trim()) {
+      supervisor_engines[run.engine] = (supervisor_engines[run.engine] || 0) + 1;
+    }
+  }
+
+  return {
+    spawns_by_role,
+    spawns_by_model,
+    wall_clock_ms,
+    per_bead_retries,
+    first_pass_accept_rate,
+    supervisor_engines,
+  };
+}
+
 function cmdStatus(args) {
   const cwd = getProjectRoot();
   const projectRoot = getProjectStateRoot(cwd);
@@ -300,8 +392,13 @@ function cmdStatus(args) {
 
   const sessionPath = resolvePath(cwd, projectRoot, sessionId, "session.json");
   const session = readJson(sessionPath);
+  const activeDir = session ? dirname(sessionPath) : getSessionDir(projectRoot, sessionId);
   const tracking = readJson(resolvePath(cwd, projectRoot, sessionId, "tool-tracking.json"));
   const subagents = readJson(resolvePath(cwd, projectRoot, sessionId, "subagent-tracking.json"));
+  const supervisor = readJson(join(activeDir, "supervisor.json"))
+    || (session ? null : readJson(resolvePath(cwd, projectRoot, sessionId, "supervisor.json")));
+  const reviews = readSessionReviews(activeDir);
+  const metrics = computeStatusMetrics(session, subagents, reviews, supervisor);
 
   process.stdout.write(JSON.stringify({
     success: true,
@@ -318,6 +415,7 @@ function cmdStatus(args) {
     files_modified: tracking?.files_modified?.length || 0,
     active_subagents: (subagents?.agents || []).filter(a => a.status === "running").length,
     total_subagents: (subagents?.agents || []).length,
+    metrics,
   }));
 }
 

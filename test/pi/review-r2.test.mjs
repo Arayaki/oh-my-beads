@@ -237,23 +237,33 @@ function learnedSkill(ws) {
   ].join("\n"));
 }
 
-test("R2-P1-3: the CC prompt hooks keep the project-level store even with a session id", () => {
+test("AUD-01 (supersedes R2-P1-3): CC prompt hooks use sessions/<id> when session_id is present and fall back to project root when absent", () => {
   const ws = workspace();
   try {
     learnedSkill(ws);
     const cancel = runShell("keyword-detector.mjs", { prompt: "cancel omb", session_id: "s1" }, ws);
     assert.equal(cancel.status, 0, cancel.stderr);
-    assert.ok(existsSync(join(projectRoot(ws), "cancel-signal.json")),
-      "the cancel signal lands in the project store, as it did before the port");
-    assert.ok(!existsSync(join(workflowDir(ws, "s1"), "cancel-signal.json")),
-      "and never in sessions/<session_id>");
+    assert.ok(existsSync(join(workflowDir(ws, "s1"), "cancel-signal.json")),
+      "the cancel signal lands in sessions/<session_id> when session_id is supplied");
+    assert.ok(!existsSync(join(projectRoot(ws), "cancel-signal.json")),
+      "and not in the project root when session_id is supplied");
 
     const inject = runShell("skill-injector.mjs", { prompt: "fix the auth bug", session_id: "s1" }, ws);
     assert.equal(inject.status, 0, inject.stderr);
+    assert.ok(existsSync(join(workflowDir(ws, "s1"), "injected-skills.json")),
+      "the skill dedup file lands in sessions/<session_id> when session_id is supplied");
+    assert.ok(!existsSync(join(projectRoot(ws), "injected-skills.json")),
+      "and not in the project root when session_id is supplied");
+
+    const cancelNoSid = runShell("keyword-detector.mjs", { prompt: "cancel omb" }, ws);
+    assert.equal(cancelNoSid.status, 0, cancelNoSid.stderr);
+    assert.ok(existsSync(join(projectRoot(ws), "cancel-signal.json")),
+      "without session_id, cancel-signal.json falls back to project root");
+
+    const injectNoSid = runShell("skill-injector.mjs", { prompt: "fix the auth bug" }, ws);
+    assert.equal(injectNoSid.status, 0, injectNoSid.stderr);
     assert.ok(existsSync(join(projectRoot(ws), "injected-skills.json")),
-      "the skill dedup file lands in the project store");
-    assert.ok(!existsSync(join(workflowDir(ws, "s1"), "injected-skills.json")),
-      "and never in sessions/<session_id>");
+      "without session_id, injected-skills.json falls back to project root");
   } finally {
     ws.cleanup();
   }

@@ -25,14 +25,14 @@
  *    statusline copy (a CC plugin-data concern) is skipped.
  */
 
-import { readFileSync, existsSync, readdirSync, mkdirSync, copyFileSync } from "fs";
+import { readFileSync, existsSync, readdirSync, mkdirSync, copyFileSync, statSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { getSystemRoot, getProjectStateRoot, ensureRuntimeDirs, readJsonSafe } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, buildHookOutput, isRegularFile } from "../helpers.mjs";
 import { isWorkflowRoot, workflowSelection, workflowHandoffsDir } from "./workflow.mjs";
 import { loadMemory, needsRescan, rescan, saveMemory, formatSummary } from "../project-memory.mjs";
-import { loadConfig, DEFAULT_MODELS } from "../config.mjs";
+import { loadConfig, DEFAULT_MODELS, DEFAULT_PROFILE, MODEL_PROFILES } from "../config.mjs";
 import { fenceTargets, probeFence } from "../fence.mjs";
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -66,15 +66,26 @@ function syncStatusline(host) {
   } catch { /* best effort */ }
 }
 
-function getLatestHandoff(handoffsDir) {
+function getLatestHandoff(handoffsDirs) {
+  const dirs = Array.isArray(handoffsDirs) ? handoffsDirs : [handoffsDirs];
+  const candidates = [];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    try {
+      if (!existsSync(dir)) continue;
+      for (const name of readdirSync(dir)) {
+        if (!name.endsWith(".md")) continue;
+        const fullPath = join(dir, name);
+        let mtimeMs = 0;
+        try { mtimeMs = statSync(fullPath).mtimeMs; } catch { continue; }
+        candidates.push({ fullPath, name, mtimeMs });
+      }
+    } catch { /* best effort */ }
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name));
   try {
-    if (!existsSync(handoffsDir)) return null;
-    const files = readdirSync(handoffsDir)
-      .filter(f => f.endsWith(".md"))
-      .sort()
-      .reverse();
-    if (files.length === 0) return null;
-    return readFileSync(join(handoffsDir, files[0]), "utf8");
+    return readFileSync(candidates[0].fullPath, "utf8");
   } catch { return null; }
 }
 
@@ -353,10 +364,9 @@ export async function handle(input, host) {
   }
 
   parts.push(bannerLine);
-  // R-09: Master reads its session id and state dir from this line (used with state-bridge.cjs).
-  // SessionStart fires before the session is activated, so it is emitted for every session
-  // except an active Mr.Fast one.
-  if (stateDir && sessionId && activeState?.mode !== "mr.fast") {
+  // R-09: Master and Mr.Fast read their session id and state dir from this line (used with state-bridge.cjs).
+  // Emitted for every session with a stateDir and sessionId, including active Mr.Fast sessions.
+  if (stateDir && sessionId) {
     parts.push(`OMB-STATE: session_id=${sessionId} dir=${stateDir}`);
   }
   if (restored) {
@@ -375,23 +385,30 @@ export async function handle(input, host) {
   parts.push(`Modes: Mr.Beads ('omb') | Mr.Fast ('mr.fast') | Cancel: 'cancel omb'`);
   try { parts.push(...checkStateFiles([join(getSystemRoot(host), "config.json"), ...(!pi ? [join(projectStateRoot, "session.json")] : []), STATE_FILE].filter(Boolean))); } catch { /* best effort */ }
 
-  // Inject model config overrides if custom config exists
+  // Inject model config profile / overrides if non-default config exists
+  let config = null;
   try {
-    const config = loadConfig(host);
+    config = loadConfig(host);
+    const profile = config.profile || DEFAULT_PROFILE;
+    const baseModels = MODEL_PROFILES[profile] || DEFAULT_MODELS;
     const overrides = [];
     for (const [role, model] of Object.entries(config.models)) {
-      if (model !== DEFAULT_MODELS[role]) {
+      if (model !== baseModels[role]) {
         overrides.push(`${role}=${model}`);
       }
     }
-    if (overrides.length > 0) {
+    if (profile !== DEFAULT_PROFILE && overrides.length > 0) {
+      parts.push(`[Model Config] Profile: ${profile} | Custom model overrides active: ${overrides.join(", ")}`);
+    } else if (profile !== DEFAULT_PROFILE) {
+      parts.push(`[Model Config] Profile: ${profile}`);
+    } else if (overrides.length > 0) {
       parts.push(`[Model Config] Custom model overrides active: ${overrides.join(", ")}`);
     }
   } catch { /* best effort */ }
 
   // Lane F pre-flight: with enforce.fence on, say now whether a Peer's Bash can run (the enforcer denies it when no fence starts).
   try {
-    if (loadConfig(host).enforce.fence === "on") {
+    if ((config ?? loadConfig(host)).enforce.fence === "on") {
       const f = probeFence(fenceTargets(cwd, host), host);
       parts.push(f.ok
         ? `[oh-my-beads] fence: on (${f.backend}). A Peer's Bash runs with .beads and the OMB state root read-only; cd does not persist between its Bash calls.`
@@ -402,7 +419,8 @@ export async function handle(input, host) {
   // Post-compaction auto-resume: load checkpoint + handoff
   if (source === "compact" && stateDir) {
     const checkpoint = readJson(join(stateDir, "checkpoint.json"));
-    const handoff = getLatestHandoff(HANDOFFS_DIR);
+    const projectHandoffsDir = join(cwd, ".oh-my-beads", "handoffs");
+    const handoff = getLatestHandoff([HANDOFFS_DIR, projectHandoffsDir]);
 
     if (checkpoint) {
       const phase = checkpoint.phase || checkpoint.session?.current_phase || "unknown";
@@ -452,13 +470,23 @@ export async function handle(input, host) {
     }
 
     if (checkpoint || handoff) {
-      parts.push(
-        `\nRESUME STEPS:` +
-        `\n1. Run: node scripts/state-tools/state-bridge.cjs status (for current phase)` +
-        `\n2. Read AGENTS.md for workflow rules` +
-        `\n3. Check beads_village ls(status="ready") for next work` +
-        `\n4. Continue from the phase indicated above`
-      );
+      const compactMode = activeState?.mode || checkpoint?.session?.mode || checkpoint?.mode || "mr.beads";
+      if (compactMode === "mr.fast") {
+        parts.push(
+          `\nRESUME STEPS:` +
+          `\n1. Run: node scripts/state-tools/state-bridge.cjs status (for current phase)` +
+          `\n2. Read AGENTS.md for workflow rules` +
+          `\n3. Continue the Mr.Fast workflow from the phase indicated above`
+        );
+      } else {
+        parts.push(
+          `\nRESUME STEPS:` +
+          `\n1. Run: node scripts/state-tools/state-bridge.cjs status (for current phase)` +
+          `\n2. Read AGENTS.md for workflow rules` +
+          `\n3. Check beads_village ls(status="ready") for next work` +
+          `\n4. Continue from the phase indicated above`
+        );
+      }
     }
   }
 
@@ -469,7 +497,7 @@ export async function handle(input, host) {
     const phase = activeState.current_phase || activeState.phase || "unknown";
 
     if (mode === "mr.fast") {
-      // Mr.Fast resume path: offer 3 options
+      // Mr.Fast resume path: offer resume or cancel
       const elapsed = formatElapsed(activeState.started_at || activeState.startedAt, host);
       const elapsedStr = elapsed ? ` (${elapsed} ago)` : "";
 
@@ -485,8 +513,7 @@ export async function handle(input, host) {
 
       resumeInfo += `\nOptions:`;
       resumeInfo += `\n  1. Resume — say "mr.fast" to continue from ${phase}`;
-      resumeInfo += `\n  2. Restart — say "mr.fast restart" to clear state and start fresh`;
-      resumeInfo += `\n  3. Cancel — say "cancel omb" to deactivate session`;
+      resumeInfo += `\n  2. Cancel — say "cancel mrfast" (or "cancel omb") to clear state and start fresh`;
 
       parts.push(resumeInfo);
     } else {

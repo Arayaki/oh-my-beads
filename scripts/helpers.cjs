@@ -3,13 +3,12 @@
 /**
  * oh-my-beads shared helpers — CJS shim.
  *
- * Provides the same readJson, writeJsonAtomic, build/printOutput and hookOutput
+ * Provides the same readJson, writeJsonAtomic, and build/printOutput
  * functions for CommonJS scripts (persistent-mode.cjs, state-bridge.cjs).
  *
  * Cannot import from helpers.mjs (ESM), so functions are re-implemented
  * using require() equivalents with identical behavior. The build/printOutput
- * split is the pi port P1.1 shape: pure builders plus the CC serialization;
- * the legacy wrappers build, print and return the object.
+ * split is the pi port P1.1 shape: pure builders plus the CC serialization.
  */
 
 "use strict";
@@ -105,42 +104,6 @@ function printOutput(output, host) {
 }
 
 /**
- * Produce standard hook output JSON and write to stdout.
- * @param {string} hookEventName — Hook event name (e.g., "Stop").
- * @param {string|null} [additionalContext] — Advisory context for Claude.
- * @param {string} [systemMessage] — Optional system message for re-injection.
- * @returns {object} The output object (also serialized to stdout).
- */
-function hookOutput(hookEventName, additionalContext, systemMessage) {
-  const output = buildHookOutput(hookEventName, additionalContext, systemMessage);
-  printOutput(output);
-  return output;
-}
-
-/**
- * Produce plain hook output JSON without hookSpecificOutput (for events whose JSON is discarded).
- * Top-level `additionalContext` is not a documented field, so it is not emitted.
- * @param {string} [systemMessage] — Optional warning shown to the user.
- * @returns {object} The output object (also serialized to stdout).
- */
-function simpleOutput(systemMessage) {
-  const output = buildSimpleOutput(systemMessage);
-  printOutput(output);
-  return output;
-}
-
-/**
- * Stop / SubagentStop block: keeps the agent running and delivers `reason` as its next instruction.
- * @param {string} reason
- * @returns {object} The output object (also serialized to stdout).
- */
-function stopBlockOutput(reason) {
-  const output = buildStopBlockOutput(reason);
-  printOutput(output);
-  return output;
-}
-
-/**
  * Get the OMB_QUIET level from env var.
  * Level 0 (default): normal output.
  * Level 1: suppress informational additionalContext (keep warnings/errors).
@@ -156,5 +119,5 @@ function getQuietLevel(host) {
 module.exports = {
   isRegularFile, readJson, writeJsonAtomic,
   buildHookOutput, buildSimpleOutput, buildStopBlockOutput, printOutput,
-  hookOutput, simpleOutput, stopBlockOutput, getQuietLevel,
+  getQuietLevel,
 };

@@ -19,7 +19,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ import { ccHost, piHost } from "../../scripts/core/host.mjs";
 import { handle as trackSubagent } from "../../scripts/core/subagent-tracker.mjs";
 import { handle as postToolFail } from "../../scripts/core/post-tool-use-failure.mjs";
 import { handle as preCompact } from "../../scripts/core/pre-compact.mjs";
+import { handle as sessionStart } from "../../scripts/core/session-start.mjs";
 import { handle as sessionEnd, isWorkflowRoot } from "../../scripts/core/session-end.mjs";
 import { resolveHandoffsDir, resolveStateDir } from "../../scripts/state-tools/resolve-state-dir.mjs";
 
@@ -195,7 +196,7 @@ test("CC parity: pre-compact text, checkpoint and handoff; silent when inactive 
   assert.equal(active.stdout, [
     "[oh-my-beads] When summarizing, preserve these facts verbatim:",
     "Mode: Mr.Beads | Phase: phase_5_execution | Feature: f",
-    "A checkpoint and handoff were saved under .oh-my-beads/ (state/checkpoint.json, handoffs/).",
+    `A checkpoint and handoff were saved (stateDir: ${stateDirFor(ws, host)}, handoffsDir: ${resolveHandoffsDir(ws.project, host)}); check session state with state-bridge.cjs read.`,
     "Next step after compaction: check beads_village ls(status=\"ready\") for next work.",
   ].join("\n"), "the instructions are byte-identical");
   const checkpoint = readJsonFile(join(stateDirFor(ws, host), "checkpoint.json"));
@@ -400,4 +401,122 @@ test("post-tool-use-failure writes under the host's state root", async () => {
   const tracked = readJsonFile(join(stateDirFor(ws, host), "last-tool-error.json"));
   assert.equal(tracked.last_failure_at, "1970-01-01T00:00:00.000Z");
   assert.equal(tracked.retry_count, 1);
+});
+
+// --- 7. AUD-21: worker prompt file, handoffs unification & mode-aware resume -
+
+test("AUD-21: pre-compact falls back to plans scan when activeWorker.id is an opaque agent_id", async () => {
+  const ws = workspace();
+  const host = hostFor(ws, { now: () => 1000 });
+  const dir = writeSession(ws, host, { active: true, mode: "mr.beads", current_phase: "phase_5_execution", feature_slug: "f" });
+  writeFileSync(join(dir, "subagent-tracking.json"), JSON.stringify({
+    agents: [{ id: "agent-abc123", role: "worker", started_at: "2026-01-01T00:00:00Z", status: "running" }],
+  }));
+  const plansDir = join(ws.project, ".oh-my-beads", "plans");
+  mkdirSync(plansDir, { recursive: true });
+  const older = join(plansDir, "worker-bd-2.md");
+  const newer = join(plansDir, "worker-bd-7.md");
+  writeFileSync(older, "# older");
+  writeFileSync(newer, "# newer");
+  utimesSync(older, 100, 100);
+  utimesSync(newer, 200, 200);
+
+  const out = await preCompact({ cwd: ws.project }, host);
+  const checkpoint = readJsonFile(join(dir, "checkpoint.json"));
+  assert.equal(checkpoint.worker_prompt_file, ".oh-my-beads/plans/worker-bd-7.md");
+  assert.ok(out.includes("Worker prompt file: .oh-my-beads/plans/worker-bd-7.md"));
+  assert.ok(!out.includes(".oh-my-beads/state/"));
+});
+
+test("AUD-21: pre-compact prefers existing worker-${activeWorker.id}.md and never sets a bogus path", async () => {
+  const ws = workspace();
+  const host = hostFor(ws, { now: () => 2000 });
+  const dir = writeSession(ws, host, { active: true, mode: "mr.beads", current_phase: "phase_5_execution", feature_slug: "f" });
+  writeFileSync(join(dir, "subagent-tracking.json"), JSON.stringify({
+    agents: [{ id: "bd-3", role: "worker", started_at: "2026-01-01T00:00:00Z", status: "running" }],
+  }));
+  const plansDir = join(ws.project, ".oh-my-beads", "plans");
+  mkdirSync(plansDir, { recursive: true });
+  writeFileSync(join(plansDir, "worker-bd-3.md"), "# bd-3");
+  writeFileSync(join(plansDir, "worker-bd-9.md"), "# bd-9");
+  utimesSync(join(plansDir, "worker-bd-3.md"), 100, 100);
+  utimesSync(join(plansDir, "worker-bd-9.md"), 300, 300);
+
+  await preCompact({ cwd: ws.project }, host);
+  assert.equal(readJsonFile(join(dir, "checkpoint.json")).worker_prompt_file, ".oh-my-beads/plans/worker-bd-3.md");
+
+  // When no matching file and no plans exist, worker_prompt_file stays unset (never bogus worker-agent-xyz.md).
+  const ws2 = workspace();
+  const host2 = hostFor(ws2, { now: () => 2001 });
+  const dir2 = writeSession(ws2, host2, { active: true, mode: "mr.beads", current_phase: "phase_5_execution", feature_slug: "f" });
+  writeFileSync(join(dir2, "subagent-tracking.json"), JSON.stringify({
+    agents: [{ id: "agent-xyz", role: "worker", started_at: "2026-01-01T00:00:00Z", status: "running" }],
+  }));
+  await preCompact({ cwd: ws2.project }, host2);
+  assert.equal(readJsonFile(join(dir2, "checkpoint.json")).worker_prompt_file, undefined);
+});
+
+test("AUD-21: pre-compact and session-start compact resume are mode-aware for mr.fast", async () => {
+  const ws = workspace();
+  const host = hostFor(ws, { now: () => 3000 });
+  writeSession(ws, host, { active: true, mode: "mr.fast", current_phase: "fast_execution", feature_slug: "quick-fix" });
+
+  const compactOut = await preCompact({ cwd: ws.project }, host);
+  assert.ok(!compactOut.includes('beads_village ls(status="ready")'));
+  assert.ok(!compactOut.includes(".oh-my-beads/state/"));
+  const handoffText = readFileSync(join(resolveHandoffsDir(ws.project, host), "pre-compact-3000.md"), "utf8");
+  assert.ok(!handoffText.includes('beads_village ls(status="ready")'));
+  assert.ok(handoffText.includes("state-bridge.cjs read"));
+
+  const startOut = await sessionStart({ cwd: ws.project, source: "compact" }, host);
+  const ctx = startOut.hookSpecificOutput.additionalContext;
+  assert.ok(ctx.includes("RESUME STEPS:"));
+  assert.ok(!ctx.includes('beads_village ls(status="ready")'));
+});
+
+test("AUD-21: session-start re-injects project-level .oh-my-beads/handoffs/ on compact", async () => {
+  const ws = workspace();
+  const host = hostFor(ws, { now: () => 4000 });
+  writeSession(ws, host, { active: true, mode: "mr.beads", current_phase: "phase_4_validation", feature_slug: "f" });
+
+  // Write an older system-level handoff and a newer project-level skill handoff.
+  const sysHandoffs = resolveHandoffsDir(ws.project, host);
+  mkdirSync(sysHandoffs, { recursive: true });
+  const sysFile = join(sysHandoffs, "pre-compact-1000.md");
+  writeFileSync(sysFile, "## Older system handoff\n");
+  utimesSync(sysFile, 100, 100);
+
+  const projHandoffs = join(ws.project, ".oh-my-beads", "handoffs");
+  mkdirSync(projHandoffs, { recursive: true });
+  const projFile = join(projHandoffs, "phase-4.md");
+  writeFileSync(projFile, "## Skill Handoff Phase 4\n- Decided: use unified handoffs\n");
+  utimesSync(projFile, 200, 200);
+
+  const out = await sessionStart({ cwd: ws.project, source: "compact" }, host);
+  const ctx = out.hookSpecificOutput.additionalContext;
+  assert.ok(ctx.includes("## Skill Handoff Phase 4"), "project-level handoff should be re-injected");
+  assert.ok(ctx.includes("use unified handoffs"));
+});
+
+test("OPT-08: subagent-tracker records model from input.model or getModelForRole(role, host)", async () => {
+  const ws = workspace();
+  const host = hostFor(ws, { now: () => 1_700_000_000_000 });
+
+  await trackSubagent({ cwd: ws.project, agent_id: "w-1", agent_type: "oh-my-beads:worker" }, host);
+  await trackSubagent({ cwd: ws.project, agent_id: "a-1", agent_type: "oh-my-beads:architect" }, host);
+  await trackSubagent({ cwd: ws.project, agent_id: "w-2", agent_type: "oh-my-beads:worker", model: "haiku" }, host);
+
+  const tracking = readJsonFile(join(stateDirFor(ws, host), "subagent-tracking.json"));
+  const byId = Object.fromEntries(tracking.agents.map((a) => [a.id, a]));
+  assert.equal(byId["w-1"].model, "sonnet", "worker defaults to sonnet via getModelForRole");
+  assert.equal(byId["a-1"].model, "opus", "architect defaults to opus in balanced profile");
+  assert.equal(byId["w-2"].model, "haiku", "explicit input.model takes precedence");
+
+  // Respects host-injected OMB_HOME config.json profile
+  const ws2 = workspace();
+  writeFileSync(join(ws2.ombHome, "config.json"), JSON.stringify({ profile: "economy" }));
+  const host2 = hostFor(ws2, { now: () => 1_700_000_000_000 });
+  await trackSubagent({ cwd: ws2.project, agent_id: "a-econ", agent_type: "oh-my-beads:architect" }, host2);
+  const tracking2 = readJsonFile(join(stateDirFor(ws2, host2), "subagent-tracking.json"));
+  assert.equal(tracking2.agents[0].model, "sonnet", "economy profile resolves architect to sonnet via host");
 });

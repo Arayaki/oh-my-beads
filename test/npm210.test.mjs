@@ -78,10 +78,15 @@ test("P1-1: AGENTS.md has the beads-village 2.1.0 role table (batch, update, rec
 
 // ---------------------------------------------------------------- docs rules
 
+const EXCLUDED_DOC_DIRS = new Set([
+  "node_modules", ".git", ".test-workspace", ".oh-my-beads", "test",
+  ".pi-subagents", ".cartographer", ".omc", ".agents", ".factory",
+]);
+
 /** Every text file of the plugin that a model reads (skills, agents, AGENTS.md, README). */
 function docFiles(dir = ROOT, out = []) {
   for (const n of readdirSync(dir)) {
-    if (n === "node_modules" || n === ".git" || n === ".test-workspace" || n === ".oh-my-beads" || n === "test" || n.startsWith(".beads")) continue;
+    if (EXCLUDED_DOC_DIRS.has(n) || n.startsWith(".beads") || n.endsWith("-ref")) continue;
     const f = join(dir, n);
     if (statSync(f).isDirectory()) docFiles(f, out);
     else if (/\.md$/.test(n)) out.push(f);

@@ -9,7 +9,7 @@
  * |------------------|------------------------------------------------------|
  * | Master           | Edit (Write restricted to .oh-my-beads/ paths)       |
  * | Scout            | Edit, reserve, claim, done (Write→CONTEXT.md) |
- * | Fast Scout       | Edit, reserve, claim, done, Agent (Write only BRIEF.md) |
+ * | Fast Scout       | Write, Edit, reserve, claim, done, Agent (read-only) |
  * | Architect        | Edit, reserve, claim, done (Write→plans/ only)       |
  * | Worker           | graph, add, assign, done, Agent, AskUserQuestion     |
  * | Reviewer         | Write, Edit, reserve, release, claim, done, Agent    |
@@ -36,14 +36,15 @@
 import { join, resolve, sep, dirname, basename } from "path";
 import { statSync, lstatSync, realpathSync, readlinkSync, accessSync, constants as FS } from "fs";
 import { resolveStateDir, getProjectStateRoot, getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
-import { readJson, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "../helpers.mjs";
+import { readJson, writeJsonAtomic, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "../helpers.mjs";
 import { getEnforceConfig, getSupervisorConfig } from "../config.mjs";
-import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth } from "../review-state.mjs";
+import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth, withLock } from "../review-state.mjs";
 import { gateCheck } from "../supervisor-launch.mjs";
 import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget, fenceEscapeLaunchers } from "../bash-beads.mjs";
 import { fenceTargets, probeFence, wrapFence } from "../fence.mjs";
 import { userBashVerdict, hasBashRules } from "../perm-rules.mjs";
 import { workflowSelection, ROOT_ROLES } from "./workflow.mjs";
+import { readTranscript } from "./host.mjs";
 
 // The pi host is passed on to the state and gate helpers; the CC call keeps the exact argument list it always had.
 const hostArg = (host) => (host?.kind === "pi" ? host : undefined);
@@ -55,7 +56,7 @@ const isThenable = (v) => !!v && typeof v.then === "function";
 // --- State effects ---
 // The evaluator is read-only in the protected (strict) mode: a write the CC hook makes while it decides is recorded as an
 // effect instead, and the root applies the effects only after an `allow` that is still inside its deadline.
-const EFFECT_KINDS = new Set(["health-fact", "review-round-mismatch"]);
+const EFFECT_KINDS = new Set(["health-fact", "review-round-mismatch", "review-seat-spawn"]);
 
 function performEffect(effect, host) {
   if (effect.kind === "health-fact") {
@@ -65,6 +66,22 @@ function performEffect(effect, host) {
       r.facts = r.facts || [];
       r.facts.push({ fact: "round-mismatch", detail: `prompt ${effect.round}, plan ${r.round}`, at: effect.at });
     }, hostArg(host));
+  } else if (effect.kind === "review-seat-spawn") {
+    const trackingFile = join(effect.stateDir, "subagent-tracking.json");
+    withLock(join(effect.stateDir, "subagent-tracking.lock"), () => {
+      const tracking = readJson(trackingFile) || { agents: [] };
+      if (!Array.isArray(tracking.agents)) tracking.agents = [];
+      if (!Array.isArray(tracking.pending_spawns)) tracking.pending_spawns = [];
+      tracking.pending_spawns.push({
+        role: effect.role,
+        bead: effect.bead ?? null,
+        round: effect.round ?? null,
+        mode: effect.mode ?? null,
+        at: effect.at,
+      });
+      if (tracking.pending_spawns.length > 50) tracking.pending_spawns = tracking.pending_spawns.slice(-50);
+      writeJsonAtomic(trackingFile, tracking, hostArg(host));
+    }, { now: host?.now, tries: 25, waitMs: 15 });
   }
 }
 
@@ -84,6 +101,11 @@ export function applyEffects(effects, host) {
       if (effect.kind === "health-fact" && effect.fact !== "gate-blind") continue;
       if (effect.kind === "review-round-mismatch" && !(typeof effect.id === "string" && /^[^/\\\0\s]+$/.test(effect.id) && ![".", ".."].includes(effect.id)
         && Number.isInteger(effect.round) && typeof effect.at === "string")) continue;
+      if (effect.kind === "review-seat-spawn" && !(typeof effect.role === "string" && REVIEW_SEATS.has(effect.role)
+        && (effect.bead === null || effect.bead === undefined || typeof effect.bead === "string")
+        && (effect.round === null || effect.round === undefined || Number.isInteger(effect.round))
+        && (effect.mode === null || effect.mode === undefined || typeof effect.mode === "string")
+        && typeof effect.at === "string")) continue;
       performEffect(effect, host);
       applied++;
     } catch { /* telemetry only */ }
@@ -119,24 +141,49 @@ const PEER_BV_ALLOW = new Set(["init", "ls", "show", "find", "resume", "claim", 
 
 const ROLE_RESTRICTIONS = {
   master: {
-    deny: ["Edit", "MultiEdit"],
+    deny: ["Edit", "MultiEdit", BV("reserve"), BV("release")],
     msg: "Master NEVER edits source code directly — delegate to Workers. Write is allowed only for .oh-my-beads/ state/plan files.",
-    // Master writes only under <cwd>/.oh-my-beads/ and never under the hook-owned
+    // Master writes only under <cwd>/.oh-my-beads/ (real path) and never under the hook-owned
     // project state root (a function: it needs the hook's cwd).
     fileRestriction: (filePath, cwd, host) => {
+      if (!filePath) return false;
       const abs = resolve(cwd, filePath);
-      return inside(abs, join(cwd, ".oh-my-beads")) && !inside(abs, getProjectStateRoot(cwd, host));
+      const real = realResolve(abs);
+      return inside(real, realResolve(join(cwd, ".oh-my-beads")))
+        && !insideReal(abs, getProjectStateRoot(cwd, host));
     },
   },
   scout: {
-    deny: ["Edit", "Agent", BV("reserve"), BV("claim"), ...MASTER_ONLY],
+    deny: ["Edit", "MultiEdit", "NotebookEdit", "Agent", "AskUserQuestion", BV("reserve"), BV("release"), BV("claim"), BV("ls"), ...MASTER_ONLY],
     msg: "Scout is read-only except for CONTEXT.md output. Master spawns Explorers.",
-    fileRestriction: /CONTEXT\.md$/,
+    fileRestriction: (filePath, cwd) => {
+      if (!filePath) return false;
+      const real = realResolve(resolve(cwd, filePath));
+      const histRoot = realResolve(join(cwd, ".oh-my-beads", "history"));
+      if (!inside(real, histRoot)) return false;
+      const rel = real.slice(histRoot.length + (histRoot.endsWith(sep) ? 0 : 1));
+      return /^[^/\\]+[/\\]CONTEXT\.md$/.test(rel);
+    },
   },
   architect: {
-    deny: ["Edit", "Agent", BV("reserve"), BV("claim"), ...MASTER_ONLY],
+    deny: ["Edit", "MultiEdit", "NotebookEdit", "Agent", BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY],
     msg: "Architect does not write code, only plans. Master spawns Explorers and creates beads.",
-    fileRestriction: /(?:^|[/\\])\.oh-my-beads[/\\]plans?[/\\]/,
+    fileRestriction: (filePath, cwd) => {
+      if (!filePath) return false;
+      const real = realResolve(resolve(cwd, filePath));
+      return inside(real, realResolve(join(cwd, ".oh-my-beads", "plans")))
+        || inside(real, realResolve(join(cwd, ".oh-my-beads", "plan")));
+    },
+  },
+  "testcase-author": {
+    deny: ["Edit", "MultiEdit", "NotebookEdit", "Agent", BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY],
+    msg: "Testcase Author does not write code, only test specifications. Master spawns Explorers and creates beads.",
+    fileRestriction: (filePath, cwd) => {
+      if (!filePath) return false;
+      const real = realResolve(resolve(cwd, filePath));
+      return inside(real, realResolve(join(cwd, ".oh-my-beads", "plans")))
+        || inside(real, realResolve(join(cwd, ".oh-my-beads", "plan")));
+    },
   },
   worker: {
     deny: [BV("graph"), ...MASTER_ONLY, "Agent", "AskUserQuestion"], // RR2-07: the Worker calls ls(status="ready")
@@ -147,7 +194,7 @@ const ROLE_RESTRICTIONS = {
     msg: "Reviewer is read-only.",
   },
   explorer: {
-    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", BV("reserve"), BV("release"), BV("claim"), "Agent", ...MASTER_ONLY],
     msg: "Explorer is read-only.",
   },
   executor: {
@@ -155,40 +202,50 @@ const ROLE_RESTRICTIONS = {
     msg: "Executor must not spawn sub-agents or ask user questions.",
   },
   verifier: {
-    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", BV("reserve"), BV("release"), BV("claim"), "Agent", ...MASTER_ONLY],
     msg: "Verifier is read-only.",
   },
   "code-reviewer": {
-    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", BV("reserve"), BV("release"), BV("claim"), "Agent", ...MASTER_ONLY],
     msg: "Code Reviewer is read-only.",
   },
   "security-reviewer": {
-    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", "Agent", ...MASTER_ONLY],
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", BV("reserve"), BV("release"), BV("claim"), "Agent", ...MASTER_ONLY],
     msg: "Security Reviewer is read-only.",
   },
   "fast-scout": {
-    deny: ["Edit", BV("reserve"), BV("claim"), BV("done"), "Agent"],
-    msg: "Fast Scout can only Write BRIEF.md (analysis artifact). No Edit, no beads_village execution.",
-    // Fast Scout CAN use Write, but only for BRIEF.md
-    fileRestriction: /BRIEF\.md$/,
+    deny: ["Write", "Edit", "MultiEdit", "NotebookEdit", BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY, "Agent"],
+    msg: "Fast Scout is strictly read-only. Return a structured inline brief in your final message.",
   },
   "test-engineer": {
-    deny: ["Agent", ...MASTER_ONLY],
-    msg: "Test Engineer must not spawn sub-agents.",
-    // Note: test-engineer CAN use Write/Edit, but only on test files.
-    // The fileRestriction is checked separately below.
-    fileRestriction: /\.(test|spec)\.[^/]+$|(?:^|[/\\])(?:tests?|__tests__)[/\\]/,
+    deny: [BV("graph"), "Agent", "AskUserQuestion", ...MASTER_ONLY],
+    msg: "Test Engineer must not spawn sub-agents, ask user questions, or close beads.",
+    // Note: test-engineer CAN use Write/Edit, but only on test files under <cwd>.
+    // AUD-18: test-engineer owns standalone Disposition: TestEngineer beads and may call
+    // ls, show, claim, reserve, release, msg, inbox (permitted via PEER_BV_ALLOW).
+    fileRestriction: (filePath, cwd) => {
+      if (!filePath) return false;
+      const real = realResolve(resolve(cwd, filePath));
+      const realCwd = realResolve(cwd);
+      if (!inside(real, realCwd)) return false;
+      const rel = real.slice(realCwd.length + (realCwd.endsWith(sep) ? 0 : 1));
+      return /\.(?:test|spec)\.[^/\\]+$/.test(rel) || /(?:^|[/\\])(?:tests?|__tests__)[/\\]/.test(rel);
+    },
   },
   supervisor: {
-    deny: ["Edit", "MultiEdit", "Agent", "AskUserQuestion",
+    deny: ["Edit", "MultiEdit", "NotebookEdit", "Agent", "AskUserQuestion", BATCH,
       BV("reserve"), BV("release"), BV("claim"), ...MASTER_ONLY],
     msg: "Supervisor observes only. It writes its report and nothing else.",
-    fileRestriction: /(?:^|[/\\])supervisor-\d+\.md$/,
+    fileRestriction: (filePath, cwd, host) => {
+      if (!filePath) return false;
+      const abs = resolve(cwd, filePath);
+      const real = realResolve(abs);
+      return /(?:^|[/\\])\.oh-my-beads[/\\]history[/\\][^/\\]+[/\\]supervisor-\d+\.md$/.test(real)
+        && !insideReal(abs, getProjectStateRoot(cwd, host));
+    },
   },
 };
 
-// Roles that must never spawn (spec W7 spawn rule); Master is the only spawner.
-const NO_SPAWN_ROLES = new Set(["scout", "architect", "reviewer", "supervisor"]);
 const REVIEW_SEATS = new Set(["reviewer", "verifier", "code-reviewer", "security-reviewer"]);
 
 /** True when `child` is `parent` or below it (both absolute). */
@@ -221,10 +278,83 @@ function insideReal(child, parent) {
   return inside(child, parent) || inside(realResolve(child), realResolve(parent));
 }
 
+// AUD-11: Read-only Bash allowlist for role === "supervisor" (both headless and user-run /oh-my-beads:supervise).
+// Rejects all shell chaining, redirection, subshells, and command substitution before matching allowed read-only forms.
+const SUPERVISOR_SHELL_META_RE = /[\r\n;&|<>`]|\$\(/;
+const SUPERVISOR_GIT_RE = /^git\s+(?:-C\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+)?(?:diff\s+--stat|status(?:\s+(?:--short|-s))?|log(?:\s+(?:--oneline|-n\s+\d+|--max-count=\d+|--stat|--no-decorate))*)$/;
+const SUPERVISOR_BR_RE = /^br\s+(?:list|show)(?:\s+(?:"[^"$`\\]*"|'[^']*'|[^\s"'$`\\]+))*$/;
+const SUPERVISOR_STATE_BRIDGE_RE = /^node\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+list(?:\s+--cwd\s+(?:"[^"$`\\]+"|'[^']+'|[^\s"'$`\\]+))?$/;
+const SUPERVISOR_RESERVE_RE = /^node\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s+--reserve(?:\s+(?:--state-dir|--cwd)\s+(?:"[^"$`\\]+"|'[^']+'|[^\s"'$`\\]+))*$/;
+
+function isSafePluginScriptPath(rawPath, suffixRe) {
+  if (!rawPath || rawPath.includes("..")) return false;
+  const stripped = rawPath.replace(/^\$(?:\{CLAUDE_PLUGIN_ROOT\}|CLAUDE_PLUGIN_ROOT)(?=[/\\])/, "");
+  if (stripped.includes("$")) return false;
+  return suffixRe.test(stripped);
+}
+
+function isSupervisorAllowedBash(command, cwd) {
+  if (typeof command !== "string") return false;
+  const cmd = command.trim();
+  if (!cmd || SUPERVISOR_SHELL_META_RE.test(cmd)) return false;
+
+  const gitM = SUPERVISOR_GIT_RE.exec(cmd);
+  if (gitM) {
+    const dir = gitM[1] ?? gitM[2] ?? gitM[3];
+    if (dir !== undefined) {
+      if (dir.includes("$") || dir.includes("..")) return false;
+      if (realResolve(resolve(cwd, dir)) !== realResolve(cwd)) return false;
+    }
+    return true;
+  }
+
+  if (SUPERVISOR_BR_RE.test(cmd)) return true;
+
+  const sbM = SUPERVISOR_STATE_BRIDGE_RE.exec(cmd);
+  if (sbM) {
+    return isSafePluginScriptPath(sbM[1] ?? sbM[2] ?? sbM[3], /(?:^|[/\\])scripts[/\\]state-tools[/\\]state-bridge\.cjs$/);
+  }
+
+  const resM = SUPERVISOR_RESERVE_RE.exec(cmd);
+  if (resM) {
+    return isSafePluginScriptPath(resM[1] ?? resM[2] ?? resM[3], /(?:^|[/\\])scripts[/\\]supervisor-launch\.mjs$/);
+  }
+
+  return false;
+}
+
+/** AUD-11: Detect Scout spawn mode (`exploration` vs `synthesis`) when available. */
+function detectScoutSpawnMode(data, host, options) {
+  if (host.kind === "pi") {
+    const m = options?.workflow?.mode;
+    return typeof m === "string" && m.trim() ? m.trim().toLowerCase() : null;
+  }
+  const tp = typeof data.agent_transcript_path === "string" ? data.agent_transcript_path : "";
+  if (!tp) return null;
+  const transcript = readTranscript(tp, host);
+  const lines = Array.isArray(transcript?.lines) ? transcript.lines.slice(0, 5) : [];
+  for (const line of lines) {
+    if (!line) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    const strings = [];
+    const walk = (v) => { if (typeof v === "string") strings.push(v); else if (v && typeof v === "object") Object.values(v).forEach(walk); };
+    walk(obj);
+    for (const t of strings) {
+      const m = /^(?:## )?MODE:\s*(\S+)/im.exec(t);
+      if (m) return m[1].trim().toLowerCase();
+    }
+  }
+  return null;
+}
+
 const FILE_WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 // #16b: `Monitor` (Claude Code 2.1.332) runs `tool_input.command` as a shell command and follows the Bash permission
 // rules. A `ws` input (WebSocket watch) has no command. Every Bash check below also applies to Monitor.
 const isShellTool = (toolName) => toolName === "Bash" || toolName === "Monitor";
+const PROTECTED_TOOL_RE = /^(?:Bash|Monitor|PowerShell|mcp__.*beads.*)$/;
+const isProtectedTool = (rawName, canonName) =>
+  PROTECTED_TOOL_RE.test(rawName) || PROTECTED_TOOL_RE.test(canonName);
 
 // --- Dangerous Bash Commands ---
 const BASH_BLOCKLIST = [
@@ -328,10 +458,41 @@ const BASH_WRITE_RE = /(?<![0-9&>])>|\b(?:rm|mv|cp|tee|truncate|dd|ln|install|to
 // RR2-06: `.beads` (the bead database) is Master-only for a Peer; reads stay allowed.
 const BEADS_PATH_RE = /\.beads(?![\w-])/;
 const BEADS_BASH_WRITE_RE = /\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset|clean)\b/;
-// RR2-10: the user-level state home (`~/.oh-my-beads`, `$OMB_HOME`), not the project's own `.oh-my-beads/`.
-const OMB_HOME_RE = /\bOMB_HOME\b|(?:~|\$\{?HOME\}?|\/home\/[^/\s]+|\/Users\/[^/\s]+|\/root)\/\.oh-my-beads/;
+// RR2-10: the user-level state home (`~/.oh-my-beads`, `$OMB_HOME`), not the project's own `.oh-my-beads/` and not an env override (`OMB_HOME=/tmp/...`).
+const OMB_HOME_RE = /\bOMB_HOME\b(?!=)|(?:~|\$\{?HOME\}?|\/home\/[^/\s]+|\/Users\/[^/\s]+|\/root)\/\.oh-my-beads/;
+// AUD-12: project-level Claude settings and MCP config are protected for Peers in Bash too (matching file-tool guard when fence is off).
+const PROTECTED_CONFIG_RE = /(?:^|[\s/'"=>])(?:\.claude\/settings[^/\s'"]*\.json|\.mcp\.json)(?=$|[\s'"&|;)`])/;
 const FIND_DELETE_RE = /\bfind\b[^\n]*-delete\b/;
 const AP1_RE = /expected verdict|should (?:pass|approve)|prior findings:/i;
+
+/**
+ * AUD-09: strip markdown `## Acceptance Criteria` (or deeper heading) sections
+ * before testing AP1_RE so pasted criteria ("tests should pass", "admin should approve")
+ * do not falsely block legitimate Round 1 review spawns, while preserving AP-1
+ * bias detection elsewhere in the brief.
+ */
+function stripAcceptanceCriteria(prompt) {
+  const lines = String(prompt).split(/\r?\n/);
+  const out = [];
+  let skipLevel = 0;
+  for (const line of lines) {
+    const hm = /^\s*(#{1,6})\s+(.+?)\s*$/.exec(line);
+    if (hm) {
+      const level = hm[1].length;
+      const title = hm[2].replace(/[:#]+$/, "").trim().toLowerCase();
+      if (skipLevel > 0) {
+        if (level <= skipLevel) skipLevel = 0;
+        else continue;
+      }
+      if (title === "acceptance criteria") {
+        skipLevel = level;
+        continue;
+      }
+    }
+    if (skipLevel === 0) out.push(line);
+  }
+  return out.join("\n");
+}
 
 /** Session context for the gates; `beads` is true only for an active mr.beads session. */
 function sessionContext(data, x) {
@@ -369,7 +530,7 @@ function runGates(data, toolName, x) {
   const input = data.tool_input || {};
 
   // 1. State owner: hook-owned files under the project state root.
-  if (toolName === "Write" || toolName === "Edit" || toolName === "MultiEdit") {
+  if (FILE_WRITE_TOOLS.has(toolName)) {
     const fp = extractFilePath(data);
     if (fp && insideReal(resolve(cwd, fp), getProjectStateRoot(cwd, host))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
@@ -379,14 +540,18 @@ function runGates(data, toolName, x) {
   // 1-peer. P2-3: a Peer file tool may not write the hook's own configuration or the user's Claude settings: the state
   //    home (all of OMB_HOME: config.json, doneGate off), ~/.claude, the plugin itself, `<cwd>/.claude/settings*.json`
   //    and `<cwd>/.mcp.json`. Wider than the project state root on purpose, for a Peer only; Master is not touched.
+  //    AUD-13: in `--plugin-dir <this repo>` dev mode (`cwd` is the plugin root or inside it), skip pluginRoot
+  //    consistently with fence.mjs so Peers can edit the repo while installed plugins outside `cwd` stay denied.
   if (FILE_WRITE_TOOLS.has(toolName) && data.agent_id) {
     const fp = extractFilePath(data);
     if (fp) {
       const abs = resolve(cwd, fp);
       const real = realResolve(abs);
+      const pluginRoot = host.kind === "pi" ? host.pluginRoot : host.env.CLAUDE_PLUGIN_ROOT;
+      const includePlugin = pluginRoot && !insideReal(resolve(cwd), pluginRoot);
       const roots = (host.kind === "pi"
-        ? [getSystemRoot(host), host.configDir, host.pluginRoot]
-        : [getSystemRoot(host), join(host.homeDir, ".claude"), host.env.CLAUDE_PLUGIN_ROOT]).filter(Boolean);
+        ? [getSystemRoot(host), host.configDir, includePlugin ? pluginRoot : null]
+        : [getSystemRoot(host), join(host.homeDir, ".claude"), includePlugin ? pluginRoot : null]).filter(Boolean);
       const claudeDir = realResolve(join(cwd, ".claude"));
       if (roots.some((r) => insideReal(abs, r))
         || (dirname(real) === claudeDir && /^settings.*\.json$/.test(basename(real)))
@@ -420,7 +585,9 @@ function runGates(data, toolName, x) {
     // RR2-10: also the state home itself (`cd ~/.oh-my-beads && rm -rf projects`, `$OMB_HOME`, `find ... -delete`).
     const omb = host.env.OMB_HOME;
     const touchesRoot = command.includes(root) || /\.oh-my-beads\/projects\b/.test(command)
-      || OMB_HOME_RE.test(command) || command.includes(join(host.homeDir, ".oh-my-beads")) || (omb && command.includes(omb));
+      || OMB_HOME_RE.test(command)
+      || (getEnforceConfig(host).fence !== "on" && PROTECTED_CONFIG_RE.test(command))
+      || command.includes(join(host.homeDir, ".oh-my-beads")) || (omb && command.includes(omb));
     if (stateBridgeWrite(command) || (touchesRoot && (BASH_WRITE_RE.test(command) || FIND_DELETE_RE.test(command)))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
     }
@@ -513,10 +680,10 @@ function runGates(data, toolName, x) {
     if (!seat || seat === "general-purpose") {
       return { type: "deny", reason: "SPAWN-RULE: subagent_type required (oh-my-beads:<role>)" };
     }
-    // PR-03: a subagent of an unknown type (no role table) cannot spawn; the known roles
-    // are handled by their own tables below.
+    // PR-03 / AUD-10: deny ANY subagent calling Agent before review-round-mismatch recording
+    // so no Peer can mutate reviews/<id>.json on a denied call.
     const caller = stripAgentPrefix(data.agent_type);
-    if (data.agent_id && !ROLE_RESTRICTIONS[caller]) {
+    if (data.agent_id) {
       return { type: "deny", reason: `SPAWN-RULE: only Master spawns Peers (role ${caller || "unknown"})` };
     }
     // PR-03: Master spawns only OMB Peers: `oh-my-beads:<role>` or a bare role name; never
@@ -533,13 +700,15 @@ function runGates(data, toolName, x) {
       const prompt = typeof input.prompt === "string" ? input.prompt : "";
       const beadM = /^\s*BEAD:\s*(\S+)/m.exec(prompt);
       const hasPhase = /^\s*PHASE-REVIEW:/m.test(prompt);
-      const validate = /^\s*MODE: validate\b/m.test(prompt);
+      const modeM = /^\s*MODE:\s*(\S+)/im.exec(prompt);
+      const modeRaw = modeM ? modeM[1].trim().toLowerCase() : null;
+      const validate = /^\s*MODE:\s*validate\b/im.test(prompt);
       if (!beadM && !hasPhase && !validate) {
         return { type: "deny", reason: "REVIEW-SPAWN: missing label BEAD|PHASE-REVIEW|MODE" };
       }
-      const roundM = /^ROUND: (\d+)$/m.exec(prompt);
+      const roundM = /^\s*ROUND:\s*(\d+)\s*$/m.exec(prompt);
       let round = roundM ? parseInt(roundM[1], 10) : 1;
-      if (beadM) {
+      if (beadM && !hasPhase) {
         const id = beadM[1];
         const rec = readReview(S, id);
         if (!rec || rec.status !== "frozen") return { type: "deny", reason: `REVIEW-SPAWN: no frozen REVIEW-PLAN for ${id}` };
@@ -549,13 +718,35 @@ function runGates(data, toolName, x) {
         }
         if (!roundM) round = rec.round;
       }
-      if (round === 1 && AP1_RE.test(prompt)) return { type: "deny", reason: "REVIEW-SPAWN: brief violates AP-1" };
+      if (round === 1 && AP1_RE.test(stripAcceptanceCriteria(prompt))) {
+        return { type: "deny", reason: "REVIEW-SPAWN: brief violates AP-1" };
+      }
+      // AUD-09: record pending seat binding so SubagentStart binds agent_id to (bead, round, mode).
+      if (ctx.canWrite && S) {
+        const boundBead = (!hasPhase && beadM) ? beadM[1] : null;
+        const boundMode = modeRaw || (hasPhase ? "phase-review" : (boundBead ? "review" : "unknown"));
+        x.record({
+          kind: "review-seat-spawn",
+          stateDir: S,
+          role: seat,
+          bead: boundBead,
+          round,
+          mode: boundMode,
+          at: new Date(host.now()).toISOString(),
+        });
+      }
     }
     return null;
   }
 
-  // 5. Supervisor gate on GATE questions.
-  if (toolName === "AskUserQuestion") {
+  // 4a. AUD-10: SendMessage is Master-only; Peers communicate via beads-village msg().
+  if (toolName === "SendMessage" && data.agent_id) {
+    const caller = stripAgentPrefix(data.agent_type);
+    return { type: "deny", reason: `SEND-MESSAGE: only Master may use SendMessage (role ${caller || "unknown"})` };
+  }
+
+  // 5. Supervisor gate on GATE questions (Master / main thread only — never a Peer).
+  if (toolName === "AskUserQuestion" && !data.agent_id) {
     // The automatic Supervisor launcher writes state and detaches a process: CC only. pi has no gate launcher in this evaluator.
     if (host.kind === "pi") return null;
     const cfg = getSupervisorConfig(host);
@@ -643,7 +834,7 @@ function fenceStep(data, toolName, x) {
   // pi has no fence backend yet (a later bead owns it): with enforce.fence on, a Peer's shell is refused, never run unfenced.
   if (host.kind === "pi") return { type: "deny", reason: "FENCE: enforce.fence is on but the pi host has no fence backend; a Peer's shell is refused rather than run unfenced" };
   const cwd = data.cwd || host.projectDir;
-  const rule = userBashVerdict(command, host.env.CLAUDE_PROJECT_DIR || cwd);
+  const rule = userBashVerdict(command, host.env.CLAUDE_PROJECT_DIR || cwd, { toolName, host });
   if (rule?.decision === "deny") {
     return { type: "deny", reason: `PERMISSION-RULE: your settings deny this command (${rule.rule} in ${rule.file}); the fence rewrite would hide it from Claude Code's own check, so the hook applies the rule` };
   }
@@ -652,12 +843,12 @@ function fenceStep(data, toolName, x) {
   if (escapes.length) {
     return { type: "deny", reason: `FENCE: a Peer may not run ${escapes.join(", ")} while enforce.fence is on: it starts work outside the fence (.beads and the OMB state root would be writable there)` };
   }
-  const targets = fenceTargets(cwd);
-  const p = probeFence(targets);
+  const targets = fenceTargets(cwd, host);
+  const p = probeFence(targets, host);
   if (!p.ok) {
     return { type: "deny", reason: `FENCE: enforce.fence is on but no fence can start (${p.reason}). A Peer's Bash is refused rather than run unfenced. Use the Write/Edit tools, or ask the user to set enforce.fence to off.` };
   }
-  return { updatedInput: { ...data.tool_input, command: wrapFence(command, targets, p.backend) }, backend: p.backend,
+  return { updatedInput: { ...data.tool_input, command: wrapFence(command, targets, p.backend, host) }, backend: p.backend,
     ask: rule ? `your settings ask before this command (${rule.rule} in ${rule.file})` : undefined };
 }
 
@@ -754,7 +945,14 @@ export function handle(input, host, options = {}) {
   // path; the main thread (Master) gets a warning line only.
   if (!supervisorRun(host)) {
     let bad = null;
-    try { bad = unreadableState(x); } catch (err) { if (strict) throw err; /* a hook bug (a non-string cwd) is not a permission problem: the existing hook-error path decides */ }
+    try { bad = unreadableState(x); } catch (err) {
+      if (strict) throw err;
+      if (isProtectedTool(rawToolName, toolName)) {
+        stderr(`[oh-my-beads] unreadableState error on ${rawToolName}: ${err?.message}\n`);
+        return emit("block", `GUARD-ERROR: state readability check failed for ${rawToolName} (${err?.message ?? err})`);
+      }
+      /* a hook bug (a non-string cwd) on a non-protected tool is not a permission problem: the existing hook-error path decides */
+    }
     if (bad) {
       const msg = `${bad.path} ${bad.why}, so the hook cannot tell which gates and fence apply (an unreadable session reads as none)`;
       if (data.agent_id) {
@@ -769,7 +967,7 @@ export function handle(input, host, options = {}) {
     const len = String(extractBashCommand(data) ?? "").length;
     if (len > MAX_PEER_COMMAND) {
       const reason = `SIZE: a subagent's shell command of ${len} characters is over the ${MAX_PEER_COMMAND} limit the hook can check in time; write the data to a file with the Write tool`;
-      if (host.kind !== "pi" && hasBashRules(host.env.CLAUDE_PROJECT_DIR || data.cwd || host.projectDir)) { // the user has Bash rules: ask, since the command cannot be read against them
+      if (host.kind !== "pi" && hasBashRules(host.env.CLAUDE_PROJECT_DIR || data.cwd || host.projectDir, { toolName, host })) { // the user has rules for this tool: ask, since the command cannot be read against them
         return { continue: true, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: `[oh-my-beads] ${reason}` } };
       }
       return emit("block", reason);
@@ -846,18 +1044,37 @@ export function handle(input, host, options = {}) {
 
     const restrictions = ROLE_RESTRICTIONS[role];
 
-    // Spawn rule: only Master spawns Peers.
-    if (toolName === "Agent" && NO_SPAWN_ROLES.has(role)) {
-      return emit("block", `SPAWN-RULE: only Master spawns Peers (role ${role})`);
+    // AUD-10: SendMessage is Master-only for OMB Peer roles.
+    if (toolName === "SendMessage" && role !== "master") {
+      return emit("block", `SEND-MESSAGE: only Master may use SendMessage (role ${role})`);
     }
 
-    // Check tool deny list
+    // Check tool deny list (spec W7 spawn rule: every non-master role denies Agent).
     const blocked = restrictions.deny.find((t) => toolName === t);
     if (blocked) {
+      if (toolName === "Agent") {
+        return emit("block", `SPAWN-RULE: only Master spawns Peers (role ${role}). ${restrictions.msg}`);
+      }
       return emit("block", `${restrictions.msg} Tool '${rawToolName}' is not allowed for ${role} role.`);
     }
 
-    // Check file restriction (test-engineer, master, scout, architect, supervisor)
+    // AUD-11: User-run and headless Supervisor Bash/Monitor commands must match the read-only observation allowlist.
+    if (role === "supervisor" && isShellTool(toolName)) {
+      const cmd = extractBashCommand(data);
+      if (!isSupervisorAllowedBash(cmd, data.cwd || host.projectDir)) {
+        return emit("block",
+          "Supervisor is read-only and may only run observation Bash commands " +
+          "(git diff --stat, git log, git status, br list, br show, state-bridge.cjs list, supervisor-launch.mjs --reserve)."
+        );
+      }
+    }
+
+    // AUD-11: Scout in exploration mode is read-only and must not write CONTEXT.md.
+    if (role === "scout" && FILE_WRITE_TOOLS.has(toolName) && detectScoutSpawnMode(data, host, options) === "exploration") {
+      return emit("block", "Scout in exploration mode is read-only and cannot write CONTEXT.md (CONTEXT.md is written in synthesis mode only).");
+    }
+
+    // Check file restriction (test-engineer, master, scout, architect, fast-scout, supervisor)
     if (restrictions.fileRestriction && FILE_WRITE_TOOLS.has(toolName)) {
       const filePath = extractFilePath(data);
       const allowed = typeof restrictions.fileRestriction === "function"
@@ -878,6 +1095,10 @@ export function handle(input, host, options = {}) {
   if (!supervisorRun(host)) {
     try { gate = runGates(data, toolName, x); } catch (err) {
       if (strict) throw err;
+      if (isProtectedTool(rawToolName, toolName)) {
+        stderr(`[oh-my-beads] gate error on ${rawToolName}: ${err?.message}\n`);
+        return emit("block", `GUARD-ERROR: gate check failed for ${rawToolName} (${err?.message ?? err})`);
+      }
       stderr(`[oh-my-beads] gate error ignored: ${err?.message}\n`);
     }
   }

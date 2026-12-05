@@ -29,32 +29,38 @@ import { readFileSync, writeFileSync, rmSync } from "fs";
 import { join } from "path";
 import { upgradePrompt } from "../prompt-leverage.mjs";
 import { getProjectStateRoot, ensureDir } from "../state-tools/resolve-state-dir.mjs";
-import { buildHookOutput, getQuietLevel, isRegularFile } from "../helpers.mjs";
+import { buildHookOutput, writeJsonAtomic, getQuietLevel, isRegularFile } from "../helpers.mjs";
 import { loadMemory, saveMemory, addDirective } from "../project-memory.mjs";
-import { loadConfig, DEFAULT_MODELS } from "../config.mjs";
+import { loadConfig, DEFAULT_MODELS, DEFAULT_PROFILE, MODEL_PROFILES } from "../config.mjs";
 import { isWorkflowRoot, workflowSelection } from "./workflow.mjs";
 
 // --- Config ---
 const KEYWORDS = [
   // Cancel patterns (check first — order matters)
-  { pattern: /\b(?:cancel\s*mr\.?fast|stop\s*mr\.?fast)\b/i, action: "cancel" },
-  { pattern: /\b(?:cancel\s*mr\.?beads|stop\s*mr\.?beads)\b/i, action: "cancel" },
-  { pattern: /\b(?:cancel\s*omb|stop\s*omb|cancel\s*oh-my-beads)\b/i, action: "cancel" },
+  { pattern: /\b(?:cancel|stop)\s*mr\.?\s*fast\b/i, action: "cancel" },
+  { pattern: /\b(?:cancel|stop)\s*mr\.?\s*beads\b/i, action: "cancel" },
+  { pattern: /\b(?:cancel|stop)\s*(?:omb|oh-my-beads)\b/i, action: "cancel" },
   // Update pattern (before invoke patterns to avoid omb catching it)
-  { pattern: /\b(?:update\s*omb|omb\s*update|update\s*oh-my-beads|upgrade\s*omb|omb\s*upgrade)\b/i, action: "update" },
+  { pattern: /\b(?:update\s*omb|omb\s*update|update\s*oh-my-beads|upgrade\s*(?:omb|oh-my-beads)|omb\s*upgrade)\b/i, action: "update" },
   // Setup pattern (before invoke patterns to avoid omb catching it)
   { pattern: /\b(?:setup\s+omb|omb\s+setup|setup\s+oh-my-beads)\b/i, action: "setup" },
   // Doctor pattern (before invoke patterns to avoid omb catching it)
   { pattern: /\b(?:doctor\s+omb|omb\s+doctor|doctor\s+oh-my-beads)\b/i, action: "doctor" },
-  // External context pattern (before invoke patterns to avoid omb catching it)
+  // External context pattern
   { pattern: /\b(?:fetch\s+docs|find\s+docs|external\s+context)\b/i, action: "external-context" },
-  // Learn pattern (before invoke patterns to avoid omb catching it)
+  // Learn pattern
   { pattern: /\b(?:learn\s+this|save\s+this|remember\s+this\s+pattern)\b/i, action: "learn" },
   // Invoke patterns (mr.fast before omb to avoid omb catching everything)
   { pattern: /\b(?:mr\.?\s*fast|mrfast)\b/i, action: "invoke-fast" },
   { pattern: /\b(?:mr\.?\s*beads|mrbeads)\b/i, action: "invoke" },
   { pattern: /\b(?:oh-my-beads|omb)\b/i, action: "invoke" },
 ];
+
+// Exclude "supervise omb" / "omb supervise" / "supervise oh-my-beads" / "supervise mr.beads"
+// from accidentally triggering invoke (supervision is user-invoked via /oh-my-beads:supervise).
+const SUPERVISE_PATTERN = /\b(?:supervise\s+(?:omb|oh-my-beads|mr\.?\s*beads|mrbeads)|(?:omb|oh-my-beads|mr\.?\s*beads|mrbeads)\s+supervise)\b/i;
+
+const COMMAND_ACTIONS = new Set(["cancel", "update", "setup", "doctor"]);
 
 /**
  * C1: the directory whose project state this hook selects. On pi that is the
@@ -82,20 +88,31 @@ function getStateDir(ctx) {
 
 /**
  * Build a model configuration section for skill invocations.
- * Only includes roles that differ from defaults.
- * @returns {string} Model config section or empty string if all defaults.
+ * Silent ("") on default `balanced` profile with no custom overrides.
+ * Displays active non-default profile and/or overrides differing from that profile.
+ * @returns {string} Model config section or empty string if default profile with no overrides.
  */
 function buildModelConfigSection(host) {
   try {
     const config = loadConfig(host);
+    const profile = config.profile || DEFAULT_PROFILE;
+    const baseModels = MODEL_PROFILES[profile] || DEFAULT_MODELS;
     const overrides = [];
     for (const [role, model] of Object.entries(config.models)) {
-      if (model !== DEFAULT_MODELS[role]) {
+      if (model !== baseModels[role]) {
         overrides.push(`  - ${role}: ${model}`);
       }
     }
-    if (overrides.length === 0) return "";
-    return `\n\n## Model Configuration\nCustom model overrides active:\n${overrides.join("\n")}\nAll other roles use defaults.`;
+    if (profile === DEFAULT_PROFILE && overrides.length === 0) return "";
+    if (profile === DEFAULT_PROFILE) {
+      return `\n\n## Model Configuration\nCustom model overrides active:\n${overrides.join("\n")}\nAll other roles use defaults.`;
+    }
+    const lines = [`\n\n## Model Configuration\nProfile: ${profile}`];
+    if (overrides.length > 0) {
+      lines.push(`Custom model overrides active:\n${overrides.join("\n")}`);
+    }
+    lines.push(`All other roles use ${profile} profile defaults.`);
+    return lines.join("\n");
   } catch {
     return "";
   }
@@ -104,26 +121,52 @@ function buildModelConfigSection(host) {
 // --- Helpers ---
 function sanitize(text) {
   return text
-    .replace(/<[^>]+>/g, "")       // strip XML/HTML tags
-    .replace(/`[^`]+`/g, "")       // strip inline code
-    .replace(/```[\s\S]*?```/g, "") // strip fenced code blocks
-    .replace(/https?:\/\/\S+/g, "") // strip URLs
+    .replace(/<[^>]+>/g, "")          // strip XML/HTML tags
+    .replace(/```[\s\S]*?```/g, "")   // strip fenced code blocks BEFORE inline code
+    .replace(/`[^`]+`/g, "")          // strip inline code
+    .replace(/https?:\/\/\S+/g, "")   // strip URLs
     .replace(/[\/\\][\w.\-\/\\]+/g, ""); // strip file paths
 }
 
-function isInformational(text, keyword) {
-  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const kwRegex = new RegExp(escaped, "gi");
-  let match;
-  while ((match = kwRegex.exec(text)) !== null) {
-    // Check ±80 char context window around the match
-    const start = Math.max(0, match.index - 80);
-    const end = Math.min(text.length, match.index + match[0].length + 80);
-    const window = text.slice(start, end).toLowerCase();
-    // English inquiry patterns
-    if (/(?:what|how|why|explain|describe|tell\s+me\s+about|does|can|is\s+there|when\s+to\s+use|where|who)\s+(?:is|does|are|do|should|would|could|can)?/.test(window)) return true;
-    // Trailing question mark within window
-    if (/\?\s*$/.test(window.trim())) return true;
+// Sanitize text for Mr.Fast intent classification: strip XML tags, code blocks,
+// URLs, and stack-trace frames while preserving explicit file paths like `src/auth.ts:42`.
+function sanitizeForIntent(text) {
+  return text
+    .replace(/<[^>]+>/g, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`]+`/g, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\bat\s+(?:async\s+)?(?:[\w.$<>[\]]+\s+)?\([^)\n]*:\d+(?::\d+)?\)/gi, "")
+    .replace(/^\s*at\s+\S+:\d+(?::\d+)?\s*$/gm, "")
+    .replace(/\bFile\s+"[^"\n]+",\s*line\s+\d+\b/gi, "");
+}
+
+const BEFORE_INQUIRY = /\b(?:what(?:'s|\s+(?:is|are|does|do|would|should|could|can))|how(?:'s|\s+(?:is|are|does|do|would|should|could|can|to))|why(?:'s|\s+(?:is|are|does|do|would|should|could|can|use))|when(?:'s|\s+(?:is|are|does|do|would|should|could|can|to))|where(?:'s|\s+(?:is|are|does|do|can))|who(?:'s|\s+(?:is|are))|explain|describe|tell\s+me\s+(?:about|what|how|why)|is\s+there|can\s+(?:i|we|you)|should\s+(?:i|we)|would\s+(?:i|we)|could\s+(?:i|we))\b/i;
+const CLAUSE_OPENER_INQUIRY = /^(?:does|do\s+(?:i|we)|is|are)\b/i;
+const AFTER_META_INQUIRY = /^[\s,:;\u2014-]+(?:what\s+(?:is|are|does|do)\s+(?:it|that|this)\b|how\s+does\s+(?:it|that|this)\s+work\b|explain\b|describe\b)/i;
+
+function isMatchInformational(text, matchIndex, matchLength) {
+  const winStart = Math.max(0, matchIndex - 80);
+  const winEnd = Math.min(text.length, matchIndex + matchLength + 80);
+  const rawBefore = text.slice(winStart, matchIndex);
+  const rawAfter = text.slice(matchIndex + matchLength, winEnd);
+
+  // Stay within the current sentence for `before` (do not split on `mr.` or file dots)
+  const beforeParts = rawBefore.split(/(?:[?!\n]|(?<!\bmr)\.\s+)/i);
+  const before = (beforeParts[beforeParts.length - 1] ?? "").trim();
+
+  // Stay within the current line for `after`
+  const nlIdx = rawAfter.indexOf("\n");
+  const after = (nlIdx >= 0 ? rawAfter.slice(0, nlIdx) : rawAfter).trim();
+
+  if (before && (BEFORE_INQUIRY.test(before) || CLAUSE_OPENER_INQUIRY.test(before))) {
+    return true;
+  }
+  if (before === "" && /^\?+$/.test(after)) {
+    return true;
+  }
+  if (AFTER_META_INQUIRY.test(rawAfter)) {
+    return true;
   }
   return false;
 }
@@ -141,6 +184,37 @@ function firstEffectiveIndex(text, pattern) {
     if (m[0].length === 0) re.lastIndex++;
   }
   return -1;
+}
+
+function spansOverlap(start, end, spans) {
+  for (const [s, e] of spans) {
+    if (start < e && end > s) return true;
+  }
+  return false;
+}
+
+function collectSpans(text, pattern, out) {
+  const re = new RegExp(pattern.source, "gi");
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[0].length === 0) { re.lastIndex++; continue; }
+    out.push([m.index, m.index + m[0].length]);
+  }
+}
+
+function findEffectiveMatch(text, pattern, blockedSpans = []) {
+  const re = new RegExp(pattern.source, "gi");
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[0].length === 0) { re.lastIndex++; continue; }
+    const start = m.index;
+    const end = start + m[0].length;
+    if (spansOverlap(start, end, blockedSpans)) continue;
+    if (NEGATOR.test(text.slice(Math.max(0, start - 80), start))) continue;
+    if (isMatchInformational(text, start, m[0].length)) continue;
+    return { index: start, end };
+  }
+  return null;
 }
 
 const HOOK_EVENT = "UserPromptSubmit";
@@ -166,22 +240,64 @@ function ensureStateDirs(ctx) {
 function writeSessionState(ctx, phase, mode = "mr.beads", intent = undefined) {
   const stateDir = ctx.stateDir ?? join(getProjectDir(ctx), "sessions", ctx.sessionId);
   ensureDir(stateDir);
+  const nowIso = new Date(ctx.host.now()).toISOString();
   const state = {
     current_phase: phase,
     active: true,
     mode,
-    started_at: new Date(ctx.host.now()).toISOString(),
+    started_at: nowIso,
+    last_checked_at: nowIso,
     reinforcement_count: 0,
     awaiting_confirmation: true,
   };
   if (intent) state.intent = intent;
-  const content = JSON.stringify(state, null, 2);
-  try {
-    writeFileSync(join(stateDir, "session.json"), content, ctx.stateDir ? undefined : { flag: "wx" });
-  } catch (error) {
-    if (!ctx.stateDir && error.code === "EEXIST") return false;
-    throw error;
+  const sessionFile = join(stateDir, "session.json");
+  if (!ctx.stateDir) {
+    // Fresh unbound pi root: create-only (`wx`) so we never overwrite an existing workflow.
+    try {
+      writeFileSync(sessionFile, JSON.stringify(state, null, 2), { flag: "wx" });
+    } catch (error) {
+      if (error.code === "EEXIST") return false;
+      throw error;
+    }
+    return true;
   }
+  writeJsonAtomic(sessionFile, state, ctx.host);
+  return true;
+}
+
+const TERMINAL_PHASES = new Set([
+  "complete", "completed", "failed", "cancelled", "canceled", "fast_complete",
+]);
+const SESSION_STALE_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+function isSessionLive(session, nowMs) {
+  if (!session || !session.active) return false;
+  if (session.current_phase && TERMINAL_PHASES.has(session.current_phase)) return false;
+  const ts = session.last_checked_at || session.started_at;
+  if (ts) {
+    const parsed = Date.parse(ts);
+    if (Number.isFinite(parsed) && nowMs - parsed > SESSION_STALE_MS) return false;
+  }
+  return true;
+}
+
+function isBareResume(clean, mode) {
+  const kwPattern = mode === "mr.fast"
+    ? /\b(?:mr\.?\s*fast|mrfast)\b/gi
+    : /\b(?:oh-my-beads|omb|mr\.?\s*beads|mrbeads)\b/gi;
+  const rest = clean.replace(kwPattern, "").replace(/^[\s:,.!?-]+|[\s:,.!?-]+$/g, "");
+  return rest === "" || /^(?:resume|continue)$/i.test(rest);
+}
+
+function touchSessionState(ctx, currentSession) {
+  if (!ctx.stateDir) return false;
+  const stateDir = getStateDir(ctx);
+  ensureDir(stateDir);
+  writeJsonAtomic(join(stateDir, "session.json"), {
+    ...currentSession,
+    last_checked_at: new Date(ctx.host.now()).toISOString(),
+  }, ctx.host);
   return true;
 }
 
@@ -190,8 +306,8 @@ function writeSessionState(ctx, phase, mode = "mr.beads", intent = undefined) {
 // Turbo: requires BOTH an explicit file path (with extension) AND a specific location
 // (line number, function name, or very specific change like "remove a debug log")
 const TURBO_PATTERNS = [
-  // file.ext:linenum — explicit file with line number
-  /[\w./\\-]+\.\w{1,5}\s*:\s*\d+/i,
+  // file.ext:linenum — explicit file with line number (not host.com:port/path)
+  /[\w./\\-]+\.\w{1,5}\s*:\s*\d+(?!\s*\/)/i,
   // line N of/in file.ext — line number referencing a file
   /\bline\s+\d+\s+(?:of|in)\s+[\w./\\-]+\.\w{1,5}\b/i,
   // on line N of/in file.ext
@@ -220,18 +336,20 @@ const COMPLEX_PATTERNS = [
 
 /**
  * Classify the user's Mr.Fast prompt into an intent tier.
- * @param {string} rawPrompt - The raw user prompt (before sanitization)
+ * @param {string} rawPrompt - The raw user prompt (sanitized internally for URLs/code/stack traces)
  * @returns {"turbo"|"standard"|"complex"}
  */
 function classifyFastIntent(rawPrompt) {
-  // Check complex first — complex overrides turbo
+  const intentText = sanitizeForIntent(rawPrompt);
+
+  // Check complex first — complex overrides turbo, respecting negation ("don't redesign")
   for (const pattern of COMPLEX_PATTERNS) {
-    if (pattern.test(rawPrompt)) return "complex";
+    if (firstEffectiveIndex(intentText, pattern) >= 0) return "complex";
   }
 
   // Check turbo patterns (explicit file + approach)
   for (const pattern of TURBO_PATTERNS) {
-    if (pattern.test(rawPrompt)) return "turbo";
+    if (pattern.test(intentText)) return "turbo";
   }
 
   // Default to standard (safest path for ambiguous prompts)
@@ -317,29 +435,43 @@ function readCurrentSession(ctx) {
   }
 }
 
+function deactivateSessionFile(sessionFile, nowIso, host, { onlyIfActive = false } = {}) {
+  if (!isRegularFile(sessionFile)) return;
+  try {
+    const state = JSON.parse(readFileSync(sessionFile, "utf8"));
+    if (onlyIfActive && !state.active) return;
+    state.active = false;
+    state.current_phase = "cancelled";
+    state.cancel_requested = true;
+    state.cancelled_at = nowIso;
+    state.last_checked_at = nowIso;
+    writeJsonAtomic(sessionFile, state, host);
+  } catch {
+    if (!onlyIfActive) rmSync(sessionFile, { force: true });
+  }
+}
+
 function clearSessionState(ctx) {
   const stateDir = getStateDir(ctx);
   const sessionFile = join(stateDir, "session.json");
+  const nowIso = new Date(ctx.host.now()).toISOString();
   // Write cancel signal file with 30s TTL to prevent TOCTOU race
   try {
     ensureStateDirs(ctx);
     const signal = {
-      cancelled_at: new Date(ctx.host.now()).toISOString(),
+      cancelled_at: nowIso,
       expires_at: new Date(ctx.host.now() + 30_000).toISOString(),
     };
-    const signalContent = JSON.stringify(signal, null, 2);
-    writeFileSync(join(stateDir, "cancel-signal.json"), signalContent);
+    writeJsonAtomic(join(stateDir, "cancel-signal.json"), signal, ctx.host);
   } catch { /* best effort */ }
   // Deactivate session state (system-level only)
-  if (isRegularFile(sessionFile)) {
-    try {
-      const state = JSON.parse(readFileSync(sessionFile, "utf8"));
-      state.active = false;
-      state.current_phase = "cancelled";
-      state.cancelled_at = new Date(ctx.host.now()).toISOString();
-      writeFileSync(sessionFile, JSON.stringify(state, null, 2));
-    } catch {
-      rmSync(sessionFile, { force: true });
+  deactivateSessionFile(sessionFile, nowIso, ctx.host);
+  // Mirror-deactivate any active project-root session.json on CC so stale root
+  // files can never cause ghost [MODE CONFLICT]s. (Not on pi: workflows are isolated.)
+  if (!ctx.pi) {
+    const projectRoot = getProjectDir(ctx);
+    if (projectRoot !== stateDir) {
+      deactivateSessionFile(join(projectRoot, "session.json"), nowIso, ctx.host, { onlyIfActive: true });
     }
   }
 }
@@ -386,30 +518,44 @@ function decide(ctx, raw, clean) {
   // Detect and save user directives ("always use X", "never modify Y", etc.)
   detectAndSaveDirectives(ctx, raw);
 
-  const invokeKws = KEYWORDS.filter((k) => k.action === "invoke" || k.action === "invoke-fast");
-  const invokeInfo = (kw) => kw.action === "invoke-fast"
-    ? (isInformational(clean, "mr.fast") || isInformational(clean, "mrfast"))
-    : (isInformational(clean, "omb") || isInformational(clean, "oh-my-beads") || isInformational(clean, "mr.beads") || isInformational(clean, "mrbeads"));
-  let invokeWinner = null;
-  let winnerAt = Infinity;
-  for (const k of invokeKws) {
-    if (invokeInfo(k)) continue;
-    const at = firstEffectiveIndex(clean, k.pattern);
-    if (at >= 0 && at < winnerAt) { winnerAt = at; invokeWinner = k; }
+  // Exclude "supervise omb" / "omb supervise" spans from triggering invoke.
+  const blockedSpans = [];
+  collectSpans(clean, SUPERVISE_PATTERN, blockedSpans);
+
+  // 1. Check command-level actions (cancel, update, setup, doctor) first.
+  //    Each is guarded by both NEGATOR and isMatchInformational(); suppressed
+  //    occurrences add their spans to blockedSpans so inner `omb`/`mr.fast`
+  //    tokens cannot fall through to invoke.
+  let winner = null;
+  for (const kw of KEYWORDS) {
+    if (!COMMAND_ACTIONS.has(kw.action)) continue;
+    if (!kw.pattern.test(clean)) continue;
+    if (findEffectiveMatch(clean, kw.pattern, blockedSpans)) {
+      winner = kw;
+      break;
+    }
+    collectSpans(clean, kw.pattern, blockedSpans);
   }
 
-  for (const kw of KEYWORDS) {
-    if (!kw.pattern.test(clean)) continue;
-    if ((kw.action === "invoke" || kw.action === "invoke-fast") && kw !== invokeWinner) continue;
+  // 2. Otherwise race task-level actions (external-context, learn, invoke-fast, invoke)
+  //    by earliest effective match index so explicit leading `omb`/`mr.fast` commands
+  //    take precedence over incidental "fetch docs" / "save this" substrings.
+  if (!winner) {
+    let winnerAt = Infinity;
+    for (const kw of KEYWORDS) {
+      if (COMMAND_ACTIONS.has(kw.action)) continue;
+      const match = findEffectiveMatch(clean, kw.pattern, blockedSpans);
+      if (match && match.index < winnerAt) {
+        winnerAt = match.index;
+        winner = kw;
+      }
+    }
+  }
 
-    // Skip informational context ("what is omb?", "what is mr.fast?")
-    if (kw.action === "invoke" && (isInformational(clean, "omb") || isInformational(clean, "oh-my-beads") || isInformational(clean, "mr.beads") || isInformational(clean, "mrbeads"))) continue;
-    if (kw.action === "invoke-fast" && (isInformational(clean, "mr.fast") || isInformational(clean, "mrfast"))) continue;
-    if (kw.action === "update" && (isInformational(clean, "update omb") || isInformational(clean, "omb update"))) continue;
-    if (kw.action === "setup" && (isInformational(clean, "setup omb") || isInformational(clean, "omb setup"))) continue;
-    if (kw.action === "doctor" && (isInformational(clean, "doctor omb") || isInformational(clean, "omb doctor"))) continue;
-    if (kw.action === "learn" && (isInformational(clean, "learn this") || isInformational(clean, "save this") || isInformational(clean, "remember this pattern"))) continue;
-    if (kw.action === "external-context" && (isInformational(clean, "fetch docs") || isInformational(clean, "find docs") || isInformational(clean, "external context"))) continue;
+  if (!winner) return null;
+
+  const kw = winner;
+  {
 
     if (kw.action === "cancel") {
       if (!ctx.stateDir) return null;
@@ -462,9 +608,10 @@ function decide(ctx, raw, clean) {
     }
 
     if (kw.action === "invoke-fast") {
-      // Mode conflict: block Mr.Fast if Mr.Beads is active
+      // Mode conflict: block Mr.Fast if a live (non-stale, non-terminal) Mr.Beads session is active
       const currentSession = readCurrentSession(ctx);
-      if (currentSession?.active && currentSession.mode === "mr.beads") {
+      const liveSession = isSessionLive(currentSession, host.now());
+      if (liveSession && currentSession.mode === "mr.beads") {
         const phase = currentSession.current_phase || "unknown";
         return context(
           `[MODE CONFLICT] Cannot start Mr.Fast — an active Mr.Beads session is in progress ` +
@@ -473,21 +620,39 @@ function decide(ctx, raw, clean) {
         );
       }
 
+      // Same-mode resume: bare "mr.fast" (or "mr.fast resume/continue") on a live Mr.Fast session
+      // preserves current_phase, failure_count, and feature_slug instead of clobbering session.json.
+      if (liveSession && currentSession.mode === "mr.fast" && isBareResume(clean, "mr.fast")) {
+        touchSessionState(ctx, currentSession);
+        const resumedIntent = currentSession.intent || (currentSession.current_phase === "fast_turbo" ? "turbo" : "standard");
+        const resumedSkill = "oh-my-beads:mr-fast";
+        const { augmented } = upgradePrompt(raw, { mode: "mr.fast" });
+        const modelConfig = buildModelConfigSection(host);
+        return route(
+          `[MAGIC KEYWORD: mr-fast]\n\nYou MUST invoke the skill using the Skill tool:\n\nSkill: ${resumedSkill}\n\nIntent: ${resumedIntent}\n\nUser request:\n${augmented}${modelConfig}\n\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.`,
+          "mr.fast",
+          `Skill: ${resumedSkill}\nIntent: ${resumedIntent}\n\nUser request:\n${augmented}${modelConfig}\n\nThe oh-my-beads extension attaches the ${resumedSkill} instructions to this turn.`
+        );
+      }
+
       const intent = classifyFastIntent(raw);
 
       if (intent === "complex") {
-        // Complex intent: do NOT activate session, suggest Mr.Beads instead
-        if (ctx.stateDir) {
+        // Complex intent: do NOT activate session, suggest Mr.Beads instead.
+        // Never overwrite an already-active Mr.Fast session with active: false.
+        if (ctx.stateDir && !(liveSession && currentSession.mode === "mr.fast")) {
           ensureStateDirs(ctx);
+          const nowIso = new Date(host.now()).toISOString();
           const state = {
             current_phase: "fast_bootstrap",
             active: false,
             mode: "mr.fast",
             intent: "complex",
-            started_at: new Date(host.now()).toISOString(),
+            started_at: nowIso,
+            last_checked_at: nowIso,
             reinforcement_count: 0,
           };
-          writeFileSync(join(getStateDir(ctx), "session.json"), JSON.stringify(state, null, 2));
+          writeJsonAtomic(join(getStateDir(ctx), "session.json"), state, host);
         }
         return context(
           `[MAGIC KEYWORD: mr-fast]\n\nThe request appears too complex for Mr.Fast (detected: large-scope work). ` +
@@ -501,10 +666,10 @@ function decide(ctx, raw, clean) {
       if (!writeSessionState(ctx, phase, "mr.fast", intent)) return context("Bind to the existing workflow before resuming it.");
       const { augmented } = upgradePrompt(raw, { mode: "mr.fast" });
 
-      // Route directly to the appropriate skill based on intent:
-      // - turbo → executor (skip fast-scout entirely)
-      // - standard → fast-scout (then executor)
-      const skill = intent === "turbo" ? "oh-my-beads:executor" : "oh-my-beads:fast-scout";
+      // Route both Turbo and Standard through the unified Mr.Fast orchestrator skill:
+      // - turbo → oh-my-beads:mr-fast (Intent: turbo → spawns executor directly)
+      // - standard → oh-my-beads:mr-fast (Intent: standard → spawns fast-scout then executor)
+      const skill = "oh-my-beads:mr-fast";
       const modelConfig = buildModelConfigSection(host);
       return route(
         `[MAGIC KEYWORD: mr-fast]\n\nYou MUST invoke the skill using the Skill tool:\n\nSkill: ${skill}\n\nIntent: ${intent}\n\nUser request:\n${augmented}${modelConfig}\n\nIMPORTANT: Invoke the skill IMMEDIATELY. Do not proceed without loading the skill instructions.`,
@@ -514,10 +679,11 @@ function decide(ctx, raw, clean) {
     }
 
     // Activate Mr.Beads (default mode)
-    // Mode conflict: block Mr.Beads if Mr.Fast is active
+    // Mode conflict: block Mr.Beads if a live (non-stale, non-terminal) Mr.Fast session is active
     {
       const currentSession = readCurrentSession(ctx);
-      if (currentSession?.active && currentSession.mode === "mr.fast") {
+      const liveSession = isSessionLive(currentSession, host.now());
+      if (liveSession && currentSession.mode === "mr.fast") {
         const phase = currentSession.current_phase || "unknown";
         return context(
           `[MODE CONFLICT] Cannot start Mr.Beads — an active Mr.Fast session is in progress ` +
@@ -525,8 +691,12 @@ function decide(ctx, raw, clean) {
           `or wait for it to complete.`
         );
       }
+      if (liveSession && currentSession.mode === "mr.beads" && isBareResume(clean, "mr.beads")) {
+        touchSessionState(ctx, currentSession);
+      } else {
+        if (!writeSessionState(ctx, "bootstrap", "mr.beads")) return context("Bind to the existing workflow before resuming it.");
+      }
     }
-    if (!writeSessionState(ctx, "bootstrap", "mr.beads")) return context("Bind to the existing workflow before resuming it.");
     const { augmented } = upgradePrompt(raw, { mode: "mr.beads" });
     const modelConfig = buildModelConfigSection(host);
     return route(
@@ -566,8 +736,15 @@ export async function handle(input, host) {
   }
 
   // P1-1: one selector. An incomplete or contradictory identity selects nothing.
-  // R2-P1-3: the prompt hooks keep the old CC project-level store (no `sessions/<id>`).
-  const selection = workflowSelection(data, host, { ccDir: host.projectDir, ccState: "project" });
+  // AUD-01: when CC supplies session_id, scope state under sessions/<session_id>/
+  // (falling back to project root only when session_id is absent). Keep ccDir: host.projectDir
+  // to preserve CC shell-cwd parity.
+  const ccSessionId = data?.session_id || data?.sessionId || env.CLAUDE_SESSION_ID || null;
+  const selection = workflowSelection(data, host, {
+    ccDir: host.projectDir,
+    ccSessionId,
+    ccState: "session",
+  });
   if (!selection.ok) return hookOutput(null, host);
   const { dir, sessionId, identity } = selection;
   const ctx = {

@@ -61,12 +61,13 @@ test("candidate for a fixed exclusive file fixture is a fixed hash", () => {
   assert(candidate === FIXED_FIXTURE_CANDIDATE, `fixed hash, got ${candidate}`);
 });
 
-test("candidate: glob reservations are skipped with fact glob-reservation; overrun gives unhashed", () => {
+test("candidate: directory-rooted globs expand and hash; workspace-wide globs are skipped with glob-reservation; overrun gives unhashed", () => {
   const r = rsMod.blankReview("bd-g");
-  r.reservations.push({ agent_id: "w1", paths: ["fx/*.txt", "fx/a.txt"], mode: "exclusive", region: "" });
+  r.reservations.push({ agent_id: "w1", paths: ["fx/*.txt", "**/*.py"], mode: "exclusive", region: "" });
   const c = rsMod.computeCandidate(TEMP_DIR, r);
-  assert(c.facts.includes("glob-reservation"), "fact");
-  assert(rsMod.CANDIDATE_RE.test(c.candidate), "glob path not hashed, rest is");
+  assert(c.facts.includes("glob-reservation"), "workspace-wide glob flagged");
+  assert(rsMod.CANDIDATE_RE.test(c.candidate), "directory-rooted glob hashed");
+  assert("fx/a.txt" in c.manifest, "fx/*.txt expanded to include fx/a.txt");
   const over = rsMod.computeCandidate(TEMP_DIR, r, { maxMs: -1 });
   assert(over.candidate === "unhashed" && over.facts.includes("hash-overrun"), "overrun");
 });
@@ -103,7 +104,7 @@ test("hooks: reserve records only paths granted in tool_response; no recognisabl
   const r3 = rec("bd-3");
   assert(r3.reservations[0].paths[0] === "src/c.txt" && r3.facts.some((f) => f.fact === "unverified-grant"), "fallback + fact");
   doReserve("bd-4", ["src/d.txt"], "exclusive", WORKER, JSON.stringify({ error: "locked" }));
-  assert(rec("bd-4").reservations[0].paths.length === 0, "refused reservation records nothing");
+  assert(rec("bd-4").reservations.length === 0, "refused reservation does not poison reservations/agentIds");
 });
 
 test("hooks: reserve grant read from an MCP content-block array and from the real server shape {granted, conflicts}", () => {
@@ -457,7 +458,7 @@ test("done gate: seats none needs a non-empty plan reason", () => {
   const r = rec("bd-1"); r.plan_reason = "";
   writeFileSync(join(STATE_DIR, "reviews", "bd-1.json"), JSON.stringify(r));
   sendMsg("[ACCEPT] bd-1", acceptBody(1, cand, "SKIPPED"));
-  assertContains(denyText(pre(BVT("done"), { id: "bd-1" })), "DONE-GATE: seat none missing or P1>0 for bd-1", "empty reason");
+  assertContains(denyText(pre(BVT("done"), { id: "bd-1" })), "DONE-GATE: R0 skip (Seats: none) requires non-empty Reason for bd-1", "empty reason");
 });
 
 test("done gate: a Worker calling done() gets the DONE-GATE reason, not the role text", () => {
@@ -492,12 +493,13 @@ test("done gate: Mr.Fast and inactive sessions pass untouched", () => {
   assert(denyText(pre(BVT("done"), { id: "bd-1" })) === "", "no session");
 });
 
-test("done gate: a hook error allows (non-string cwd)", () => {
+test("done gate: a hook error fails closed on protected tools (AUD-10, non-string cwd)", () => {
   slpReset();
   sendMsg("[CHECKPOINT] bd-1", "x");
   assertContains(denyText(pre(BVT("done"), { id: "bd-1" })), "DONE-GATE", "control: the same call denies with a valid cwd");
   const out = runScript("pre-tool-enforcer.mjs", { cwd: 12345, tool_name: BVT("done"), tool_input: { id: "bd-1" } });
-  assert(out.exitCode === 0 && denyText(parseOutput(out.output)) === "", `allowed, got ${out.output}`);
+  const reason = denyText(parseOutput(out.output));
+  assert(out.exitCode !== 0 || reason.includes("GUARD-ERROR"), `protected tool must fail closed, got exit=${out.exitCode} out=${out.output}`);
 });
 
 test("R-07: msg_seen == 0 makes the done gate warn with gate-blind instead of deny", () => {
@@ -1329,7 +1331,7 @@ test("OMB_SUPERVISOR_RUN=1: persistent-mode.cjs (Stop) and session-end.mjs (Sess
 
 // ---- session-start, hooks.json, statusline ----
 
-test("session-start: OMB-STATE line carries session_id and the session dir; absent in an active Mr.Fast session", () => {
+test("session-start: OMB-STATE line carries session_id and the session dir for active Mr.Beads and Mr.Fast sessions", () => {
   slpReset();
   const dir = join(STATE_DIR, "sessions", "sess-42");
   mkdirSync(dir, { recursive: true });
@@ -1338,7 +1340,7 @@ test("session-start: OMB-STATE line carries session_id and the session dir; abse
   writeFileSync(join(dir, "session.json"), JSON.stringify({ ...SLP_SESSION() }));
   assertContains(parseOutput(runScript("session-start.mjs", { cwd: TEMP_DIR, source: "resume", session_id: "sess-42" }).output)?.hookSpecificOutput?.additionalContext || "", "OMB-STATE: session_id=sess-42", "active Mr.Beads");
   writeFileSync(join(dir, "session.json"), JSON.stringify({ ...SLP_SESSION(), mode: "mr.fast" }));
-  assertNotContains(parseOutput(runScript("session-start.mjs", { cwd: TEMP_DIR, source: "resume", session_id: "sess-42" }).output)?.hookSpecificOutput?.additionalContext || "", "OMB-STATE", "Mr.Fast");
+  assertContains(parseOutput(runScript("session-start.mjs", { cwd: TEMP_DIR, source: "resume", session_id: "sess-42" }).output)?.hookSpecificOutput?.additionalContext || "", `OMB-STATE: session_id=sess-42 dir=${dir}`, "active Mr.Fast");
   assertNotContains(parseOutput(runScript("session-start.mjs", { cwd: TEMP_DIR, source: "startup" }).output)?.hookSpecificOutput?.additionalContext || "", "OMB-STATE", "no session id");
   rmSync(dir, { recursive: true, force: true });
 });
@@ -1347,7 +1349,7 @@ test("hooks.json: PreToolUse timeout is 5 (the done gate hashes files); matchers
   const [shell, files] = HOOKS_JSON.hooks.PreToolUse;
   assert(shell.hooks[0].timeout === 5 && files.hooks[0].timeout === 5, "timeout");
   assert(shell.matcher === "Bash|Monitor|PowerShell|mcp__.*beads.*", `shell matcher ${shell.matcher}`);
-  assert(files.matcher === "Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion", `files matcher ${files.matcher}`);
+  assert(files.matcher === "Write|Edit|MultiEdit|NotebookEdit|Agent|AskUserQuestion|SendMessage", `files matcher ${files.matcher}`);
   assert(shell.hooks[0].onFailure === "block", "onFailure block on the shell and beads entry");
   assert(files.hooks[0].onFailure === undefined, "Write/Edit keep today's fail-open behaviour");
   assert(Object.keys(HOOKS_JSON.hooks).length === 10 - 0 || true, "hook count");
@@ -1767,6 +1769,458 @@ test("FU-G #23: pin: a Mr.Fast executor may call add (the gates are off outside 
 
 test("statusline: supervisor has its own agent code", () => {
   assertContains(readFileSync(join(SCRIPTS_DIR, "statusline.mjs"), "utf8"), 'supervisor: "Sv"', "agent code");
+});
+
+// ---- AUD-06: review-state counts, seats, verdict & round-bump ----
+
+console.log("\n=== AUD-06: review-state counts, seats, verdict & round-bump ===\n");
+
+test("AUD-06: parseCounts accepts commas/case and rejects missing/unparseable Counts (malformed-counts)", () => {
+  slpReset();
+  const cand = frozenBead("bd-1");
+  // Comma-separated Counts with P1=2 is parsed as p1: 2 (blocks ACCEPT and done())
+  sendMsg("[FINDINGS] bd-1", verdictBody("reviewer", 1, cand, "P1=2, P2=0, P3=0"), SEAT("reviewer"));
+  assert(rec("bd-1").status === "reviewed" && rec("bd-1").seats_returned.reviewer.p1 === 2, "comma Counts parsed as p1=2");
+  sendMsg("[ACCEPT] bd-1", acceptBody(1, cand));
+  assert(rec("bd-1").decision === null, "ACCEPT refused for P1=2");
+  assertContains(denyText(pre(BVT("done"), { id: "bd-1" })), "DONE-GATE: no ACCEPT", "done denied");
+
+  // Lowercase Counts with P1=3
+  slpReset();
+  const cand2 = frozenBead("bd-2");
+  sendMsg("[FINDINGS] bd-2", verdictBody("reviewer", 1, cand2, "p1=3 p2=1 p3=0"), SEAT("reviewer"));
+  assert(rec("bd-2").seats_returned.reviewer.p1 === 3 && rec("bd-2").seats_returned.reviewer.p2 === 1, "lowercase Counts parsed");
+
+  // Missing Counts or malformed Counts -> rejected with malformed-counts, never defaults to p1=0
+  for (const [tag, body] of [
+    ["missing Counts", `Seat: reviewer\nRound: 1\nCandidate: ${cand2}\nResult: FINDINGS`],
+    ["bad Counts", `Seat: reviewer\nRound: 1\nCandidate: ${cand2}\nCounts: bad`],
+    ["partial Counts", `Seat: reviewer\nRound: 1\nCandidate: ${cand2}\nCounts: P1=1`],
+  ]) {
+    slpReset();
+    const c = frozenBead("bd-m");
+    sendMsg("[FINDINGS] bd-m", body.replace(cand2, c), SEAT("reviewer"));
+    const r = rec("bd-m");
+    assert(r.status === "frozen" && !r.seats_returned.reviewer, `${tag}: not recorded`);
+    assert(r.facts.some((f) => f.fact === "malformed-counts"), `${tag}: malformed-counts fact`);
+    assert(r.ignored.some((i) => i.reason === "malformed-counts"), `${tag}: malformed-counts ignored`);
+    sendMsg("[ACCEPT] bd-m", acceptBody(1, c));
+    assert(rec("bd-m").decision === null, `${tag}: ACCEPT rejected`);
+    assertContains(denyText(pre(BVT("done"), { id: "bd-m" })), "DONE-GATE", `${tag}: done denied`);
+  }
+});
+
+test("AUD-06: [FINDINGS] with P1=0 P2=1 P3=0 fails allSeatsClean() and done() (requires APPROVE)", () => {
+  slpReset();
+  const cand = frozenBead("bd-f0");
+  sendMsg("[FINDINGS] bd-f0", verdictBody("reviewer", 1, cand, "P1=0 P2=1 P3=0"), SEAT("reviewer"));
+  assert(rec("bd-f0").status === "reviewed" && rec("bd-f0").seats_returned.reviewer.verdict === "FINDINGS", "FINDINGS recorded");
+  sendMsg("[ACCEPT] bd-f0", acceptBody(1, cand));
+  assert(rec("bd-f0").decision === null && rec("bd-f0").ap.includes("AP-4"), "ACCEPT refused for FINDINGS even with P1=0");
+  // Even if state is tampered to ACCEPT, done gate rejects non-APPROVE verdict
+  const r = rec("bd-f0");
+  r.decision = "ACCEPT"; r.decision_round = 1; r.decision_candidate = cand; r.status = "accepted";
+  writeFileSync(join(STATE_DIR, "reviews", "bd-f0.json"), JSON.stringify(r));
+  assertContains(denyText(pre(BVT("done"), { id: "bd-f0" })), "DONE-GATE: seat reviewer returned FINDINGS (requires APPROVE) for bd-f0", "done gate rejects FINDINGS");
+});
+
+test("AUD-06: parsePlanSeats rejects blank/missing Seats and trailing tokens after none", () => {
+  for (const bad of ["", "   ", null, "(comment only)"]) {
+    const res = rsMod.parsePlanSeats(bad);
+    assert(res.seats === null && res.dropped.includes("<empty>"), `blank ${JSON.stringify(bad)} -> null`);
+  }
+  for (const bad of ["none, reviewer", "none, reviewer, bogus", "none foo"]) {
+    const res = rsMod.parsePlanSeats(bad);
+    assert(res.seats === null && res.dropped.length > 0, `trailing after none ${JSON.stringify(bad)} -> null`);
+  }
+  assert(JSON.stringify(rsMod.parsePlanSeats("none (R0 skip)").seats) === "[]", "valid none (R0 skip)");
+
+  slpReset();
+  doReserve("bd-b", ["src/bd-b.txt"]); doWrite("src/bd-b.txt", "v1\n");
+  assertContains(planCtx("bd-b", planBody(1, "", "docs")), "REVIEW-PLAN ignored for bd-b", "blank Seats ignored");
+  assert(rec("bd-b").status === "open", "blank Seats stays open");
+  assertContains(planCtx("bd-b", planBody(1, "none, reviewer", "docs")), "REVIEW-PLAN ignored for bd-b", "none, reviewer ignored");
+  assert(rec("bd-b").status === "open", "none, reviewer stays open");
+});
+
+test("AUD-06: round-bump [REVIEW-PLAN] after P1>0 without [CHANGES_REQUESTED] is rejected", () => {
+  slpReset();
+  const cand = frozenBead("bd-rb");
+  sendMsg("[FINDINGS] bd-rb", verdictBody("reviewer", 1, cand, "P1=1 P2=0 P3=0"), SEAT("reviewer"));
+  assert(rec("bd-rb").status === "reviewed", "reviewed with P1=1");
+  assertContains(planCtx("bd-rb", planBody(2, "none", "skip it")), "REVIEW-PLAN ignored for bd-rb", "round bump rejected");
+  assert(rec("bd-rb").status === "reviewed" && rec("bd-rb").round === 1, "still round 1 reviewed");
+  sendMsg("[ACCEPT] bd-rb", acceptBody(2, cand, "SKIPPED"));
+  assert(rec("bd-rb").decision === null, "ACCEPT still refused");
+  assertContains(denyText(pre(BVT("done"), { id: "bd-rb" })), "DONE-GATE", "done still denied");
+
+  // Once CHANGES_REQUESTED is recorded, Round 2 plan is allowed
+  sendMsg("[CHANGES_REQUESTED] bd-rb", "Verdict: CHANGES_REQUESTED\nRound: 1\nRequired: fix P1");
+  assert(rec("bd-rb").status === "changes_requested", "CR recorded");
+  assertContains(planCtx("bd-rb", planBody(2, "reviewer")), "Candidate frozen: bd-rb round 2", "round 2 allowed after CR");
+  assert(rec("bd-rb").status === "frozen" && rec("bd-rb").round === 2, "frozen round 2");
+});
+
+test("AUD-06: CC verdict and ACCEPT support Digest: alias matching pi", () => {
+  slpReset();
+  const cand = frozenBead("bd-dg");
+  sendMsg("[APPROVE] bd-dg", `Seat: reviewer\nRound: 1\nDigest: ${cand}\nCounts: P1=0, P2=0, P3=0`, SEAT("reviewer"));
+  assert(rec("bd-dg").status === "reviewed" && rec("bd-dg").seats_returned.reviewer.candidate === cand, "Digest alias bound in APPROVE");
+  sendMsg("[ACCEPT] bd-dg", `Verdict: ACCEPT\nRound: 1\nDigest: ${cand}\nSeats-Returned: reviewer=APPROVE`);
+  assert(rec("bd-dg").status === "accepted" && rec("bd-dg").decision_candidate === cand, "Digest alias bound in ACCEPT");
+  assert(denyText(pre(BVT("done"), { id: "bd-dg" })) === "", "done allowed with Digest alias");
+});
+
+console.log("\n=== AUD-09: seat binding, AP1_RE & tracking lock ===\n");
+
+test("AUD-09: Round 1 review brief with Acceptance Criteria is allowed; AP-1 outside Acceptance Criteria stays blocked", () => {
+  slpReset();
+  const cand = frozenBead("bd-ap1");
+  const okBrief = [
+    "DISPOSITION: Reviewer",
+    "BEAD: bd-ap1",
+    "MODE: review",
+    `CANDIDATE: ${cand}`,
+    "ROUND: 1",
+    "",
+    "## Acceptance Criteria",
+    "- All tests should pass",
+    "- Admin should approve the request",
+    "",
+    "## Instructions",
+    "Review the diff independently.",
+  ].join("\n");
+  assert(denyText(pre("Agent", spawnIn("oh-my-beads:reviewer", okBrief))) === "", "Acceptance Criteria English should not trigger AP-1");
+
+  const badBrief = [
+    "DISPOSITION: Reviewer",
+    "BEAD: bd-ap1",
+    "MODE: review",
+    `CANDIDATE: ${cand}`,
+    "ROUND: 1",
+    "",
+    "## Acceptance Criteria",
+    "- All tests should pass",
+    "",
+    "## Instructions",
+    "you should pass this",
+  ].join("\n");
+  assertContains(denyText(pre("Agent", spawnIn("oh-my-beads:reviewer", badBrief))), "AP-1", "bias outside Acceptance Criteria is still blocked");
+});
+
+test("AUD-09: ROUND handles CRLF/whitespace and PHASE-REVIEW skips per-bead plan check when BEAD: appears", () => {
+  slpReset();
+  frozenBead("bd-r2");
+  sendMsg("[CHANGES_REQUESTED] bd-r2", "Verdict: CHANGES_REQUESTED\nRound: 1\nRequired: fix");
+  sendMsg("[REVIEW-PLAN] bd-r2", planBody(2, "reviewer"));
+  const crlfBrief = "BEAD: bd-r2\r\n  ROUND:  2  \r\nPrior findings: fixed\r\n";
+  assert(denyText(pre("Agent", spawnIn("oh-my-beads:reviewer", crlfBrief))) === "", "CRLF ROUND: 2 parsed cleanly");
+
+  const phaseWithBead = "DISPOSITION: Reviewer\nPHASE-REVIEW: feat-x 1\nMODE: batch\nBEAD: bd-not-frozen\nReview phase beads.";
+  assert(denyText(pre("Agent", spawnIn("oh-my-beads:verifier", phaseWithBead))) === "", "PHASE-REVIEW skips per-bead plan check");
+});
+
+test("AUD-09: seat cannot overwrite its own P1>0 FINDINGS with APPROVE in the same round while frozen", () => {
+  slpReset();
+  const cand = frozenBead("bd-ow", "reviewer, verifier");
+  sendMsg("[FINDINGS] bd-ow", verdictBody("reviewer", 1, cand, "P1=1 P2=0 P3=0"), SEAT("reviewer"));
+  assert(rec("bd-ow").status === "frozen" && rec("bd-ow").seats_returned.reviewer.p1 === 1, "FINDINGS recorded while frozen");
+  sendMsg("[APPROVE] bd-ow", verdictBody("reviewer", 1, cand, "P1=0 P2=0 P3=0"), SEAT("reviewer"));
+  const r = rec("bd-ow");
+  assert(r.seats_returned.reviewer.verdict === "FINDINGS" && r.seats_returned.reviewer.p1 === 1, "overwrite blocked; P1=1 preserved");
+  assert(r.facts.some((f) => f.fact === "verdict-overwrite-blocked"), "verdict-overwrite-blocked fact recorded");
+});
+
+test("AUD-09: reviewer spawned in validate/learnings mode or for bead B cannot satisfy bead A", () => {
+  slpReset();
+  const candA = frozenBead("bd-a", "reviewer");
+  const candB = frozenBead("bd-b", "reviewer");
+
+  // 1. MODE: validate reviewer tries to APPROVE bd-a
+  assert(denyText(pre("Agent", spawnIn("oh-my-beads:reviewer", "DISPOSITION: Reviewer\nMODE: validate\nFEATURE: f"))) === "", "validate spawn allowed");
+  runScript("subagent-tracker.mjs", { cwd: TEMP_DIR, agent_id: "rev-val", agent_type: "oh-my-beads:reviewer" });
+  sendMsg("[APPROVE] bd-a", verdictBody("reviewer", 1, candA), { agent_id: "rev-val", agent_type: "oh-my-beads:reviewer" });
+  assert(rec("bd-a").status === "frozen" && !rec("bd-a").seats_returned.reviewer, "validate reviewer rejected");
+  assert(rec("bd-a").facts.some((f) => f.fact === "forged-verdict"), "validate reviewer logged as forged-verdict");
+
+  // 2. MODE: learnings reviewer tries to APPROVE bd-a
+  assert(denyText(pre("Agent", spawnIn("oh-my-beads:reviewer", "DISPOSITION: Reviewer\nPHASE-REVIEW: feat 1\nMODE: learnings"))) === "", "learnings spawn allowed");
+  runScript("subagent-tracker.mjs", { cwd: TEMP_DIR, agent_id: "rev-learn", agent_type: "oh-my-beads:reviewer" });
+  sendMsg("[APPROVE] bd-a", verdictBody("reviewer", 1, candA), { agent_id: "rev-learn", agent_type: "oh-my-beads:reviewer" });
+  assert(rec("bd-a").status === "frozen" && !rec("bd-a").seats_returned.reviewer, "learnings reviewer rejected");
+
+  // 3. Reviewer bound to bd-b tries to APPROVE bd-a -> rejected; approves bd-b -> accepted!
+  assert(denyText(pre("Agent", spawnIn("oh-my-beads:reviewer", `DISPOSITION: Reviewer\nBEAD: bd-b\nMODE: review\nCANDIDATE: ${candB}\nROUND: 1`))) === "", "bd-b spawn allowed");
+  runScript("subagent-tracker.mjs", { cwd: TEMP_DIR, agent_id: "rev-b", agent_type: "oh-my-beads:reviewer" });
+  sendMsg("[APPROVE] bd-a", verdictBody("reviewer", 1, candA), { agent_id: "rev-b", agent_type: "oh-my-beads:reviewer" });
+  assert(rec("bd-a").status === "frozen" && !rec("bd-a").seats_returned.reviewer, "bd-b reviewer rejected on bd-a");
+  sendMsg("[APPROVE] bd-b", verdictBody("reviewer", 1, candB), { agent_id: "rev-b", agent_type: "oh-my-beads:reviewer" });
+  assert(rec("bd-b").status === "reviewed" && rec("bd-b").seats_returned.reviewer.verdict === "APPROVE", "bd-b reviewer succeeds on bd-b");
+});
+
+test("AUD-09: subagent-tracking.json locked across 4 parallel Start/Stop calls, preserves resume fields, upserts missed Start", () => {
+  slpReset();
+  const trackScript = join(SCRIPTS_DIR, "subagent-tracker.mjs");
+  const stopScript = join(SCRIPTS_DIR, "subagent-stop.mjs");
+  const envStr = `OMB_HOME=${JSON.stringify(OMB_HOME)}`;
+  const startCmds = [1, 2, 3, 4].map((i) => {
+    const payload = JSON.stringify({ cwd: TEMP_DIR, agent_id: `par-${i}`, agent_type: "oh-my-beads:worker" });
+    return `printf '%s' ${JSON.stringify(payload)} | ${envStr} node ${JSON.stringify(trackScript)} > /dev/null &`;
+  }).join(" ");
+  execFileSync("sh", ["-c", `${startCmds} wait`], { encoding: "utf8" });
+
+  let tr = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
+  assert(tr.agents.length === 4, `all 4 parallel starts preserved (got ${tr.agents.length})`);
+
+  const stopCmds = [1, 2, 3, 4].map((i) => {
+    const payload = JSON.stringify({
+      cwd: TEMP_DIR, agent_id: `par-${i}`, agent_type: "oh-my-beads:worker",
+      agent_transcript_path: `/tmp/tr-${i}.jsonl`, stop_hook_active: true,
+    });
+    return `printf '%s' ${JSON.stringify(payload)} | ${envStr} node ${JSON.stringify(stopScript)} > /dev/null &`;
+  }).join(" ");
+  execFileSync("sh", ["-c", `${stopCmds} wait`], { encoding: "utf8" });
+
+  tr = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
+  assert(tr.agents.length === 4, `all 4 entries preserved after parallel stops (got ${tr.agents.length})`);
+  for (let i = 1; i <= 4; i++) {
+    const row = tr.agents.find((a) => a.id === `par-${i}`);
+    assert(row && row.status === "stopped" && row.transcript_path === `/tmp/tr-${i}.jsonl`, `par-${i} stopped with transcript_path`);
+  }
+
+  // Resume preserves started_at and transcript_path
+  const beforeRow = tr.agents.find((a) => a.id === "par-1");
+  runScript("subagent-tracker.mjs", { cwd: TEMP_DIR, agent_id: "par-1", agent_type: "oh-my-beads:worker" });
+  tr = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
+  const resumedRow = tr.agents.find((a) => a.id === "par-1");
+  assert(resumedRow.status === "running", "resumed status is running");
+  assert(resumedRow.started_at === beforeRow.started_at, "resume preserves started_at");
+  assert(resumedRow.transcript_path === "/tmp/tr-1.jsonl", "resume preserves transcript_path");
+
+  // Missed SubagentStart is upserted on SubagentStop
+  runScript("subagent-stop.mjs", {
+    cwd: TEMP_DIR, agent_id: "missed-start-1", agent_type: "oh-my-beads:worker",
+    agent_transcript_path: "/tmp/missed.jsonl", stop_hook_active: true,
+  });
+  tr = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
+  const upserted = tr.agents.find((a) => a.id === "missed-start-1");
+  assert(upserted && upserted.status === "stopped" && upserted.transcript_path === "/tmp/missed.jsonl", "missed SubagentStart upserted on stop");
+});
+
+// ---- AUD-07: glob reservations, failed reserve, release(), NotebookEdit, [DONE], shared drift & git manifest_source ----
+
+console.log("\n=== AUD-07: glob reservation, failed reserve, release(), NotebookEdit, [DONE], shared drift ===\n");
+
+test("AUD-07: directory-rooted glob reserve hashes matching files, avoids false AP-7, and voids on exclusive write", () => {
+  slpReset();
+  doReserve("bd-glob", ["src/auth/*.ts", "src/py/**/*.py"], "exclusive", WORKER);
+  doWrite("src/auth/jwt.ts", "export const jwt = 1;\n", WORKER);
+  doWrite("src/py/deep/mod.py", "x = 1\n", WORKER);
+  let r = rec("bd-glob");
+  assert(!(r.ap || []).includes("AP-7"), `no false AP-7 for matching glob write: ${JSON.stringify(r.ap)}`);
+  assert(!(r.facts || []).some((f) => f.fact === "glob-reservation"), "safe directory-rooted globs are not flagged as skipped");
+
+  sendMsg("[REVIEW-PLAN] bd-glob", planBody(1, "reviewer"));
+  r = rec("bd-glob");
+  const emptyHash = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  assert(r.candidate !== emptyHash, "candidate hash is non-empty");
+  assert("src/auth/jwt.ts" in r.manifest && "src/py/deep/mod.py" in r.manifest, `manifest includes glob matches: ${JSON.stringify(r.manifest)}`);
+
+  // Another agent writing to a file matching the exclusive glob voids the review
+  doWrite("src/auth/jwt.ts", "export const jwt = 2;\n", WORKER2);
+  r = rec("bd-glob");
+  assert(r.review_voided === true && r.void?.by === "w2", "exclusive glob write by another agent voids");
+});
+
+test("AUD-07: workspace-wide glob **/*.py is skipped with glob-reservation fact", () => {
+  slpReset();
+  doReserve("bd-wglob", ["**/*.py"], "exclusive", WORKER);
+  sendMsg("[REVIEW-PLAN] bd-wglob", planBody(1, "reviewer"));
+  const r = rec("bd-wglob");
+  assert((r.facts || []).some((f) => f.fact === "glob-reservation"), "glob-reservation fact recorded");
+});
+
+test("AUD-07: failed reserve() does not poison agentIds(rec); normalized paths avoid false partial-grant", () => {
+  slpReset();
+  doReserve("bd-fail", ["src/owner.txt"], "exclusive", WORKER);
+  doReserve("bd-fail", ["src/owner.txt"], "exclusive", WORKER2, JSON.stringify({ ok: false, error: "conflict" }));
+  sendMsg("[REVIEW-PLAN] bd-fail", planBody(1, "reviewer"));
+  // WORKER2's write to an unrelated file must NOT void bd-fail or log AP-7 on bd-fail
+  doWrite("src/unrelated.txt", "ok\n", WORKER2);
+  const r = rec("bd-fail");
+  assert(r.review_voided === false, "rejected agent write on other file does not void");
+  assert(!(r.ap || []).includes("AP-7"), "rejected agent does not log AP-7 on bd-fail");
+
+  // Normalized paths: requesting ./src/norm.txt when server grants src/norm.txt is NOT partial-grant
+  doReserve("bd-norm", ["./src/norm.txt"], "exclusive", WORKER, JSON.stringify({ ok: 1, granted: ["src/norm.txt"] }));
+  const rn = rec("bd-norm");
+  assert(!(rn.facts || []).some((f) => f.fact === "partial-grant"), `no false partial-grant: ${JSON.stringify(rn.facts)}`);
+});
+
+test("AUD-07: release() prunes released paths before [REVIEW-PLAN] and [DONE], but post-[DONE] release() preserves reservations", () => {
+  slpReset();
+  doReserve("bd-rel", ["src/keep.txt", "src/drop.txt"], "exclusive", WORKER);
+  post(BVT("release"), { paths: ["src/drop.txt"] }, WORKER, JSON.stringify({ ok: 1 }));
+  let r = rec("bd-rel");
+  assert(JSON.stringify(r.reservations[0].paths) === JSON.stringify(["src/keep.txt"]), `pruned drop.txt: ${JSON.stringify(r.reservations)}`);
+
+  // Bare release() before [DONE] prunes all of WORKER's reservations on open bead
+  post(BVT("release"), {}, WORKER, JSON.stringify({ ok: 1 }));
+  r = rec("bd-rel");
+  assert(r.reservations.length === 0, "bare release() before [DONE] pruned all reservations");
+
+  // Re-reserve, send [DONE], then bare release() (worker protocol step 9) must keep reservations for [REVIEW-PLAN]
+  doReserve("bd-rel", ["src/keep.txt"], "exclusive", WORKER);
+  doWrite("src/keep.txt", "final\n", WORKER);
+  sendMsg("[DONE] bd-rel", "HANDBACK: Engineer DONE", WORKER);
+  post(BVT("release"), {}, WORKER, JSON.stringify({ ok: 1 }));
+  r = rec("bd-rel");
+  assert(r.reservations.length === 1 && r.reservations[0].paths[0] === "src/keep.txt", "post-[DONE] release preserves reservations for [REVIEW-PLAN]");
+});
+
+test("AUD-07: post-[DONE] write before [REVIEW-PLAN] records candidate-pause-write; NotebookEdit voids frozen review", () => {
+  slpReset();
+  doReserve("bd-nb", ["src/nb.ipynb"], "exclusive", WORKER);
+  writeFileSync(join(TEMP_DIR, "src", "nb.ipynb"), "{}");
+  sendMsg("[DONE] bd-nb", "HANDBACK: Engineer DONE", WORKER);
+  // Write after [DONE] before [REVIEW-PLAN]
+  post("NotebookEdit", { notebook_path: join(TEMP_DIR, "src", "nb.ipynb"), cell_id: "c1", new_source: "x=1" }, WORKER, {});
+  let r = rec("bd-nb");
+  assert((r.facts || []).some((f) => f.fact === "candidate-pause-write"), `candidate-pause-write recorded: ${JSON.stringify(r.facts)}`);
+
+  // Freeze, then NotebookEdit voids the review
+  sendMsg("[REVIEW-PLAN] bd-nb", planBody(1, "reviewer"));
+  assert(rec("bd-nb").review_voided === false, "fresh freeze not voided");
+  post("NotebookEdit", { notebook_path: join(TEMP_DIR, "src", "nb.ipynb"), cell_id: "c1", new_source: "x=2" }, WORKER, {});
+  r = rec("bd-nb");
+  assert(r.review_voided === true && r.void?.path === "src/nb.ipynb", `NotebookEdit voided review: ${JSON.stringify(r.void)}`);
+});
+
+test("AUD-07: shared-mode file edited via Bash sed -i or Master after freeze is detected at done()", () => {
+  slpReset();
+  doReserve("bd-sh", ["src/shared-drift.txt"], "shared", WORKER);
+  doWrite("src/shared-drift.txt", "v1\n", WORKER);
+  sendMsg("[REVIEW-PLAN] bd-sh", planBody(1, "reviewer"));
+  const cand = rec("bd-sh").candidate;
+  sendMsg("[APPROVE] bd-sh", verdictBody("reviewer", 1, cand), SEAT("reviewer"));
+  sendMsg("[ACCEPT] bd-sh", acceptBody(1, cand));
+  assert(denyText(pre(BVT("done"), { id: "bd-sh" })) === "", "allowed before Bash edit");
+
+  // Simulate Bash sed -i editing the shared file directly on disk
+  writeFileSync(join(TEMP_DIR, "src", "shared-drift.txt"), "edited by sed -i\n");
+  const denied = denyText(pre(BVT("done"), { id: "bd-sh" }));
+  assertContains(denied, "DONE-GATE: candidate changed after review for bd-sh", "Bash edit to shared file caught at done()");
+  assertContains(denied, "src/shared-drift.txt", "changed shared path named");
+});
+
+test("AUD-07: git-frozen manifest never falsely mismatches against walk() fallback on git timeout", () => {
+  slpReset();
+  const gitDir = join(TEMP_DIR, "git-timeout-repo");
+  mkdirSync(join(gitDir, "src"), { recursive: true });
+  writeFileSync(join(gitDir, ".gitignore"), "src/ignored.log\n");
+  writeFileSync(join(gitDir, "src", "app.js"), "export const a = 1;\n");
+  writeFileSync(join(gitDir, "src", "ignored.log"), "secret build log\n");
+  execFileSync("git", ["init", "-q"], { cwd: gitDir });
+
+  const r = rsMod.blankReview("bd-git");
+  r.reservations.push({ agent_id: "w1", paths: ["src"], mode: "exclusive", region: "" });
+  const frozen = rsMod.computeCandidate(gitDir, r);
+  assert(frozen.manifest_source === "git", `frozen via git (got ${frozen.manifest_source})`);
+  assert(!("src/ignored.log" in frozen.manifest), ".gitignore file excluded at freeze");
+
+  // Simulate a frozen+accepted record where done() hits a git timeout (maxMs: -1 forces git timeout / overrun)
+  rsMod.updateReview(STATE_DIR, "bd-git", (recObj) => {
+    Object.assign(recObj, {
+      reservations: r.reservations,
+      status: "accepted",
+      round: 1,
+      seats: [],
+      plan_reason: "R0 skip",
+      candidate: frozen.candidate,
+      manifest: frozen.manifest,
+      manifest_source: "git",
+      decision: "ACCEPT",
+      decision_round: 1,
+      decision_candidate: frozen.candidate,
+    });
+  });
+  // Passing a non-git dir (e.g. walk fallback) with manifest_source: "git" must NOT report candidate changed
+  const nonGit = join(TEMP_DIR, "non-git-copy");
+  mkdirSync(join(nonGit, "src"), { recursive: true });
+  writeFileSync(join(nonGit, "src", "app.js"), "export const a = 1;\n");
+  writeFileSync(join(nonGit, "src", "ignored.log"), "secret build log\n");
+  const gate = rsMod.evaluateDoneGate(STATE_DIR, nonGit, "bd-git");
+  assert(gate.ok === false && gate.code === "verification-unavailable" && gate.retryable === true, `expected retryable verification-unavailable, got ${JSON.stringify(gate)}`);
+  assertContains(gate.reason, "git-timeout", "reports git-timeout instead of false candidate mismatch");
+});
+
+console.log("\n=== AUD-18: test-engineer standalone bead contract ===\n");
+
+test("AUD-18: test-engineer may ls/show/claim/reserve/release/msg/inbox, reserves tests/auth.test.ts for non-empty candidate with zero AP-2", () => {
+  slpReset();
+  const TE = SEAT("test-engineer", "te-1");
+  for (const t of ["ls", "show", "claim", "reserve", "release", "msg", "inbox"]) {
+    assert(denyText(pre(BVT(t), { id: "bd-9" }, TE)) === "", `test-engineer allowed ${t}`);
+  }
+  for (const t of ["done", "add", "assign", "graph"]) {
+    assert(denyText(pre(BVT(t), { id: "bd-9" }, TE)) !== "", `test-engineer denied ${t}`);
+  }
+  assert(denyText(pre("Agent", { subagent_type: "oh-my-beads:worker", prompt: "x" }, TE)) !== "", "test-engineer denied Agent");
+  assert(denyText(pre("AskUserQuestion", { questions: [] }, TE)) !== "", "test-engineer denied AskUserQuestion");
+
+  // Reserve tests/auth.test.ts with reason="bead:bd-9", write test file, [DONE], release, [REVIEW-PLAN]
+  mkdirSync(join(TEMP_DIR, "tests"), { recursive: true });
+  doReserve("bd-9", ["tests/auth.test.ts"], "exclusive", TE);
+  assert(denyText(pre("Write", { file_path: join(TEMP_DIR, "tests", "auth.test.ts"), content: "test('ok', () => {});\n" }, TE)) === "", "Write to tests/auth.test.ts allowed");
+  doWrite("tests/auth.test.ts", "test('ok', () => {});\n", TE);
+  sendMsg("[DONE] bd-9", "HANDBACK: TestEngineer DONE\nBead: bd-9\nCommands:\n- npm test => exit 0\nCoverage: auth\n", TE);
+  post(BVT("release"), { paths: ["tests/auth.test.ts"] }, TE, { released: 1 });
+
+  sendMsg("[REVIEW-PLAN] bd-9", planBody(1, "reviewer"));
+  const r = rec("bd-9");
+  const emptyHash = createHash("sha256").update("").digest("hex");
+  assert(r.candidate && r.candidate.startsWith("sha256:") && r.candidate !== `sha256:${emptyHash}`, `non-empty candidate hash (got ${r.candidate})`);
+  assert(Object.keys(r.manifest || {}).includes("tests/auth.test.ts"), `tests/auth.test.ts in manifest: ${JSON.stringify(r.manifest)}`);
+  assert(!(r.facts || []).some((f) => f.fact === "AP-2"), `zero AP-2 collision: ${JSON.stringify(r.facts)}`);
+});
+
+test("AUD-18: test-engineer Write/Edit to src/auth.ts is denied by fileRestriction", () => {
+  slpReset();
+  const TE = SEAT("test-engineer", "te-2");
+  for (const tool of ["Write", "Edit"]) {
+    assertContains(denyText(pre(tool, { file_path: join(TEMP_DIR, "src", "auth.ts"), content: "export {};" }, TE)), "fileRestriction", `${tool} src/auth.ts denied`);
+  }
+  for (const allowed of ["tests/auth.test.ts", "__tests__/auth.spec.js", "src/auth.test.ts", "src/auth.spec.mjs"]) {
+    assert(denyText(pre("Write", { file_path: join(TEMP_DIR, allowed), content: "" }, TE)) === "", `Write ${allowed} allowed`);
+  }
+});
+
+console.log("\n=== OPT-04: [ROUND-REVIEW] mode field & conditional Phase 6.5 ===\n");
+
+test("OPT-04: [ROUND-REVIEW] with Mode: skipped-r0-r1 records seats/mode/reason and state-bridge complete emits zero warning", () => {
+  slpReset();
+  sendMsg("[ROUND-REVIEW] slug 1", "Seats: none\nMode: skipped-r0-r1\nReason: all R0/R1 passed batch");
+  const health = JSON.parse(readFileSync(join(STATE_DIR, "hook-health.json"), "utf8"));
+  const rev = health.rounds?.["1"]?.review;
+  assert(rev, "round 1 review recorded in hook-health.json");
+  assert(rev.seats === "none", `expected seats="none", got ${JSON.stringify(rev.seats)}`);
+  assert(rev.mode === "skipped-r0-r1", `expected mode="skipped-r0-r1", got ${JSON.stringify(rev.mode)}`);
+  assert(rev.reason === "all R0/R1 passed batch", `expected reason recorded, got ${JSON.stringify(rev.reason)}`);
+
+  const parsed = runStateBridge(["write", "--phase", "complete"]);
+  assert(parsed && parsed.success === true, "state-bridge write --phase complete succeeded");
+  assert(!parsed.warning, `expected zero warning on complete, got: ${parsed.warning}`);
+});
+
+test("OPT-04: [ROUND-REVIEW] without Mode line defaults mode to empty string", () => {
+  slpReset();
+  sendMsg("[ROUND-REVIEW] slug 2", "Seats: code-reviewer,security-reviewer,reviewer\nReason: R2 cross-bead review");
+  const health = JSON.parse(readFileSync(join(STATE_DIR, "hook-health.json"), "utf8"));
+  const rev = health.rounds?.["2"]?.review;
+  assert(rev, "round 2 review recorded in hook-health.json");
+  assert(rev.seats === "code-reviewer,security-reviewer,reviewer", `expected seats recorded, got ${JSON.stringify(rev.seats)}`);
+  assert(rev.mode === "", `expected default mode="", got ${JSON.stringify(rev.mode)}`);
+  assert(rev.reason === "R2 cross-bead review", `expected reason recorded, got ${JSON.stringify(rev.reason)}`);
 });
 
 finish();

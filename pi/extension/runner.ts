@@ -780,7 +780,7 @@ export function startTurnMonitor(
       } else stop();
     } catch (error) {
       try {
-        deps.ledger.quarantine(args.key, "TURN_MONITOR_ERROR", `the turn monitor failed: ${String((error as Error)?.message ?? error)}`);
+        deps.ledger.quarantine(args.key, "TURN_MONITOR_ERROR", `the turn monitor failed: ${String((error as Error)?.message ?? error)}`, args.grant);
       } catch {
         /* nothing more can be done */
       }

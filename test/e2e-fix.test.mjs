@@ -288,6 +288,41 @@ test("B7: an Architect in planning / planning-revision mode may finish without w
   assert(architectStop("DISPOSITION: Architect\nFEATURE: f\nMODE: planning-revision\n") === "", "planning-revision");
 });
 
+test("OPT-02: an Architect in lite mode may finish without writing plan.md, and lite-path.md enforces post-GATE-1 persistence", () => {
+  assert(architectStop("DISPOSITION: Architect\nFEATURE: f\nMODE: lite\n") === "", "lite mode allowed without plan.md");
+  const lite = read("skills/master/references/lite-path.md");
+  assertContains(lite, "--feature <slug>", "lite Phase 0 sets --feature");
+  assertContains(lite, '"slp":true', "lite Phase 0 sets slp:true");
+  assertContains(lite, "GATE 1", "lite single gate");
+  assertContains(lite, "ONLY AFTER `GATE 1` approval", "post-approval persistence");
+  assertContains(lite, "MODE: lite", "architect lite mode");
+});
+
+test("OPT-03: Phase 1 persists research.md & writes CONTEXT.md directly for <= 6 decisions; Phase 2 reuses research.md; Phase 4 streamlines < 5 beads", () => {
+  const p1 = read("skills/master/references/phase-1-requirements.md");
+  assertContains(p1, ".oh-my-beads/plans/research.md", "Phase 1 persists research.md");
+  assertContains(p1, "<= 6", "Phase 1 <= 6 decisions threshold");
+  assertContains(p1, "> 6", "Phase 1 > 6 decisions Scout fallback");
+  assertContains(p1, 'model="sonnet"', "Scout synthesis fallback uses sonnet");
+  const p2 = read("skills/master/references/phase-2-planning.md");
+  assertContains(p2, ".oh-my-beads/plans/research.md", "Phase 2 passes research.md to Architect");
+  assertContains(p2, "unanswered gaps", "Phase 2 spawns explorer(research) only for gaps");
+  const p4 = read("skills/master/references/phase-4-validation.md");
+  const val = read("skills/validating/SKILL.md");
+  for (const [label, doc] of [["phase-4-validation.md", p4], ["validating/SKILL.md", val]]) {
+    assertContains(doc, "< 5", `${label} < 5 beads threshold`);
+    assertContains(doc, "plan-checker", `${label} names plan-checker skip`);
+    assertContains(doc, "bead-reviewer", `${label} runs bead-reviewer`);
+    assertContains(doc, "P1 Patterns 1–8", `${label} enforces P1 Patterns 1-8`);
+    assertContains(doc, "graph()", `${label} runs graph()`);
+    assertContains(doc, "bv_insights()", `${label} runs bv_insights()`);
+  }
+  const master = read("skills/master/SKILL.md");
+  assertContains(master, "`research.md`", "master SKILL.md mentions research.md");
+  assertContains(master, "<= 6", "master SKILL.md reflects <= 6 Master-written CONTEXT.md");
+  assert(master.split("\n").length <= 380, "master SKILL.md stays <= 380 lines");
+});
+
 test("B7: decomposition mode and no label still need plan.md (it exists after Gate 2)", () => {
   assertContains(architectStop("DISPOSITION: Architect\nFEATURE: f\nMODE: decomposition\n"), "plan", "decomposition");
   assertContains(architectStop(null), "plan", "no label");

@@ -22,7 +22,7 @@
  * so project memory and priority context are not duplicated here.
  */
 
-import { writeFileSync, existsSync, mkdirSync, readdirSync } from "fs";
+import { writeFileSync, existsSync, mkdirSync, readdirSync, statSync } from "fs";
 import { join, dirname } from "path";
 import { resolveStateDir, resolveHandoffsDir } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic } from "../helpers.mjs";
@@ -96,26 +96,35 @@ export async function handle(input, host) {
 
   // Include worker prompt file path during execution phase for Worker recovery
   if ((session.mode || "mr.beads") === "mr.beads" && phase === "phase_5_execution") {
-    const activeWorker = checkpoint.active_subagents.find(a => a.role === "worker");
+    const plansDir = join(directory, ".oh-my-beads", "plans");
+    const activeWorker = (subagents.agents || []).find(a => a.status === "running" && a.role === "worker");
     if (activeWorker) {
-      // Extract bead-id from the worker's agent id (format: worker-{timestamp} or bd-N)
-      const beadId = activeWorker.id;
-      const promptFile = `.oh-my-beads/plans/worker-${beadId}.md`;
-      checkpoint.worker_prompt_file = promptFile;
-    }
-    // Also scan plans directory for the most recent worker prompt file
-    try {
-      const plansDir = join(directory, ".oh-my-beads", "plans");
-      if (existsSync(plansDir)) {
-        const workerFiles = readdirSync(plansDir)
-          .filter(f => f.startsWith("worker-") && f.endsWith(".md"))
-          .sort()
-          .reverse();
-        if (workerFiles.length > 0 && !checkpoint.worker_prompt_file) {
-          checkpoint.worker_prompt_file = `.oh-my-beads/plans/${workerFiles[0]}`;
+      const candidateIds = [activeWorker.beadId, activeWorker.bead_id, activeWorker.id].filter(Boolean);
+      for (const candidateId of candidateIds) {
+        if (existsSync(join(plansDir, `worker-${candidateId}.md`))) {
+          checkpoint.worker_prompt_file = `.oh-my-beads/plans/worker-${candidateId}.md`;
+          break;
         }
       }
-    } catch { /* best effort */ }
+    }
+    // Fallback: scan plans directory for the most recently modified worker prompt file
+    if (!checkpoint.worker_prompt_file) {
+      try {
+        if (existsSync(plansDir)) {
+          const workerFiles = readdirSync(plansDir)
+            .filter(f => f.startsWith("worker-") && f.endsWith(".md"))
+            .map(f => {
+              let mtimeMs = 0;
+              try { mtimeMs = statSync(join(plansDir, f)).mtimeMs; } catch { /* best effort */ }
+              return { name: f, mtimeMs };
+            })
+            .sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name));
+          if (workerFiles.length > 0) {
+            checkpoint.worker_prompt_file = `.oh-my-beads/plans/${workerFiles[0].name}`;
+          }
+        }
+      } catch { /* best effort */ }
+    }
   }
 
   writeJsonAtomic(join(stateDir, "checkpoint.json"), checkpoint, host);
@@ -123,6 +132,8 @@ export async function handle(input, host) {
   // 2. Write handoff document
   const activeAgents = checkpoint.active_subagents;
   const filesModified = checkpoint.tool_tracking.files_modified;
+  const mode = session.mode || "mr.beads";
+  const modeLabel = mode === "mr.fast" ? "Mr.Fast" : "Mr.Beads";
 
   const handoff = [
     `## Handoff: Pre-Compaction Checkpoint`,
@@ -145,8 +156,10 @@ export async function handle(input, host) {
     ``,
     `### Resume Instructions`,
     `1. Read this handoff to understand where work left off`,
-    `2. Check session.json for current phase`,
-    `3. Check beads_village ls(status="ready") for next work`,
+    `2. Check session state via state-bridge.cjs read (stateDir: ${stateDir})`,
+    mode === "mr.beads"
+      ? `3. Check beads_village ls(status="ready") for next work`
+      : `3. Continue the Mr.Fast workflow from the current phase`,
     `4. If subagents were active, they may need to be re-spawned`,
     ``,
   ].join("\n");
@@ -161,15 +174,13 @@ export async function handle(input, host) {
   // 4. Plain-text instructions for the compaction summary (what it must preserve).
   // Project memory + priority context + checkpoint are re-injected by the SessionStart
   // `compact` branch, so they are not duplicated here.
-  const mode = session.mode || "mr.beads";
-  const modeLabel = mode === "mr.fast" ? "Mr.Fast" : "Mr.Beads";
   return [
     `[oh-my-beads] When summarizing, preserve these facts verbatim:`,
     `Mode: ${modeLabel} | Phase: ${phase} | Feature: ${feature}`,
     activeAgents.length > 0 ? `Active subagents: ${activeAgents.map(a => `${a.role}(${a.id})`).join(", ")}` : "",
     filesModified.length > 0 ? `Files modified: ${filesModified.join(", ")}` : "",
     checkpoint.worker_prompt_file ? `Worker prompt file: ${checkpoint.worker_prompt_file}` : "",
-    `A checkpoint and handoff were saved under .oh-my-beads/ (state/checkpoint.json, handoffs/).`,
+    `A checkpoint and handoff were saved (stateDir: ${stateDir}, handoffsDir: ${handoffsDir}); check session state with state-bridge.cjs read.`,
     mode === "mr.beads" ? `Next step after compaction: check beads_village ls(status="ready") for next work.` : `Next step after compaction: continue the Mr.Fast workflow.`,
   ].filter(Boolean).join("\n");
 }

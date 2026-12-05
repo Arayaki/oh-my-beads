@@ -102,11 +102,11 @@ async function runCore(ws, payload, session, overrides = {}) {
   return { output, decision, writes, host, dir };
 }
 
-const blockReason = (label, phase, count, workflow, continuation, feature = "") =>
+const blockReason = (label, phase, count, workflow, continuation, feature = "", cancelCmd = "cancel omb") =>
   `[${label} — Phase: ${phase} | Reinforcement ${count}/50] ` +
   `${workflow}${feature} ${continuation} ` +
   `Do NOT stop until all phases complete. ` +
-  `When finished, set session.json active=false or say "cancel omb".`;
+  `When finished, run state-bridge.cjs write --active false or say "${cancelCmd}".`;
 
 // --- 1. the core is pure -----------------------------------------------------
 
@@ -172,6 +172,7 @@ test("Mr.Fast gets its own label and continuation", async () => {
       "The Mr.Fast workflow is active.",
       "Continue Mr.Fast: Executor is implementing the fix. Wait for completion.",
       " Feature: login-fix.",
+      "cancel mrfast",
     ),
   });
 });
@@ -288,10 +289,26 @@ test("context pressure checkpoints and allows the stop", async () => {
   const checkpoint = readJsonFile(join(dir, "checkpoint.json"));
   assert.equal(checkpoint.reason, "context_pressure");
   assert.equal(checkpoint.phase, "phase_5_execution");
-  assert.ok(
-    existsSync(join(resolveHandoffsDir(ws.project, host), `checkpoint-${FROZEN_NOW}.md`)),
-    "the handoff markdown is written next to the checkpoint",
+  const handoffPath = join(resolveHandoffsDir(ws.project, host), `checkpoint-${FROZEN_NOW}.md`);
+  assert.ok(existsSync(handoffPath), "the handoff markdown is written next to the checkpoint");
+  const handoffBody = readFileSync(handoffPath, "utf8");
+  assert.ok(!handoffBody.includes(".oh-my-beads/state/"), "handoff must not reference obsolete .oh-my-beads/state/");
+  assert.ok(handoffBody.includes("state-bridge.cjs read"), "handoff points to state-bridge.cjs read");
+  assert.ok(handoffBody.includes('beads_village ls(status="ready")'), "mr.beads handoff includes beads_village ls");
+
+  // Mr.Fast context-pressure handoff omits beads_village ls(status="ready").
+  const wsFast = workspace();
+  const fastTranscript = join(wsFast.root, "transcript.jsonl");
+  writeFileSync(fastTranscript, JSON.stringify({
+    type: "assistant",
+    message: { usage: { context_window: 200000, input_tokens: 190000 } },
+  }));
+  const fastRes = await runCore(
+    wsFast, { transcript_path: fastTranscript }, liveSession("fast_execution", { mode: "mr.fast" }),
   );
+  const fastHandoff = readFileSync(join(resolveHandoffsDir(wsFast.project, fastRes.host), `checkpoint-${FROZEN_NOW}.md`), "utf8");
+  assert.ok(!fastHandoff.includes(".oh-my-beads/state/"), "mr.fast handoff has no legacy state path");
+  assert.ok(!fastHandoff.includes('beads_village ls(status="ready")'), "mr.fast handoff omits beads_village ls");
 
   // Below the threshold nothing happens.
   const calm = join(ws.root, "calm.jsonl");
@@ -396,4 +413,59 @@ test("the core takes its clock, env and paths from the injected host", async () 
   const decision = stopDecision({}, noCwd);
   assert.equal(decision.action, "block", "host.projectDir finds the same session");
   assert.equal(decision.phase, "phase_3_decomposition");
+});
+
+test("AUD-02: bv_server_down allows stop", async () => {
+  const ws = workspace();
+  const { output, decision, writes } = await runCore(ws, {}, liveSession("phase_5_execution", { bv_server_down: true }));
+  assert.equal(decision.action, "allow");
+  assert.equal(decision.code, "bv_server_down");
+  assert.deepEqual(output, { continue: true, suppressOutput: true });
+  assert.deepEqual(writes, []);
+});
+
+test("AUD-02: keyword-detector bootstrap -> state-bridge advance clears awaiting_confirmation and Stop blocks", () => {
+  const ws = workspace();
+  const env = cleanEnv(ws.ombHome);
+  const run = (script, input) => spawnSync(process.execPath, [join(scriptsDir, script)], {
+    input: JSON.stringify(input),
+    encoding: "utf8",
+    timeout: 20_000,
+    cwd: ws.project,
+    env,
+  });
+
+  // 1. Bootstrap via keyword-detector with session_id
+  const kw = run("keyword-detector.mjs", { prompt: "omb build feature X", cwd: ws.project, session_id: "s1" });
+  assert.equal(kw.status, 0);
+  const { host } = hostFor(ws, { now: () => FROZEN_NOW });
+  const sessionDir = resolveStateDir(ws.project, { session_id: "s1" }, host).stateDir;
+  const sessionFile = join(sessionDir, "session.json");
+  assert.equal(readJsonFile(sessionFile)?.awaiting_confirmation, true, "bootstrap starts with awaiting_confirmation: true");
+
+  // 2. Advance phase via state-bridge.cjs -> clears awaiting_confirmation
+  const bridge = spawnSync(process.execPath, [
+    join(scriptsDir, "state-tools", "state-bridge.cjs"),
+    "write", "--phase", "phase_1_exploration", "--session-id", "s1",
+  ], { encoding: "utf8", timeout: 20_000, cwd: ws.project, env });
+  assert.equal(bridge.status, 0);
+  const afterBridge = readJsonFile(sessionFile);
+  assert.equal(afterBridge?.current_phase, "phase_1_exploration");
+  assert.equal(afterBridge?.awaiting_confirmation, false, "advancing past bootstrap clears awaiting_confirmation");
+
+  // 3. Premature Stop is now blocked by persistent-mode
+  const stopped = runStop(ws, { cwd: ws.project, session_id: "s1" });
+  assert.equal(stopped.status, 0);
+  const parsed = JSON.parse(stopped.stdout);
+  assert.equal(parsed.decision, "block");
+  assert.match(parsed.reason, /state-bridge\.cjs write --active false/);
+  assert.match(parsed.reason, /cancel omb/);
+
+  // 4. Explicit --data '{"awaiting_confirmation":true}' overrides the auto-clear
+  const override = spawnSync(process.execPath, [
+    join(scriptsDir, "state-tools", "state-bridge.cjs"),
+    "write", "--phase", "phase_2_planning", "--session-id", "s1", "--data", '{"awaiting_confirmation":true}',
+  ], { encoding: "utf8", timeout: 20_000, cwd: ws.project, env });
+  assert.equal(override.status, 0);
+  assert.equal(readJsonFile(sessionFile)?.awaiting_confirmation, true, "explicit --data awaiting_confirmation:true is respected");
 });

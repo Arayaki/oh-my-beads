@@ -28,7 +28,7 @@
  */
 
 import { join, dirname, resolve, sep, basename } from "path";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, readdirSync, realpathSync } from "fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, readdirSync, realpathSync, readFileSync, writeFileSync, renameSync } from "fs";
 import { tmpdir, homedir } from "os";
 import { spawnSync } from "child_process";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -77,9 +77,10 @@ export function fenceTargets(cwd, host) {
   if (env.BEADS_DIR) add(resolve(cwd, env.BEADS_DIR));
   add(getProjectStateRoot(cwd, host));
   const here = resolve(cwd);
+  const home = host?.homeDir ?? homedir();
   const hostRoots = host?.kind === "pi"
     ? [host.pluginRoot, host.configDir]
-    : [env.CLAUDE_PLUGIN_ROOT, join(homedir(), ".claude"), env.CLAUDE_CONFIG_DIR];
+    : [env.CLAUDE_PLUGIN_ROOT, join(home, ".claude"), env.CLAUDE_CONFIG_DIR];
   for (const r of [getSystemRoot(host), ...hostRoots]) {
     if (!r) continue;
     const root = resolve(r);
@@ -152,17 +153,80 @@ export function fenceArgv(command, targets, backend) {
 /** The probe argv: the same helper, one self-test, no command. */
 const probeArgv = (targets) => ["-W", "ignore", FENCE_SCRIPT, "--probe", ...(targets || []).flatMap((t) => ["--deny", t])];
 
+export const PROBE_CACHE_TTL_MS = 30_000;
+const PROBE_TIMEOUT_MS = 2_000;
+
+function probeCacheKey(py, env, targets) {
+  return JSON.stringify([py, env.PATH || "", ...[...(targets || [])].sort()]);
+}
+
+function probeCachePath(host, env) {
+  const hasCustomSpawn = typeof host?.spawnSync === "function" && host.spawnSync !== spawnSync;
+  const hasExplicitRoot = Boolean(env.OMB_HOME || host?.homeDir);
+  if (hasCustomSpawn && !hasExplicitRoot) return null;
+  return join(getSystemRoot(host), "fence-probe-cache.json");
+}
+
+function readProbeCache(cachePath) {
+  if (!cachePath) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8"));
+    return parsed && typeof parsed.entries === "object" && parsed.entries && !Array.isArray(parsed.entries)
+      ? parsed.entries
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeProbeCache(cachePath, entries, nowMs, pid) {
+  if (!cachePath) return;
+  try {
+    const dir = dirname(cachePath);
+    if (!existsSync(dir)) return;
+    const live = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(entries)) {
+      if (count >= 16) break;
+      if (v && typeof v.backend === "string" && typeof v.expiresAt === "number" && nowMs < v.expiresAt) {
+        live[k] = { backend: v.backend, expiresAt: v.expiresAt };
+        count++;
+      }
+    }
+    const tmp = `${cachePath}.${pid}.${nowMs}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ entries: live }), "utf8");
+    renameSync(tmp, cachePath);
+  } catch { /* non-fatal: cache write failure never blocks fencing */ }
+}
+
 /**
- * Run the helper's probe once. `backend` is "bwrap" or "landlock" when ok.
+ * Run the helper's probe once (cached on disk under OMB_HOME for 30s per interpreter/PATH/targets).
+ * `backend` is "bwrap" or "landlock" when ok. Failed probes are never cached.
  * @param {string[]} targets
- * @param {object} [host] — its `spawnSync` runs the probe and its `env` holds OMB_FENCE_PYTHON.
+ * @param {object} [host] — its `spawnSync` runs the probe, `now` supplies the clock, and `env` holds OMB_FENCE_PYTHON.
  */
 export function probeFence(targets, host) {
+  const env = envOf(host);
   const py = pythonOf(host);
-  const r = spawnSyncOf(host)(py, probeArgv(targets), { encoding: "utf8", timeout: 3000 });
+  const spawner = spawnSyncOf(host);
+  const now = typeof host?.now === "function" ? host.now : Date.now;
+  const key = probeCacheKey(py, env, targets);
+  const cachePath = probeCachePath(host, env);
+  const ts = now();
+  const entries = readProbeCache(cachePath);
+  const cached = entries[key];
+  if (cached && (cached.backend === "bwrap" || cached.backend === "landlock") && ts < cached.expiresAt) {
+    return { ok: true, backend: cached.backend, reason: "" };
+  }
+  const r = spawner(py, probeArgv(targets), { encoding: "utf8", timeout: PROBE_TIMEOUT_MS });
   if (r?.error) return { ok: false, backend: "none", reason: `cannot run ${py}: ${r.error.code || r.error.message}` };
   const backend = String(r?.stdout || "").trim();
-  if (r?.status === 0 && (backend === "bwrap" || backend === "landlock")) return { ok: true, backend, reason: "" };
+  if (r?.status === 0 && (backend === "bwrap" || backend === "landlock")) {
+    const doneAt = now();
+    entries[key] = { backend, expiresAt: doneAt + PROBE_CACHE_TTL_MS };
+    writeProbeCache(cachePath, entries, doneAt, host?.pid ?? process.pid);
+    return { ok: true, backend, reason: "" };
+  }
   return { ok: false, backend: "none", reason: "no working bwrap and no Landlock on this host" };
 }
 

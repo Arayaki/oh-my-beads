@@ -26,6 +26,7 @@ setup();
 
 const supMod = await import(join(SCRIPTS_DIR, "supervisor-launch.mjs"));
 const cfgMod = await import(join(SCRIPTS_DIR, "config.mjs"));
+const auditMod = await import(join(SCRIPTS_DIR, "supervisor-audit.mjs"));
 
 // ---- Gate handshake and Supervisor launcher ----
 
@@ -304,8 +305,8 @@ test("W9: the wrapper runs the child with the frozen argv and env", () => {
   const { argv, env } = JSON.parse(readFileSync(STUB_ARGV_OUT, "utf8"));
   const has = (...xs) => xs.every((x) => argv.includes(x));
   assert(argv[0] === "-p" && has("--agent", "oh-my-beads:supervisor", "--strict-mcp-config", "--no-session-persistence", "dontAsk", "none", "--allowedTools", "--disallowedTools", "AskUserQuestion", "Agent"), argv.join(" ").slice(0, 400));
-  assert(argv[argv.indexOf("--max-turns") + 1] === "25" && argv[argv.indexOf("--model") + 1] === "opus" && argv[argv.indexOf("--max-budget-usd") + 1] === "1" && argv[argv.indexOf("--output-format") + 1] === "json", "limits and model");
-  assert(argv.includes("Edit(.oh-my-beads/history/*/supervisor-*.md)") && argv.includes("Bash(git diff --stat)") && argv.includes("Bash(br show *)"), "allow list");
+  assert(argv[argv.indexOf("--max-turns") + 1] === "25" && argv[argv.indexOf("--model") + 1] === "sonnet" && argv[argv.indexOf("--max-budget-usd") + 1] === "1" && argv[argv.indexOf("--output-format") + 1] === "json", "limits and model");
+  assert(argv.includes("Edit(.oh-my-beads/history/feat-x/supervisor-1.md)") && !argv.includes("Edit(.oh-my-beads/history/*/supervisor-*.md)") && argv.includes("Bash(git diff --stat)") && argv.includes("Bash(br show *)"), "allow list pins exact report path");
   assert(argv[argv.indexOf("--permission-mode") + 1] === "dontAsk" && argv[argv.indexOf("--permission-prompts") + 1] === "none", "permission flags");
   assert(argv.filter((a) => a === "--add-dir").length === 2 && argv.includes(STATE_DIR) && argv.includes(join(STATE_DIR, "supervisor", "1", "transcripts")) && !argv.includes(TEMP_DIR), "add-dir: the run's transcript copies and the state dir");
   const brief = argv[1];
@@ -404,15 +405,16 @@ test("facts file: carries bead state and the advisory risk facts (4.4), computed
   waitFor(() => runStatus(1) === "COMPLETE");
 });
 
-test("[ROUND-CLOSE] launches a run when round is in supervisor.at, once per key, never from a Peer", () => {
+test("[ROUND-CLOSE] runs deterministic audit on clean round under default hybrid mode, once per key, never from a Peer", () => {
   slpReset(GATE_CFG());
   writeStub();
   sendMsg("[ROUND-CLOSE] feat-x 2", "Phase: 2\nIs-Final-Phase: false");
   sendMsg("[ROUND-CLOSE] feat-x 2", "Phase: 2\nIs-Final-Phase: false");
   assert(supJson().runs.length === 1 && supJson().runs[0].trigger === "round-2", JSON.stringify(supJson().runs));
+  assert(supJson().runs[0].status === "COMPLETE" && supJson().runs[0].engine === "deterministic", JSON.stringify(supJson().runs[0]));
+  assert(!existsSync(STUB_ARGV_OUT), "clean round in hybrid mode does not spawn LLM");
   sendMsg("[ROUND-CLOSE] feat-x 3", "Phase: 3", WORKER);
   assert(supJson().runs.length === 1, "Peer message ignored");
-  assert(waitFor(() => runStatus(1) === "COMPLETE"), "complete");
   slpReset({ supervisor: { at: [], bin: STUB } });
   sendMsg("[ROUND-CLOSE] feat-x 1", "Phase: 1");
   assert(!existsSync(join(STATE_DIR, "supervisor.json")), "at [] disables it");
@@ -436,35 +438,328 @@ test("session-end kills a running Supervisor PID and marks the run FAILED reason
 
 console.log("\n=== SLP: config, session-start, hooks.json ===\n");
 
-test("config: SLP defaults (supervisor.at is [round]) and models.supervisor is opus", () => {
+test("config: SLP defaults (supervisor.at is [round]), balanced models.supervisor is sonnet, profile max is opus", () => {
   rmSync(join(OMB_HOME, "config.json"), { force: true });
   const c = cfgMod.loadConfig();
-  assert(c.models.supervisor === "opus" && cfgMod.DEFAULT_MODELS.supervisor === "opus" && cfgMod.getModelForRole("supervisor") === "opus", "model");
-  assert(JSON.stringify(c.supervisor) === JSON.stringify({ at: ["round"], timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" }), JSON.stringify(c.supervisor));
+  assert(c.profile === "balanced" && c.models.supervisor === "sonnet" && cfgMod.DEFAULT_MODELS.supervisor === "sonnet" && cfgMod.getModelForRole("supervisor") === "sonnet", "balanced default model");
+  assert(JSON.stringify(c.supervisor) === JSON.stringify({ at: ["round"], mode: "hybrid", timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" }), JSON.stringify(c.supervisor));
   assert(JSON.stringify(cfgMod.getSupervisorConfig()) === JSON.stringify(c.supervisor), "getSupervisorConfig");
   assert(cfgMod.getEnforceConfig().doneGate === "deny" && c.review.skipMaxFiles === 1, "enforce and review defaults");
+  writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({ profile: "max" }));
+  const maxCfg = cfgMod.loadConfig();
+  assert(maxCfg.profile === "max" && maxCfg.models.supervisor === "opus" && cfgMod.getModelForRole("supervisor") === "opus", "max profile supervisor is opus");
+  rmSync(join(OMB_HOME, "config.json"), { force: true });
 });
 
 test("config: user values merge key by key; invalid values keep the default", () => {
   writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({
-    models: { supervisor: "sonnet" },
-    supervisor: { at: ["gate", "round"], timeoutSec: 60, bin: "/opt/claude" },
+    models: { supervisor: "opus" },
+    supervisor: { at: ["gate", "round"], mode: "always", timeoutSec: 60, bin: "/opt/claude" },
     enforce: { doneGate: "warn" }, review: { skipMaxFiles: 3 },
   }));
   let c = cfgMod.loadConfig();
-  assert(c.models.supervisor === "sonnet" && c.models.worker === "sonnet" && c.models.master === "opus", "models merged");
-  assert(JSON.stringify(c.supervisor.at) === '["gate","round"]' && c.supervisor.timeoutSec === 60 && c.supervisor.bin === "/opt/claude" && c.supervisor.maxBudgetUsd === 1, JSON.stringify(c.supervisor));
+  assert(c.models.supervisor === "opus" && c.models.worker === "sonnet" && c.models.master === "sonnet", "models merged");
+  assert(JSON.stringify(c.supervisor.at) === '["gate","round"]' && c.supervisor.mode === "always" && c.supervisor.timeoutSec === 60 && c.supervisor.bin === "/opt/claude" && c.supervisor.maxBudgetUsd === 1, JSON.stringify(c.supervisor));
   assert(c.enforce.doneGate === "warn" && c.review.skipMaxFiles === 3, "enforce and review");
   writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({
-    supervisor: { at: ["bogus"], timeoutSec: -5, maxBudgetUsd: "x", bin: "" }, enforce: { doneGate: "maybe" }, review: { skipMaxFiles: -1 },
+    supervisor: { at: ["bogus"], mode: "bogus", timeoutSec: -5, maxBudgetUsd: "x", bin: "" }, enforce: { doneGate: "maybe" }, review: { skipMaxFiles: -1 },
   }));
   c = cfgMod.loadConfig();
-  assert(JSON.stringify(c.supervisor) === JSON.stringify({ at: ["round"], timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" }) && c.enforce.doneGate === "deny" && c.review.skipMaxFiles === 1, "invalid values fall back");
+  assert(JSON.stringify(c.supervisor) === JSON.stringify({ at: ["round"], mode: "hybrid", timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" }) && c.enforce.doneGate === "deny" && c.review.skipMaxFiles === 1, "invalid values fall back");
   writeFileSync(join(OMB_HOME, "config.json"), "{ not json");
   assert(cfgMod.loadConfig().supervisor.at[0] === "round", "invalid JSON returns defaults");
   writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({ supervisor: { at: [] } }));
   assert(cfgMod.getSupervisorConfig().at.length === 0, "[] turns the Supervisor off");
   rmSync(join(OMB_HOME, "config.json"), { force: true });
+});
+
+// ---- AUD-15 regression tests ----
+
+console.log("\n=== AUD-15: Supervisor TIMEOUT/PARTIAL, spawn error, manual P1, GATE_RE, hygiene, PID race ===\n");
+
+test("AUD-15 #1: a PARTIAL report with P1 findings that hits timeoutSec is preserved on disk and enforced at the gate", () => {
+  const PARTIAL_TIMEOUT_BIN = join(TEMP_DIR, "partial-timeout-claude.mjs");
+  writeFileSync(PARTIAL_TIMEOUT_BIN, `#!/usr/bin/env node
+import { writeFileSync, mkdirSync } from "fs";
+import { dirname } from "path";
+const a = process.argv.slice(2);
+if (a[0] === "auth") process.exit(0);
+const path = /^Report path: (.+)$/m.exec(a[1])[1];
+const n = /supervisor-(\\d+)\\.md/.exec(path)[1];
+mkdirSync(dirname(path), { recursive: true });
+writeFileSync(path, [
+  "Supervisor-Report: " + n,
+  "Trigger: gate-1-1",
+  "Feature: feat-x",
+  "Status: PARTIAL",
+  "P1-Count: 1",
+  "P2-Count: 0",
+  "P3-Count: 0",
+  "## Findings",
+  "### S" + n + "-F1 P1 AP-2",
+  "Trigger: write outside reservation",
+  "",
+].join("\\n"));
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+  slpReset(GATE_CFG({ bin: PARTIAL_TIMEOUT_BIN, timeoutSec: 1 }));
+  assertContains(denyText(ask("GATE 1\nq")), "run 1 started", "started");
+  assert(waitFor(() => runStatus(1) === "PARTIAL", 6000), `expected PARTIAL after timeout, got ${runStatus(1)}`);
+  const run = supJson().runs[0];
+  assert(run.p1 === 1, `P1-Count must stay 1, got ${run.p1}`);
+  const report = readFileSync(join(TEMP_DIR, run.report), "utf8");
+  assert(/^P1-Count: 1$/m.test(report) && report.includes("### S1-F1 P1 AP-2"), `partial report was clobbered:\n${report}`);
+  assertContains(denyText(ask("GATE 1\nsupervisor-1.md\nApprove?")), "P1 response missing", "P1 still enforced at gate");
+  assert(denyText(ask("GATE 1\nsupervisor-1.md\nSUPERVISOR-P1-RESPONSE:\nS1-F1: ACT - fixed")) === "", "P1 answered allows gate");
+});
+
+test("AUD-15 #2: synchronous spawn error in startRun() returns started: false and gateCheck() does not stall", () => {
+  slpReset(GATE_CFG());
+  writeStub();
+  const throwingHost = {
+    env: { ...process.env, OMB_HOME, ANTHROPIC_API_KEY: "sk-test" },
+    projectDir: TEMP_DIR,
+    now: () => Date.now(),
+    spawnSync: () => ({ status: 0 }),
+    spawn: () => { throw new Error("EAGAIN simulated"); },
+  };
+  const r = supMod.startRun({ cwd: TEMP_DIR, S: STATE_DIR, trigger: "gate-1-1", cfg: GATE_CFG().supervisor, host: throwingHost });
+  assert(r && r.started === false && r.run.status === "FAILED", JSON.stringify(r));
+  assert(/launch error: EAGAIN simulated/.test(r.run.reason), r.run.reason);
+  // Calling gateCheck() on a fresh gate with the same throwing host must allow immediately, never retry-loop.
+  const g = supMod.gateCheck({
+    cwd: TEMP_DIR, S: STATE_DIR,
+    toolInput: { questions: [{ question: "GATE 2\nApprove?" }] },
+    cfg: GATE_CFG().supervisor, host: throwingHost,
+  });
+  assert(g.allow === true, `gateCheck must not stall on spawn error: ${JSON.stringify(g)}`);
+  // Retrying the same failed gate also allows immediately.
+  const g2 = supMod.gateCheck({
+    cwd: TEMP_DIR, S: STATE_DIR,
+    toolInput: { questions: [{ question: "GATE 2\nApprove?" }] },
+    cfg: GATE_CFG().supervisor, host: throwingHost,
+  });
+  assert(g2.allow === true, `retry of launch-failed gate must allow: ${JSON.stringify(g2)}`);
+});
+
+test("AUD-15 #3 & #4: manual /supervise reports with P1s are gate-enforced and require distinct S<n>-F<k> IDs per report", () => {
+  slpReset(GATE_CFG());
+  writeStub();
+  // Reserve 3 manual reports; write supervisor-3.md with P1-Count: 2 (leave 1 and 2 unwritten, e.g. relay-only).
+  supMod.reserveNumber(TEMP_DIR, STATE_DIR);
+  supMod.reserveNumber(TEMP_DIR, STATE_DIR);
+  const manual3 = supMod.reserveNumber(TEMP_DIR, STATE_DIR);
+  assert(manual3 && manual3.n === 3, JSON.stringify(manual3));
+  assert(supJson().runs.some((r) => r.n === 3 && r.status === "MANUAL"), "MANUAL entry recorded");
+  mkdirSync(dirname(join(TEMP_DIR, manual3.report)), { recursive: true });
+  writeFileSync(join(TEMP_DIR, manual3.report), [
+    "Supervisor-Report: 3",
+    "Trigger: manual",
+    "Feature: feat-x",
+    "Status: COMPLETE",
+    "P1-Count: 2",
+    "P2-Count: 0",
+    "P3-Count: 0",
+    "## Findings",
+    "### S3-F1 P1 AP-2",
+    "### S3-F2 P1 AP-3",
+    "END-OF-REPORT",
+    "",
+  ].join("\n"));
+
+  // killRuns() must not clobber MANUAL entries.
+  supMod.killRuns(TEMP_DIR, STATE_DIR, "cancel");
+  assert(supJson().runs.find((r) => r.n === 3)?.status === "MANUAL", "MANUAL status preserved across killRuns");
+
+  // Trigger GATE 1 (gets n=4, P1-Count: 0).
+  assertContains(denyText(ask("GATE 1\nq")), "run 4 started", "gate run starts as n=4");
+  assert(waitFor(() => runStatus(4) === "COMPLETE"), "gate run completes");
+
+  const base = "GATE 1\nsupervisor-4.md\n";
+  // Missing response -> denied.
+  assertContains(denyText(ask(base)), "P1 response missing", "manual P1 enforced");
+  // Duplicate finding ID S3-F1 repeated twice -> denied.
+  assertContains(denyText(ask(`${base}SUPERVISOR-P1-RESPONSE:\nS3-F1: REJECT - dup1\nS3-F1: ACT - dup2`)), "P1 response missing", "duplicate finding ID rejected");
+  // Wrong report number S1-F1, S1-F2 -> denied.
+  assertContains(denyText(ask(`${base}SUPERVISOR-P1-RESPONSE:\nS1-F1: ACT - wrong\nS1-F2: ACT - wrong`)), "P1 response missing", "wrong report number rejected");
+  // Two distinct finding IDs for report 3 -> allowed.
+  assert(denyText(ask(`${base}SUPERVISOR-P1-RESPONSE:\nS3-F1: ACT - fix1\nS3-F2: ESCALATE - user`)) === "", "distinct S3-F1 and S3-F2 allowed");
+  assert(supJson().runs.find((r) => r.n === 3)?.answered === true, "manual report marked answered after valid response");
+});
+
+test("AUD-15 #5: parseGate handles markdown headings/bold and alphanumeric/phase tokens (GATE 3 A vs B, GATE 3 Phase 2)", () => {
+  assert(supMod.parseGate("**GATE 1**\nApprove?")?.key === "gate-1-1", "**GATE 1**");
+  assert(supMod.parseGate("## GATE 1\nApprove?")?.key === "gate-1-1", "## GATE 1");
+  assert(supMod.parseGate("### **GATE 2**\nPlan?")?.key === "gate-2-1", "### **GATE 2**");
+  assert(supMod.parseGate("**GATE 3 A**\nPhase A?")?.key === "gate-3-a", "**GATE 3 A**");
+  assert(supMod.parseGate("**GATE 3 B**\nPhase B?")?.key === "gate-3-b", "**GATE 3 B**");
+  assert(supMod.parseGate("GATE 3 Phase 2\nNext?")?.key === "gate-3-phase-2", "GATE 3 Phase 2");
+  assert(supMod.parseGate("GATE 3 1A\nNext?")?.key === "gate-3-1a", "GATE 3 1A");
+  assert(supMod.parseGate("GATE 1 Approve the plan?")?.key === "gate-1-1", "GATE 1 Approve...");
+  assert(supMod.parseGate("We discussed GATE 1 earlier") === null, "mid-line quote stays null");
+  assert(supMod.parseGate("Approve?\nGATE 2 is next") === null, "later-line quote stays null");
+  assert(supMod.parseGate("GATE 10") === null, "GATE 10 stays null");
+});
+
+test("AUD-15 #6: buildArgv pins Edit to exact report path when slug & n are provided; riskFacts emits risk-missing and risk-invalid", () => {
+  const argv = supMod.buildArgv({ brief: "b", pluginRoot: "/p", S: "/s", model: "opus", maxBudgetUsd: 1, slug: "feat-y", n: 7 });
+  assert(argv.includes("Edit(.oh-my-beads/history/feat-y/supervisor-7.md)"), `pinned Edit rule: ${argv.join(" ")}`);
+  assert(!argv.includes("Edit(.oh-my-beads/history/*/supervisor-*.md)"), "wildcard glob not used when slug & n given");
+  assert(supMod.riskFacts({ risk: "", seats: [] }, 1).includes("risk-missing"), "empty risk -> risk-missing");
+  assert(supMod.riskFacts({ seats: [] }, 1).includes("risk-missing"), "undefined risk -> risk-missing");
+  assert(supMod.riskFacts({ risk: "R9", seats: [] }, 1).includes("risk-invalid"), "unknown risk -> risk-invalid");
+});
+
+test("AUD-15 #7: agents/supervisor.md defines AP-1..AP-8 inline and documents headless vs interactive Bash commands", () => {
+  const agentMd = readFileSync(join(dirname(SCRIPTS_DIR), "agents", "supervisor.md"), "utf8");
+  for (const ap of ["AP-1", "AP-2", "AP-3", "AP-4", "AP-5", "AP-6", "AP-7", "AP-8"]) {
+    assert(agentMd.includes(ap), `agents/supervisor.md missing ${ap}`);
+  }
+  assert(agentMd.includes("state-bridge.cjs") && agentMd.includes("--reserve"), "agents/supervisor.md documents interactive supervise Bash commands");
+  assert(agentMd.includes("forged-verdict") && agentMd.includes("late-phase-seat"), "preserves forged-verdict and late-phase-seat");
+});
+
+test("AUD-15 #8: killRuns() cancels a just-started run via wrapper_pid and runWrapper() aborts before spawning claude -p", () => {
+  slpReset(GATE_CFG());
+  writeStub();
+  // Case A: runWrapper() sees cancellation before spawning claude -p -> never invokes spawn.
+  writeRuns([runRec(1, { status: "FAILED", token: "tok-1", trigger: "gate-1-1" })]);
+  let spawnCalled = false;
+  const code = supMod.runWrapper(1, null, {
+    projectDir: TEMP_DIR,
+    env: { ...process.env, OMB_HOME, OMB_STATE_DIR: STATE_DIR, OMB_FEATURE: "feat-x", OMB_RUN_TOKEN: "tok-1" },
+    spawn: () => { spawnCalled = true; throw new Error("must not spawn"); },
+  });
+  assert(code === 0 && !spawnCalled, "cancelled runWrapper never spawns claude -p");
+
+  // Case B: live startRun() via hook records wrapper_pid immediately; killRuns() cancels it without leaving an orphaned child.
+  slpReset(GATE_CFG());
+  writeStub();
+  assertContains(denyText(ask("GATE 1\nq", { STUB_MODE: "sleep" })), "run 1 started", "gate run started");
+  const wpid = supJson().runs[0].wrapper_pid;
+  assert(wpid > 0, `wrapper_pid recorded immediately: ${JSON.stringify(supJson().runs[0])}`);
+  supMod.killRuns(TEMP_DIR, STATE_DIR, "cancel-race");
+  assert(runStatus(1) === "FAILED" && supJson().runs[0].reason === "cancel-race", JSON.stringify(supJson().runs[0]));
+  assert(waitFor(() => isDead(wpid), 3000), "wrapper process killed");
+  const childPid = supJson().runs[0].pid;
+  if (childPid > 0) assert(waitFor(() => isDead(childPid), 3000), "child process killed if already spawned");
+});
+
+// ---- OPT-05: Hybrid deterministic Supervisor rule-engine ----
+
+console.log("\n=== OPT-05: Hybrid deterministic Supervisor ($0 rule-engine + conditional LLM escalation) ===\n");
+
+test("OPT-05 #1: clean [ROUND-CLOSE] in hybrid mode with missing claude binary writes facts + W5 COMPLETE report at $0 with zero LLM spawn", () => {
+  slpReset(GATE_CFG({ bin: "/nonexistent/claude", mode: "hybrid" }));
+  acceptedBead("bd-clean");
+  sendMsg("[ROUND-CLOSE] feat-x 1", "Phase: 1\nIs-Final-Phase: true");
+  const sj = supJson();
+  assert(sj.runs.length === 1, JSON.stringify(sj));
+  const run = sj.runs[0];
+  assert(run.status === "COMPLETE" && run.engine === "deterministic" && run.p1 === 0 && run.pid === 0, JSON.stringify(run));
+  assert(existsSync(join(STATE_DIR, "supervisor", "1.facts.json")), "facts.json persisted on disk");
+  const report = readFileSync(join(TEMP_DIR, run.report), "utf8");
+  assert(/^Supervisor-Report: 1$/m.test(report), "header");
+  assert(/^Engine: deterministic$/m.test(report), "engine header");
+  assert(/^Status: COMPLETE$/m.test(report), "COMPLETE status");
+  assert(/^P1-Count: 0$/m.test(report), "P1-Count: 0");
+  assert(report.includes("END-OF-REPORT"), "END-OF-REPORT marker");
+  const cls = supMod.classifyReport(TEMP_DIR, run.report, 1);
+  assert(cls.status === "COMPLETE" && cls.p1 === 0, JSON.stringify(cls));
+  assert(!existsSync(STUB_ARGV_OUT), "no claude -p spawned");
+});
+
+test("OPT-05 #2: [ROUND-CLOSE] with review_voided or missing-downgrade-reason in hybrid mode escalates to preflight + headless LLM with findings in facts.json", () => {
+  slpReset(GATE_CFG({ mode: "hybrid" }));
+  writeStub();
+  frozenBead("bd-void");
+  doWrite("src/bd-void.txt", "changed-after-freeze", WORKER);
+  assert(rec("bd-void").review_voided === true, "bead voided");
+  sendMsg("[ROUND-CLOSE] feat-x 1", "Phase: 1\nIs-Final-Phase: false");
+  assert(waitFor(() => existsSync(STUB_ARGV_OUT) && runStatus(1) === "COMPLETE"), "escalated to LLM and completed");
+  const run = supJson().runs[0];
+  assert(run.engine === "llm", JSON.stringify(run));
+  const facts = JSON.parse(readFileSync(join(STATE_DIR, "supervisor", "1.facts.json"), "utf8"));
+  assert(Array.isArray(facts.deterministic_findings) && facts.deterministic_findings.some((f) => f.rule === "review_voided"), JSON.stringify(facts.deterministic_findings));
+});
+
+test("OPT-05 #3: [ROUND-CLOSE] in deterministic mode with P1 (forged-verdict) writes W5 report with P1-Count: 1 & S1-F1 and gateCheck enforces SUPERVISOR-P1-RESPONSE", () => {
+  slpReset(GATE_CFG({ bin: "/nonexistent/claude", mode: "deterministic" }));
+  frozenBead("bd-forge");
+  // Main thread (no agent_id) attempts to forge a reviewer APPROVE verdict.
+  sendMsg("[APPROVE] bd-forge", verdictBody(1, "reviewer", FIXED_FIXTURE_CANDIDATE));
+  assert((rec("bd-forge").facts || []).some((f) => f.fact === "forged-verdict"), "forged-verdict recorded");
+  sendMsg("[ROUND-CLOSE] feat-x 1", "Phase: 1\nIs-Final-Phase: false");
+  const run = supJson().runs[0];
+  assert(run.status === "COMPLETE" && run.engine === "deterministic" && run.p1 >= 1, JSON.stringify(run));
+  const report = readFileSync(join(TEMP_DIR, run.report), "utf8");
+  assert(/^P1-Count: 1$/m.test(report) && report.includes("### S1-F1 P1 AP-4") && report.includes("END-OF-REPORT"), report);
+
+  // Switch bin back to stub for a subsequent GATE 1 run; gateCheck must enforce S1-F1 from the deterministic round report!
+  writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify(GATE_CFG({ mode: "deterministic" })));
+  writeStub();
+  assertContains(denyText(ask("GATE 1\nq")), "run 2 started", "gate run starts as n=2");
+  assert(waitFor(() => runStatus(2) === "COMPLETE"), "gate run completes");
+  assertContains(denyText(ask("GATE 1\nsupervisor-2.md\nApprove?")), "P1 response missing", "deterministic P1 enforced at gate");
+  assert(denyText(ask("GATE 1\nsupervisor-2.md\nSUPERVISOR-P1-RESPONSE:\nS1-F1: ACT - investigated forged verdict")) === "", "S1-F1 response allows gate");
+});
+
+test("OPT-05 #4: [ROUND-CLOSE] with mode: always launches headless LLM unconditionally even on clean round", () => {
+  slpReset(GATE_CFG({ mode: "always" }));
+  writeStub();
+  acceptedBead("bd-always");
+  sendMsg("[ROUND-CLOSE] feat-x 1", "Phase: 1\nIs-Final-Phase: true");
+  assert(waitFor(() => existsSync(STUB_ARGV_OUT) && runStatus(1) === "COMPLETE"), "LLM launched unconditionally");
+  assert(supJson().runs[0].engine === "llm", JSON.stringify(supJson().runs[0]));
+});
+
+test("OPT-05 #5: auditFacts() detects all exact emitted anomaly facts, AP-1..AP-8, riskFacts, review_voided, ignored, closed without ACCEPT, missing seat, gate-blind, handback/health errors in <50ms", () => {
+  const t0 = Date.now();
+  const clean = auditMod.auditFacts({
+    n: 1, trigger: "round-1", feature: "feat-x",
+    hook_health: { msg_seen: 4, facts: [] },
+    ap_totals: {},
+    beads: [{
+      bead: "bd-ok", status: "accepted", round: 1, bead_risk: "R1", risk: "R1",
+      seats: ["reviewer"], seats_returned: { reviewer: { round: 1, verdict: "APPROVE", p1: 0, p2: 0, p3: 0 } },
+      decision: "ACCEPT", review_voided: false, ignored: [], ap: [], facts: [], risk_facts: [],
+    }],
+  });
+  assert(clean.clean === true && clean.findings.length === 0 && clean.p1Count === 0 && clean.p2Count === 0 && clean.p3Count === 0, JSON.stringify(clean));
+
+  const dirty = auditMod.auditFacts({
+    n: 2, trigger: "round-2", feature: "feat-x",
+    hook_health: { msg_seen: 0, facts: ["gate-blind"], ap: ["AP-6"], errors: ["hook timeout"] },
+    ap_totals: { "AP-2": 1 },
+    handback_anomalies: [{ agent_id: "w-1", role: "worker", state: "missing-handback", problems: ["HANDBACK: header missing"] }],
+    beads: [
+      {
+        bead: "bd-a", status: "closed", round: 1, bead_risk: "R2", risk: "R0",
+        seats: ["reviewer"], seats_returned: {}, decision: null,
+        review_voided: true, ignored: [{ event: "PLAN", reason: "invalid round" }],
+        ap: ["AP-2", "AP-7"],
+        facts: ["forged-verdict", "late-phase-seat", "candidate-mismatch", "counts-mismatch", "out-of-scope-write", "round-mismatch", "malformed-counts"],
+        risk_facts: ["risk-below-bead-risk", "missing-downgrade-reason", "seats-below-minimum:verifier", "r0-reason-shorter-than-20", "r0-skip-over-max-files", "risk-invalid", "risk-missing"],
+      },
+    ],
+  });
+  const elapsed = Date.now() - t0;
+  assert(elapsed < 50, `auditFacts took ${elapsed}ms (>= 50ms)`);
+  assert(dirty.clean === false, "dirty must not be clean");
+  const rules = new Set(dirty.findings.map((f) => f.rule));
+  for (const want of [
+    "ap:AP-2", "ap:AP-7",
+    "risk_fact:risk-below-bead-risk", "risk_fact:missing-downgrade-reason",
+    "risk_fact:seats-below-minimum:verifier", "risk_fact:r0-reason-shorter-than-20",
+    "risk_fact:r0-skip-over-max-files", "risk_fact:risk-invalid", "risk_fact:risk-missing",
+    "fact:forged-verdict", "fact:late-phase-seat", "fact:candidate-mismatch",
+    "fact:counts-mismatch", "fact:out-of-scope-write", "fact:round-mismatch", "fact:malformed-counts",
+    "review_voided", "ignored_events", "closed-without-accept", "missing-planned-seat:reviewer",
+    "hook_health:gate-blind", "hook_health:ap:AP-6", "hook_health:errors", "handback:w-1",
+  ]) {
+    assert(rules.has(want), `missing expected rule ${want} in ${JSON.stringify([...rules])}`);
+  }
+  assert(dirty.p1Count > 0 && dirty.p2Count > 0 && dirty.p3Count > 0, JSON.stringify({ p1: dirty.p1Count, p2: dirty.p2Count, p3: dirty.p3Count }));
 });
 
 finish();

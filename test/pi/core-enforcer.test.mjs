@@ -530,8 +530,9 @@ test("P1-4 protected: the cancellable evaluation writes nothing; effects apply o
     assert.equal(applied.dispatched, true, reasonOf(applied.output));
     // The guard returns the effects as proposals and commits nothing (a commit after the deadline would be a late write).
     assert.ok(applied.effects.some((e) => e.kind === "review-round-mismatch"), JSON.stringify(applied.effects));
+    assert.ok(applied.effects.some((e) => e.kind === "review-seat-spawn"), JSON.stringify(applied.effects));
     assert.equal((readReview(S, "bd-2").facts || []).length, 0, "guardedDispatch does not commit advisory effects");
-    assert.equal(applyEffects(applied.effects, host), 1);
+    assert.equal(applyEffects(applied.effects, host), 2);
     assert.ok((readReview(S, "bd-2").facts || []).some((f) => f.fact === "round-mismatch"), "the root applies the effect itself");
     // A dispatch that settles after the caller cancelled is ambiguous: no receipt, and the effects are still unapplied.
     const ctl = new AbortController();
@@ -668,5 +669,46 @@ test("P2 bash-beads: script inspection resolves ~ against the injected host home
     const out = handle(call(ws, "Bash", { command: "sh ~/s.sh" }, peerWorkflow(ws)), piHost({ ...ARGS(ws), homeDir: homeA, localRoot: { sessionId: "root-session", projectRoot: ws.project } }));
     assert.equal(decisionOf(out), "deny");
     assert.match(reasonOf(out), /BEAD-AUTHORITY/);
+  } finally { ws.cleanup(); }
+});
+
+test("AUD-10: Peer Agent with BEAD/ROUND writes nothing; SendMessage is Master-only; CC protected tools fail closed", () => {
+  const ws = workspace();
+  try {
+    const errs = [];
+    const host = ccHost({ projectDir: ws.project, env: { OMB_HOME: ws.ombHome }, io: { stdout() {}, stderr: (c) => errs.push(String(c)) } });
+    const S = getProjectStateRoot(ws.project, host);
+    mkdirSync(join(S, "reviews"), { recursive: true });
+    writeFileSync(join(S, "session.json"), JSON.stringify({ active: true, mode: "mr.beads", started_at: "2023-11-14T22:13:20.000Z" }));
+    const reviewFile = join(S, "reviews", "bd-1.json");
+    const initial = JSON.stringify({ id: "bd-1", status: "frozen", round: 1, seats: ["reviewer"], candidate: "sha256:x", facts: [] });
+    writeFileSync(reviewFile, initial);
+
+    // Worker calling Agent with BEAD/ROUND must be denied without mutating reviews/bd-1.json
+    const agentOut = coreHandle({
+      cwd: ws.project,
+      tool_name: "Agent",
+      tool_input: { subagent_type: "oh-my-beads:reviewer", prompt: "BEAD: bd-1\nROUND: 99" },
+      agent_id: "w1",
+      agent_type: "oh-my-beads:worker",
+    }, host);
+    assert.equal(decisionOf(agentOut), "deny");
+    assert.match(reasonOf(agentOut), /SPAWN-RULE/);
+    assert.equal(readFileSync(reviewFile, "utf8"), initial);
+
+    // SendMessage: Peer denied, Master allowed
+    const peerMsg = coreHandle({ cwd: ws.project, tool_name: "SendMessage", tool_input: { to: "w1", message: "hi" }, agent_id: "w1", agent_type: "oh-my-beads:worker" }, host);
+    assert.equal(decisionOf(peerMsg), "deny");
+    assert.match(reasonOf(peerMsg), /SEND-MESSAGE/);
+    const masterMsg = coreHandle({ cwd: ws.project, tool_name: "SendMessage", tool_input: { to: "w1", message: "hi" } }, host);
+    assert.equal(decisionOf(masterMsg), "allow");
+
+    // CC fail-closed on protected tool errors
+    const badBash = coreHandle({ cwd: 12345, tool_name: "Bash", tool_input: { command: "echo hi" } }, host);
+    assert.equal(decisionOf(badBash), "deny");
+    assert.match(reasonOf(badBash), /GUARD-ERROR/);
+    const badDone = coreHandle({ cwd: 12345, tool_name: DONE, tool_input: { id: "bd-1" } }, host);
+    assert.equal(decisionOf(badDone), "deny");
+    assert.match(reasonOf(badDone), /GUARD-ERROR/);
   } finally { ws.cleanup(); }
 });

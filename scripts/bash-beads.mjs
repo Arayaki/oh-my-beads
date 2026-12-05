@@ -133,12 +133,32 @@ function dropHeredocData(src) {
   return out.join("\n");
 }
 
-/** Index of the `)` / `}` that closes the opener at `i` (or the end of `src`). */
+/** Index of the `)` / `}` that closes the opener at `i` (or the end of `src`), respecting quotes and nested `$(...)`. */
 function matchClose(src, i, open, close) {
-  let d = 0;
-  for (let k = i; k < src.length; k++) {
-    if (src[k] === open) d++;
-    else if (src[k] === close && --d === 0) return k;
+  const stack = [close];
+  for (let k = i + 1; k < src.length; k++) {
+    const c = src[k];
+    const top = stack[stack.length - 1];
+    if (top === '"') {
+      if (c === "\\") { k++; continue; }
+      if (c === '"') { stack.pop(); continue; }
+      if (c === "$" && src[k + 1] === "(") { stack.push(")"); k++; continue; }
+      if (c === "$" && src[k + 1] === "{") { stack.push("}"); k++; continue; }
+      continue;
+    }
+    if (c === "\\") { k++; continue; }
+    if (c === "'") {
+      const e = src.indexOf("'", k + 1);
+      if (e < 0) return src.length;
+      k = e; continue;
+    }
+    if (c === '"') { stack.push('"'); continue; }
+    if (c === "(") { stack.push(")"); continue; }
+    if (c === "{" && open === "{") { stack.push("}"); continue; }
+    if (c === top) {
+      stack.pop();
+      if (stack.length === 0) return k;
+    }
   }
   return src.length;
 }
@@ -222,6 +242,19 @@ export function tokenize(src, inners = []) {
           if (n === "$" || n === "`" || n === '"' || n === "\\" || n === "\n") tok += n; else tok += "\\" + n;
           i += 2; continue;
         }
+        if (src[i] === "$" && src[i + 1] === "(") {
+          const end = matchClose(src, i + 1, "(", ")");
+          inners.push(src.slice(i + 2, end));
+          tok += src.slice(i, Math.min(end + 1, src.length));
+          i = end + 1; continue;
+        }
+        if (src[i] === "`") {
+          let end = i + 1;
+          while (end < src.length && src[end] !== "`") end += src[end] === "\\" ? 2 : 1;
+          inners.push(src.slice(i + 1, Math.min(end, src.length)));
+          tok += src.slice(i, Math.min(end + 1, src.length));
+          i = end + 1; continue;
+        }
         tok += src[i++];
       }
       i++; continue;
@@ -254,7 +287,22 @@ const base = (t) => t.replace(/^.*\//, "").toLowerCase();
 /** Pull `$(...)` and backtick bodies out of the raw text so quoted substitutions are parsed too. */
 function substitutions(src) {
   const out = [];
-  for (const m of src.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) out.push(m[1] ?? m[2]);
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "\\") { i++; continue; }
+    if (c === "$" && src[i + 1] === "(") {
+      const end = matchClose(src, i + 1, "(", ")");
+      out.push(src.slice(i + 2, end));
+      i = end;
+      continue;
+    }
+    if (c === "`") {
+      let end = i + 1;
+      while (end < src.length && src[end] !== "`") end += src[end] === "\\" ? 2 : 1;
+      out.push(src.slice(i + 1, Math.min(end, src.length)));
+      i = end;
+    }
+  }
   return out;
 }
 
@@ -402,7 +450,7 @@ const GIT_INCLUDE_KEY_RE = /^(?:-c)?include(?:if\..*)?\.path(?:=|$)/i;
 const GIT_CONFIG_HINT_RE = /nclude|onfig/i;
 const ENV_SETTERS = new Set(["export", "declare", "typeset", "readonly", "local"]);
 // The allowlist: keys that only hold a name, a colour or a yes/no choice. A key is added here only when no value of it can name a program or a file.
-const CFG_KEY_OK_RE = /^(?:user\.(?:name|email)|color\..+|core\.(?:quotepath|autocrlf|safecrlf|filemode|ignorecase)|advice\..+|init\.defaultbranch|pull\.rebase|pull\.ff|merge\.ff|merge\.conflictstyle|push\.default|push\.autosetupremote|fetch\.prune|rebase\.autostash|rerere\.enabled|commit\.gpgsign|http\.sslverify|diff\.renames|diff\.algorithm|protocol\.version|core\.abbrev|status\.short|log\.date)$/i;
+const CFG_KEY_OK_RE = /^(?:user\.(?:name|email)|color\..+|core\.(?:quotepath|autocrlf|safecrlf|filemode|ignorecase)|advice\..+|init\.defaultbranch|pull\.rebase|pull\.ff|merge\.ff|merge\.conflictstyle|push\.default|push\.autosetupremote|fetch\.prune|rebase\.autostash|rerere\.enabled|commit\.gpgsign|diff\.renames|diff\.algorithm|protocol\.version|core\.abbrev|status\.short|log\.date)$/i;
 const CFG_INERT_KEY_RE = /^(?:core\.(?:pager|editor|askpass)|sequence\.editor|credential\.helper)$/i;
 const CFG_PAIR_RE = /^[A-Za-z][\w-]*\.[^=]+=/; // `section.key=value` (a `-c` word of another git command, `--format=%h`, is not one)
 const BARE_WORD_RE = /^(?:[A-Za-z][\w+-]*|:)$/;
@@ -427,6 +475,14 @@ function isLeadWord(t) {
 const isRunnerWord = (b) => BEAD_CLI_RE.test(b) || SHELLS.has(b) || INTERPRETERS.has(b) || WRAPPERS.has(b) || PKG_RUNNERS.has(b) || STRING_RUNNERS.has(b) || b === "find";
 /** One bare program name that is not a runner (`less`, `vim`, `cat`, `store`) or an empty value: it cannot take a command line from git. */
 const inertWord = (v) => v === "" || (BARE_WORD_RE.test(v) && !isRunnerWord(base(v)));
+/** Safe display-only pager invocations (`less -R`, `less -FRX`, `cat -n`). Never allows `+cmd`, `-o`, metacharacters or positional args. */
+const SAFE_PAGER_RE = /^(?:less(?:\s+(?:-[RFXSiIMmNnQqrseEcCgGwW~]+|--(?:RAW-CONTROL-CHARS|raw-control-chars|quit-if-one-screen|no-init|chop-long-lines|ignore-case|no-lessopen)))*|more(?:\s+-[dflpcsu]+)*|cat(?:\s+-[AbeEnstTuv]+)*)$/;
+const GIT_NON_CONFIG_SUBS = new Set([
+  "grep", "log", "diff", "show", "blame", "status", "add", "commit", "checkout", "switch", "restore",
+  "branch", "tag", "stash", "fetch", "pull", "push", "merge", "rebase", "cherry-pick", "revert",
+  "reset", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "describe", "shortlog",
+  "reflog", "clean", "rm", "mv", "apply", "am", "format-patch", "remote", "clone", "init", "help",
+]);
 
 /**
  * G4 (N1, N2): can the words git appends to this alias (`"$@"`) reach a program that runs them? Deny on doubt: only a known read command is safe, so a
@@ -465,7 +521,7 @@ function aliasUnsafe(cmd) {
 function cfgBad(ctx, key, value) {
   if (CFG_KEY_OK_RE.test(key)) return false;
   if (/^alias\./i.test(key)) return value !== undefined && value.charCodeAt(0) === 45; // an alias that starts with an option can carry `-c core.pager=..`
-  if (value !== undefined && CFG_INERT_KEY_RE.test(key) && inertWord(value)) return false;
+  if (value !== undefined && CFG_INERT_KEY_RE.test(key) && (inertWord(value) || (/^core\.pager$/i.test(key) && SAFE_PAGER_RE.test(value.trim())))) return false;
   ctx.badKey ??= key.length > 60 ? `${key.slice(0, 60)}...` : key;
   return true;
 }
@@ -502,7 +558,7 @@ function envWordBad(ctx, t, cmds) {
     ctx.badKey ??= name;
     return true;
   }
-  if (inertWord(v)) return false;
+  if (inertWord(v) || ((name === "PAGER" || name === "GIT_PAGER") && SAFE_PAGER_RE.test(v.trim()))) return false;
   ctx.badKey ??= name;
   return true;
 }
@@ -609,15 +665,16 @@ function gitAliasCommands(toks, ctx) {
     }
   }
   if (git) {
+    const sub = gitSubcommand(toks, gitIdx);
+    const subName = sub >= 0 ? toks[sub] : null;
     // `git config include.path <file>` (or the same word through an alias of `config`, N6) writes; only a read action before the key and at most one word after it
-    // (a value pattern), or no word after it (`git config include.path` reads), is a read.
-    if (keyIdx >= 0) {
+    // (a value pattern), or no word after it (`git config include.path` reads), is a read. Known non-config subcommands (`git grep include.path src/`) are not config writes.
+    if (keyIdx >= 0 && !GIT_NON_CONFIG_SUBS.has(subName)) {
       let after = 0;
       for (let k = keyIdx + 1; k < toks.length; k++) if (toks[k].charCodeAt(0) !== 45) after++;
       if (writeOpt || (!readAtKey && after > 0) || after > 1) { doubtGit = true; ctx.badKey ??= "include.path"; }
     }
-    const sub = gitSubcommand(toks, gitIdx);
-    if (sub >= 0 && toks[sub] === "config") {
+    if (subName === "config") {
       const w = configWrite(toks, sub + 1);
       if (w) {
         if (w.value !== undefined && w.value.charCodeAt(0) === 33 && /^alias\./i.test(w.key)) (cmds ??= []).push(w.value.slice(1));
@@ -654,14 +711,12 @@ function gitAliasCommands(toks, ctx) {
 //        `submodule foreach CMD`, `filter-branch`.
 // shortcut: `sed -f script.sed` (the file is not read), a sed or git program reached by a name built at run time, and git config
 // keys that run a program (G4 allowlist). `git rebase main`, `git grep foo`, `sed -n`, `sed -i` on a normal file are not affected.
-const SED_E_FLAG_RE = /\bs(.)(?:\\.|(?!\1)[^\\])*\1(?:\\.|(?!\1)[^\\])*\1[A-Za-z0-9]*e/;
-const SED_E_CMD_RE = /(?:^|[;{}\n])\s*(?:(?:\d+|\$|\/(?:\\.|[^/\\])*\/)(?:\s*,\s*(?:\d+|\$|\/(?:\\.|[^/\\])*\/))?\s*!?\s*)?e(?:\s|$)/;
 /**
  * c-verify P1-1: does this sed script run a command: an `e` command, or the `e` flag of `s`, after ANY address (`1s/x/CMD/e`, `1~2e`, `0~2e`, `1,+2e`, `1,~2e`,
  * `/re/Ie`, `\,re,e`, `x;1s...`, `2s|x|CMD|e`)? One reader of the script instead of one regex per spelling: it walks the commands the way sed does (optional address,
- * `!`, command letter), skips the text of `s`, `y`, `a`, `i`, `c`, `r`, `w` and labels so an `e` inside them is not a command, and answers true on doubt (an unterminated
- * `s`, a bad delimiter). Linear in the script length.
- * shortcut: the two regexes above stay as a backstop (they can only add denials); `sed -f` files and a script built at run time are not read here.
+ * `!`, command letter), skips the text of `s`, `y`, `a`, `i`, `c`, `r`, `w` and labels (and `[...]` bracket expressions in regexes) so an `e` inside them is not a
+ * command, and answers true on doubt (an unterminated `s`, a bad delimiter). Linear in the script length.
+ * shortcut: `sed -f` files and a script built at run time are not read here.
  */
 function sedRunsCommand(s) {
   const n = s.length;
@@ -669,7 +724,32 @@ function sedRunsCommand(s) {
   const ws = () => { while (i < n && /\s/.test(s[i])) i++; };
   const digits = () => { while (i < n && s[i] >= "0" && s[i] <= "9") i++; };
   const eol = () => { while (i < n && s[i] !== "\n") i++; };
-  const body = (d) => { while (i < n) { const c = s[i++]; if (c === "\\") i++; else if (c === d) return true; } return false; }; // up to and past the closing delimiter
+  const body = (d, isRegex = false) => {
+    while (i < n) {
+      const c = s[i++];
+      if (c === "\\") { i++; continue; }
+      if (isRegex && c === "[") {
+        // POSIX BRE bracket expression: delimiter inside `[...]` does not end the pattern.
+        if (i < n && s[i] === "^") i++;
+        if (i < n && s[i] === "]") i++;
+        while (i < n && s[i] !== "]") {
+          if (s[i] === "[" && (s[i + 1] === ":" || s[i + 1] === "." || s[i + 1] === "=")) {
+            const tag = s[i + 1];
+            i += 2;
+            while (i < n && !(s[i] === tag && s[i + 1] === "]")) i++;
+            if (i < n) i += 2;
+            continue;
+          }
+          i++;
+        }
+        if (i >= n) return false;
+        i++;
+        continue;
+      }
+      if (c === d) return true;
+    }
+    return false;
+  }; // up to and past the closing delimiter
   /** one address: `N`, `N~M`, `$`, `/re/IM`, `\cREc`; with `second`, also `+N` and `~N`. null: unreadable (doubt); false: none here. */
   const addr = (second) => {
     const c = s[i];
@@ -680,7 +760,7 @@ function sedRunsCommand(s) {
       i++;
       let d = c;
       if (c === "\\") { d = s[i++]; if (d === undefined || d === "\n" || d === "\\") return null; }
-      if (!body(d)) return null;
+      if (!body(d, true)) return null;
       while (s[i] === "I" || s[i] === "M") i++;
       return true;
     }
@@ -704,12 +784,12 @@ function sedRunsCommand(s) {
     if (cmd === "s") {
       const d = s[i++];
       if (d === undefined || d === "\n" || d === "\\") return true;
-      if (!body(d) || !body(d)) return true;
+      if (!body(d, true) || !body(d, false)) return true;
       while (i < n && /[A-Za-z0-9]/.test(s[i])) { if (s[i] === "e") return true; if (s[i] === "w") { eol(); break; } i++; }
     } else if (cmd === "y") {
       const d = s[i++];
       if (d === undefined || d === "\n" || d === "\\") return true;
-      if (!body(d) || !body(d)) return true;
+      if (!body(d, false) || !body(d, false)) return true;
     } else if (cmd === "a" || cmd === "i" || cmd === "c") {
       while (i < n && s[i] !== "\n") { if (s[i] === "\\") i++; i++; } // text to the end of the line; a backslash continues it
     } else if (cmd === "r" || cmd === "R" || cmd === "w" || cmd === "W") eol();
@@ -740,19 +820,21 @@ function execClass(b, toks, i, out, depth, ctx) {
   };
   const args = toks.slice(i + 1);
   if (b === "sed") {
-    if (args.includes("--sandbox")) return; // GNU sed refuses e, w and r with --sandbox
     const scripts = [];
     let haveE = false;
+    let sandbox = false;
+    let hasFile = false;
     for (let k = 0; k < args.length; k++) {
       const x = args[k];
       if (x === "--") { if (!haveE && args[k + 1] !== undefined) scripts.push(args[k + 1]); break; }
+      if (x === "--sandbox") { sandbox = true; continue; } // GNU sed refuses e, w and r with --sandbox (only before `--`)
       const lo = /^--([a-z-]+)(?:=([\s\S]*))?$/.exec(x); // GNU sed takes any unambiguous prefix of a long option: --e, --expr=, --fi
       if (lo && "expression".startsWith(lo[1])) { if (lo[2] !== undefined) scripts.push(lo[2]); else if (args[k + 1] !== undefined) scripts.push(args[++k]); haveE = true; continue; }
       // r5-verify row 20: `--line-length N` (any prefix, `--l` too) takes the next word as its value, so that word is not the script: `sed --l 5 e f` runs `e`.
       if (lo && "line-length".startsWith(lo[1])) { if (lo[2] === undefined) k++; continue; }
       // r4-verify P2-1: a script file (`--file=s.sed`, `--fi s.sed`) may hold an `e` command and is not read here: deny on doubt.
       if (lo && "file".startsWith(lo[1])) {
-        out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true });
+        hasFile = true;
         haveE = true;
         if (lo[2] === undefined) k++;
         continue;
@@ -766,16 +848,18 @@ function execClass(b, toks, i, out, depth, ctx) {
           if (c === "i") continue; // -i[SUFFIX]: the rest of the cluster is the backup suffix (`-i.new`, `-ni.before`), never an option or a value word
           const value = rest || (args[k + 1] !== undefined ? args[++k] : undefined);
           if (c === "e") { if (value !== undefined) scripts.push(value); haveE = true; }
-          else if (c === "f") { out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); haveE = true; }
+          else if (c === "f") { hasFile = true; haveE = true; }
           continue;
         }
       }
       if (x.startsWith("-")) continue;
       if (!haveE) { scripts.push(x); haveE = true; } // the first word that is not an option is the script
     }
+    if (sandbox) return;
+    if (hasFile) out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true });
     for (const sc of scripts) {
       if (sc.length > 20000) { out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true }); continue; } // too long to read with these patterns: deny on doubt
-      if (sedRunsCommand(sc) || SED_E_FLAG_RE.test(sc) || SED_E_CMD_RE.test(sc)) {
+      if (sedRunsCommand(sc)) {
         // r3-verify P2-1: the text it runs can come from the pattern space (`echo 'br close b1' | sed e`) or be written with \xHH, \oNNN, \dNNN
         // escapes (`s/x/t\x6fuch f/e`), so it cannot be read here: deny any sed with an `e` command or flag for a Peer.
         out.push({ cli: b, sub: "exec-doubt", rest: [], doubt: true });
@@ -785,11 +869,11 @@ function execClass(b, toks, i, out, depth, ctx) {
     }
     return;
   }
-  // git: the subcommand is the first word that is not an option (`-c k=v` and `-C dir` take a value)
+  // git: the subcommand is the first word that is not an option (`-c k=v`, `-C dir`, `--attr-source`, `--config-env` ... take a value)
   let sub = null;
   for (let k = 0; k < args.length; k++) {
     const x = args[k];
-    if (x === "-c" || x === "-C" || x === "--git-dir" || x === "--work-tree" || x === "--namespace") { k++; continue; }
+    if (GIT_GLOBAL_VALUE_OPTS.has(x)) { k++; continue; }
     if (x.startsWith("-")) continue;
     sub = x;
     break;
@@ -946,8 +1030,17 @@ function scan(src, out, depth, ctx) {
   src = dropHeredocData(src);
   const inners = [];
   for (const seg of tokenize(src, inners)) scanSegment(seg, out, depth, ctx);
-  for (const inner of inners) scan(inner, out, depth + 1, ctx);
-  for (const inner of substitutions(src)) scan(inner, out, depth + 1, ctx);
+  const seen = new Set();
+  for (const inner of inners) {
+    if (seen.has(inner)) continue;
+    seen.add(inner);
+    scan(inner, out, depth + 1, ctx);
+  }
+  for (const inner of substitutions(src)) {
+    if (seen.has(inner)) continue;
+    seen.add(inner);
+    scan(inner, out, depth + 1, ctx);
+  }
 }
 
 /**
@@ -1054,10 +1147,27 @@ function shellWords(src, inners) {
   while (i < src.length) {
     const c = src[i];
     if (c === "\\") { if (src[i + 1] === "\n") { i += 2; continue; } if (i + 1 < src.length) { w += src[i + 1]; has = true; quoted = true; i += 2; } else i++; continue; }
+    if (c === "$" && src[i + 1] === "'") {
+      const d = decodeAnsiC(src, i + 2);
+      w += d.text; has = true; quoted = true; i = d.end; continue;
+    }
     if (c === "'") { const j = src.indexOf("'", i + 1); const e = j < 0 ? src.length : j; w += src.slice(i + 1, e); has = true; quoted = true; i = e + 1; continue; }
     if (c === '"') {
       i++; has = true; quoted = true;
-      while (i < src.length && src[i] !== '"') { if (src[i] === "\\" && i + 1 < src.length) { w += src[i + 1]; i += 2; } else w += src[i++]; }
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === "\\" && i + 1 < src.length) { w += src[i + 1]; i += 2; continue; }
+        if (src[i] === "$" && (src[i + 1] === "(" || src[i + 1] === "{")) {
+          const open = src[i + 1];
+          const end = matchClose(src, i + 1, open, open === "(" ? ")" : "}");
+          inners.push(src.slice(i + 2, end)); w += "$?"; i = end + 1; continue;
+        }
+        if (src[i] === "`") {
+          let end = i + 1;
+          while (end < src.length && src[end] !== "`") end += src[end] === "\\" ? 2 : 1;
+          inners.push(src.slice(i + 1, Math.min(end, src.length))); w += "$?"; i = end + 1; continue;
+        }
+        w += src[i++];
+      }
       i++; continue;
     }
     if (c === "$" && (src[i + 1] === "(" || src[i + 1] === "{")) {
@@ -1091,11 +1201,29 @@ function shellWords(src, inners) {
   return segs;
 }
 
+function heredocMentionsBeads(segs, si, args, mentions, inBeads) {
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k].w;
+    if (!a.startsWith("<<")) continue;
+    if (inBeads) return true;
+    if (a.startsWith("<<<")) { if (mentions) return true; continue; }
+    const delim = a.replace(/^<<-?/, "") || args[k + 1]?.w || "";
+    for (let j = si + 1; j < segs.length; j++) {
+      const ws = segs[j].words;
+      if (delim && ws.length === 1 && ws[0].w === delim) break;
+      if (ws.some((x) => BEADS_RE.test(x.w))) return true;
+    }
+  }
+  return false;
+}
+
 function writesBeads(src, depth, any, st) {
   if (typeof src !== "string" || !src || depth > 6) return depth > 6;
   const inners = [];
   let pipeBeads = false;
-  for (const { words, sepBefore } of shellWords(src, inners)) {
+  const segs = shellWords(src, inners);
+  for (let si = 0; si < segs.length; si++) {
+    const { words, sepBefore } = segs[si];
     if (sepBefore !== "|") pipeBeads = false;
     const hit = (x) => BEADS_RE.test(x.w) || st.inBeads || doubtful(x.w);
     const mentions = words.some((x) => BEADS_RE.test(x.w));
@@ -1121,8 +1249,13 @@ function writesBeads(src, depth, any, st) {
 
     if (cmd === "cd" || cmd === "pushd") { if (ops.some((x) => BEADS_RE.test(x.w))) st.inBeads = true; }
     else if (/^sqlite3?$/.test(cmd)) { if ((mentions || st.inBeads || any) && (!hasFlag(/^-readonly$/) || args.some((x) => /^\.(?:shell|system|output|once|import|backup|save|restore|read)\b/.test(x.w)))) return true; }
-    else if (INLINE.has(cmd)) { if (((mentions || st.inBeads) && args.some((x) => INLINE.get(cmd).test(x.w))) || args.some((x) => /^<</.test(x.w))) return true; }
+    else if (INLINE.has(cmd)) {
+      if ((mentions || st.inBeads) && args.some((x) => INLINE.get(cmd).test(x.w))) return true;
+      if (pipeBeads && !ops.length) return true; // `echo '...unlinkSync(".beads/...")' | node`
+      if (heredocMentionsBeads(segs, si, args, mentions, st.inBeads)) return true;
+    }
     else if (SHELLS.has(cmd)) {
+      if (pipeBeads && !ops.length) return true; // `echo 'rm -rf .beads' | sh`
       if (cmd === "eval" && writesBeads(args.map((x) => x.w).join(" "), depth + 1, any, st)) return true;
       for (const x of args) if (!x.w.startsWith("-") && /\s/.test(x.w) && writesBeads(x.w, depth + 1, any, st)) return true;
     }
@@ -1151,14 +1284,21 @@ function writesBeads(src, depth, any, st) {
   return false;
 }
 
+function mentionsBeads(text, depth = 0) {
+  if (BEADS_RE.test(text)) return true;
+  if (!/[.\\]|beads/i.test(text)) return false;
+  if (depth > 6) return true;
+  const probe = [];
+  if (shellWords(text, probe).some((s) => s.words.some((x) => BEADS_RE.test(x.w) || (x.w.includes(".") && doubtful(x.w))))) return true;
+  return probe.some((inner) => mentionsBeads(inner, depth + 1));
+}
+
 /** True when `.beads` is (or may be) a write target of the Bash command. See the block comment above. */
 export function beadsWriteTarget(command) {
   const text = String(command || "");
   try {
-    // `any`: the unquoted words mention `.beads` somewhere (a `.be""ads` spelling counts too).
-    const probe = [];
-    const any = shellWords(text, probe).some((s) => s.words.some((x) => BEADS_RE.test(x.w) || (x.w.includes(".") && doubtful(x.w)))) || BEADS_RE.test(text);
-    if (!any) return false;
+    // `any`: the unquoted words mention `.beads` somewhere (a `.be""ads` or `$'\x2ebeads'` spelling counts too).
+    if (!mentionsBeads(text)) return false;
     return writesBeads(dropHeredocData(text), 0, true, { inBeads: false });
   } catch {
     return BEADS_RE.test(text); // parser error: deny on doubt

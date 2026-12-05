@@ -716,11 +716,13 @@ test("detects 'mrfast' keyword", () => {
   assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "MAGIC KEYWORD: mr-fast", "mrfast keyword");
 });
 
-test("mr.fast invokes correct skill (standard → fast-scout)", () => {
+test("mr.fast invokes correct skill (standard → mr-fast with Intent: standard)", () => {
   resetState();
   const { output } = runScript("keyword-detector.mjs", { query: "mr.fast debug auth issue" });
   const parsed = parseOutput(output);
-  assertContains(parsed?.hookSpecificOutput?.additionalContext || "", "oh-my-beads:fast-scout", "standard intent routes to fast-scout");
+  const ctx = parsed?.hookSpecificOutput?.additionalContext || "";
+  assertContains(ctx, "Skill: oh-my-beads:mr-fast", "standard intent routes to mr-fast");
+  assertContains(ctx, "Intent: standard", "standard intent passed to mr-fast");
 });
 
 test("ignores informational queries about mr.fast", () => {
@@ -805,9 +807,9 @@ test("allows stop for fast_complete phase", () => {
 
 console.log("\n=== pre-tool-enforcer.mjs (Mr.Fast) ===\n");
 
-test("allows Write BRIEF.md for fast-scout", () => {
+test("blocks Write BRIEF.md for fast-scout (strictly read-only)", () => {
   const { output } = runScript("pre-tool-enforcer.mjs", { tool_name: "Write", tool_input: { file_path: "/project/BRIEF.md" } }, { OMB_AGENT_ROLE: "fast-scout" });
-  assertNotContains(parseOutput(output)?.hookSpecificOutput?.additionalContext || "", "BLOCKED", "fast-scout Write BRIEF.md");
+  assertContains(blockedText(parseOutput(output)), "BLOCKED", "fast-scout Write BRIEF.md");
 });
 
 test("blocks Write non-BRIEF for fast-scout", () => {
@@ -1680,12 +1682,12 @@ test("writeJsonAtomic creates parent directories", () => {
   assert(content.nested === true, "nested should be true");
 });
 
-test("hookOutput produces correct JSON structure without systemMessage", () => {
+test("buildHookOutput + printOutput produces correct JSON structure without systemMessage", () => {
   // Capture stdout by temporarily replacing process.stdout.write
   let captured = "";
   const origWrite = process.stdout.write;
   process.stdout.write = (data) => { captured += data; };
-  helpers.hookOutput("TestEvent", "some context");
+  helpers.printOutput(helpers.buildHookOutput("TestEvent", "some context"));
   process.stdout.write = origWrite;
   const parsed = JSON.parse(captured);
   assert(parsed.continue === true, "should have continue: true");
@@ -1694,11 +1696,11 @@ test("hookOutput produces correct JSON structure without systemMessage", () => {
   assert(!parsed.systemMessage, "should not have systemMessage when not provided");
 });
 
-test("hookOutput produces correct JSON with systemMessage", () => {
+test("buildHookOutput + printOutput produces correct JSON with systemMessage", () => {
   let captured = "";
   const origWrite = process.stdout.write;
   process.stdout.write = (data) => { captured += data; };
-  helpers.hookOutput("PreCompact", "checkpoint saved", "System context for re-injection");
+  helpers.printOutput(helpers.buildHookOutput("PreCompact", "checkpoint saved", "System context for re-injection"));
   process.stdout.write = origWrite;
   const parsed = JSON.parse(captured);
   assert(parsed.continue === true, "should have continue: true");
@@ -1707,11 +1709,11 @@ test("hookOutput produces correct JSON with systemMessage", () => {
   assert(parsed.hookSpecificOutput.additionalContext === "checkpoint saved", "should have additionalContext");
 });
 
-test("hookOutput omits additionalContext when null", () => {
+test("buildHookOutput + printOutput omits additionalContext when null", () => {
   let captured = "";
   const origWrite = process.stdout.write;
   process.stdout.write = (data) => { captured += data; };
-  helpers.hookOutput("SessionStart", null);
+  helpers.printOutput(helpers.buildHookOutput("SessionStart", null));
   process.stdout.write = origWrite;
   const parsed = JSON.parse(captured);
   assert(parsed.continue === true, "should have continue: true");
@@ -2098,6 +2100,28 @@ test("mr.beads Standard includes first-principles reasoning block", () => {
   assertContains(augmented, "Understand the problem broadly first", "Standard should include deep-reasoning block");
 });
 
+test("AUD-23: upgradePrompt preserves newlines and fenced code blocks", () => {
+  const multiline = "mr.fast fix:\n```js\nconst a = 1;\n```";
+  const { augmented, intensity } = upgradePrompt(multiline, { mode: "mr.fast" });
+  assert(intensity === "Light", `expected Light, got ${intensity}`);
+  assertContains(augmented, "mr.fast fix:\n```js\nconst a = 1;\n```", "should preserve newlines and fenced code block verbatim");
+});
+
+test("AUD-23: detectTask uses word boundaries ('prefix' != 'fix', 'rapid' != 'api', 'explanation' != 'plan')", () => {
+  assert(detectTask("add prefix to id") !== "coding", "'prefix' must not match 'fix'");
+  assert(detectTask("rapid rollout") !== "coding", "'rapid' must not match 'api'");
+  assert(detectTask("write an explanation") === "writing", "'explanation' must not match 'plan'");
+});
+
+test("AUD-23: Deep intensity emits distinct guardrail from Standard", () => {
+  const { augmented: stdOut, intensity: stdInt } = upgradePrompt("fix the login bug", { mode: "mr.beads" });
+  const { augmented: deepOut, intensity: deepInt } = upgradePrompt("fix the critical security login bug", { mode: "mr.beads" });
+  assert(stdInt === "Standard", `expected Standard, got ${stdInt}`);
+  assert(deepInt === "Deep", `expected Deep, got ${deepInt}`);
+  assertNotContains(stdOut, "edge cases, failure modes", "Standard should not include Deep-only guardrail");
+  assertContains(deepOut, "edge cases, failure modes", "Deep should include Deep-only guardrail");
+});
+
 // ---- SESSION START: MR.FAST RESUME ----
 
 console.log("\n=== session-start.mjs (Mr.Fast Resume) ===\n");
@@ -2424,6 +2448,33 @@ test("SubagentStop detects fast-scout role from agent_type", () => {
   const parsed = parseOutput(output);
   assert(parsed?.decision === "block", "fast-scout with empty final message should be blocked");
   assertContains(parsed?.reason || "", "fast-scout", "should detect fast-scout from agent_type");
+});
+
+test("SubagentStop enforces structured inline brief for fast-scout (OPT-01)", () => {
+  resetState();
+  writeState({ active: true, current_phase: "fast_scout", mode: "mr.fast", started_at: new Date().toISOString() });
+  const okBrief = runScript("subagent-stop.mjs", {
+    cwd: TEMP_DIR, hook_event_name: "SubagentStop",
+    agent_id: "fs-brief-001", agent_type: "oh-my-beads:fast-scout",
+    last_assistant_message: "## Brief\n\n### Affected Files\n- src/a.ts:10",
+  });
+  assert(okBrief.output.trim() === "", "fast-scout with ## Brief passes without BRIEF.md");
+
+  const okRoot = runScript("subagent-stop.mjs", {
+    cwd: TEMP_DIR, hook_event_name: "SubagentStop",
+    agent_id: "fs-root-001", agent_type: "oh-my-beads:fast-scout",
+    last_assistant_message: "Root cause: missing null check in src/a.ts:10",
+  });
+  assert(okRoot.output.trim() === "", "fast-scout with Root cause: passes without BRIEF.md");
+
+  const badMsg = runScript("subagent-stop.mjs", {
+    cwd: TEMP_DIR, hook_event_name: "SubagentStop",
+    agent_id: "fs-bad-001", agent_type: "oh-my-beads:fast-scout",
+    last_assistant_message: "Done inspecting the repo.",
+  });
+  const parsedBad = parseOutput(badMsg.output);
+  assert(parsedBad?.decision === "block", "fast-scout without brief/root-cause should be blocked");
+  assertContains(parsedBad?.reason || "", "Structured inline brief delivered", "block reason names inline brief check");
 });
 
 test("SubagentStop detects executor role from agent_type", () => {
@@ -4167,25 +4218,33 @@ test("loadConfig returns defaults when config.json is missing", () => {
   rmSync(join(OMB_HOME, "config.json"), { force: true });
   const config = loadConfig();
   assert(config, "config should not be null");
+  assert(config.profile === "balanced", `profile should default to balanced, got ${config.profile}`);
   assert(config.models, "config should have models");
-  assert(config.models.master === "opus", `master should default to opus, got ${config.models.master}`);
+  assert(config.models.master === "sonnet", `master should default to sonnet, got ${config.models.master}`);
   assert(config.models.worker === "sonnet", `worker should default to sonnet, got ${config.models.worker}`);
   assert(config.models.explorer === "haiku", `explorer should default to haiku, got ${config.models.explorer}`);
-  assert(config.models["fast-scout"] === "sonnet", `fast-scout should default to sonnet`);
+  assert(config.models["fast-scout"] === "haiku", `fast-scout should default to haiku, got ${config.models["fast-scout"]}`);
 });
 
 test("loadConfig merges user overrides over defaults", () => {
   // Write a config.json with partial overrides
   writeFileSync(
     join(OMB_HOME, "config.json"),
-    JSON.stringify({ models: { master: "sonnet", worker: "claude-opus-4-6" } })
+    JSON.stringify({ models: { master: "opus", worker: "claude-opus-4-6" } })
   );
   const config = loadConfig();
-  assert(config.models.master === "sonnet", `master should be overridden to sonnet, got ${config.models.master}`);
+  assert(config.models.master === "opus", `master should be overridden to opus, got ${config.models.master}`);
   assert(config.models.worker === "claude-opus-4-6", `worker should be overridden, got ${config.models.worker}`);
-  // Non-overridden roles keep defaults
-  assert(config.models.scout === "opus", `scout should keep default opus, got ${config.models.scout}`);
+  // Non-overridden roles keep balanced defaults
+  assert(config.models.scout === "sonnet", `scout should keep balanced default sonnet, got ${config.models.scout}`);
   assert(config.models.explorer === "haiku", `explorer should keep default haiku, got ${config.models.explorer}`);
+  // Explicit profile: "max" restores opus for master/scout/supervisor
+  writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({ profile: "max" }));
+  const maxCfg = loadConfig();
+  assert(maxCfg.profile === "max", `profile should be max, got ${maxCfg.profile}`);
+  assert(maxCfg.models.master === "opus", `max master should be opus, got ${maxCfg.models.master}`);
+  assert(maxCfg.models.scout === "opus", `max scout should be opus, got ${maxCfg.models.scout}`);
+  assert(maxCfg.models.supervisor === "opus", `max supervisor should be opus, got ${maxCfg.models.supervisor}`);
   rmSync(join(OMB_HOME, "config.json"), { force: true });
 });
 
@@ -4597,13 +4656,13 @@ test("omb keyword output includes model config when overrides exist", () => {
   // Write custom config with overrides
   mkdirSync(OMB_HOME, { recursive: true });
   writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({
-    models: { master: "sonnet", worker: "opus" },
+    models: { master: "opus", worker: "opus" },
   }));
   const { output } = runScript("keyword-detector.mjs", { query: "omb build a REST API" });
   const parsed = parseOutput(output);
   const ctx = parsed?.hookSpecificOutput?.additionalContext || "";
   assertContains(ctx, "Model Configuration", "should include model config section");
-  assertContains(ctx, "master: sonnet", "should show master override");
+  assertContains(ctx, "master: opus", "should show master override");
   assertContains(ctx, "worker: opus", "should show worker override");
   rmSync(join(OMB_HOME, "config.json"), { force: true });
 });
@@ -4640,13 +4699,13 @@ test("session-start shows model config note when overrides exist", () => {
   resetState();
   mkdirSync(OMB_HOME, { recursive: true });
   writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({
-    models: { master: "sonnet", worker: "opus" },
+    models: { master: "opus", worker: "opus" },
   }));
   const { output } = runScript("session-start.mjs", { cwd: TEMP_DIR, source: "startup" });
   const parsed = parseOutput(output);
   const ctx = parsed?.hookSpecificOutput?.additionalContext || "";
   assertContains(ctx, "[Model Config]", "should include model config note");
-  assertContains(ctx, "master=sonnet", "should show master override");
+  assertContains(ctx, "master=opus", "should show master override");
   assertContains(ctx, "worker=opus", "should show worker override");
   rmSync(join(OMB_HOME, "config.json"), { force: true });
 });
@@ -5165,12 +5224,12 @@ test("stripAgentPrefix / beadsVillageCommand", () => {
   assert(helpers.beadsVillageCommand("mcp__other__ls") === null && helpers.beadsVillageCommand("Bash") === null, "non-bv");
 });
 
-test("simpleOutput never emits top-level additionalContext; stopBlockOutput emits decision/reason", () => {
+test("buildSimpleOutput never emits top-level additionalContext; buildStopBlockOutput emits decision/reason", () => {
   let captured = "";
   const orig = process.stdout.write;
   process.stdout.write = (d) => { captured += d; };
-  helpers.simpleOutput("ignored-context-arg-is-systemMessage");
-  helpers.stopBlockOutput("keep going");
+  helpers.printOutput(helpers.buildSimpleOutput("ignored-context-arg-is-systemMessage"));
+  helpers.printOutput(helpers.buildStopBlockOutput("keep going"));
   process.stdout.write = orig;
   const [a, b] = captured.split("}{").map((x, i) => JSON.parse(i === 0 ? x + "}" : "{" + x));
   assert(!("additionalContext" in a), "no top-level additionalContext");
@@ -5215,6 +5274,263 @@ test("SessionStart source=compact re-injects checkpoint, project memory and prio
   assertContains(ctx, "[Project Memory]", "project memory");
   assertContains(ctx, "PRIORITY-MARKER-XYZ", "priority context");
   rmSync(join(TEMP_DIR, ".oh-my-beads", "priority-context.md"), { force: true });
+});
+
+console.log("\n=== keyword-detector.mjs (AUD-04 regex, sanitize, cancel & intent fixes) ===\n");
+
+test("AUD-04: imperative prompts with why/show/scan/throw trigger invoke-fast", () => {
+  for (const query of [
+    "mr.fast analyze why the API returns 500 errors",
+    "mr.fast show the bug in router.ts",
+    "mr.fast scan for leaks",
+    "mr.fast throw an error on invalid input",
+  ]) {
+    resetState();
+    const { output } = runScript("keyword-detector.mjs", { query });
+    const ctx = parseOutput(output)?.hookSpecificOutput?.additionalContext || "";
+    assertContains(ctx, "MAGIC KEYWORD: mr-fast", `should trigger mr-fast for: ${query}`);
+    assertContains(ctx, "Intent: standard", `should classify as standard for: ${query}`);
+  }
+});
+
+test("AUD-04: informational space variants and command variants are suppressed", () => {
+  for (const query of [
+    "what is mr fast?",
+    "what is mr. fast?",
+    "what is mr beads?",
+    "what does upgrade omb / doctor oh-my-beads do?",
+    "what does update oh-my-beads do?",
+    "what does updateomb do?",
+    "what does setup oh-my-beads do?",
+  ]) {
+    resetState();
+    const { output } = runScript("keyword-detector.mjs", { query });
+    const ctx = parseOutput(output)?.hookSpecificOutput?.additionalContext;
+    assert(!ctx, `should be suppressed as informational: ${query} (got: ${ctx})`);
+  }
+});
+
+test("AUD-04: informational and negated cancel do not trigger cancel or mutate state", () => {
+  for (const query of ["what does cancel omb do?", "don't cancel omb", "never cancel mr. fast"]) {
+    resetState();
+    writeState({ active: true, mode: "mr.beads", current_phase: "phase_2_planning", started_at: new Date().toISOString() });
+    const { output } = runScript("keyword-detector.mjs", { query });
+    const ctx = parseOutput(output)?.hookSpecificOutput?.additionalContext;
+    assert(!ctx, `should not trigger for: ${query} (got: ${ctx})`);
+    const state = readState();
+    assert(state?.active === true && state?.current_phase === "phase_2_planning", `state must stay active for: ${query}`);
+    assert(!existsSync(join(STATE_DIR, "cancel-signal.json")), `no cancel-signal.json for: ${query}`);
+  }
+});
+
+test("AUD-04: cancel symmetry for mr. fast, mr. beads, and stop oh-my-beads", () => {
+  for (const query of ["cancel mr. fast", "cancel mr. beads", "stop oh-my-beads", "stop mr. fast"]) {
+    resetState();
+    writeState({ active: true, mode: "mr.beads", current_phase: "phase_2_planning", started_at: new Date().toISOString() });
+    const { output } = runScript("keyword-detector.mjs", { query });
+    const ctx = parseOutput(output)?.hookSpecificOutput?.additionalContext || "";
+    assertContains(ctx, "MAGIC KEYWORD: cancel-omb", `should cancel for: ${query}`);
+    assertNotContains(ctx, "MAGIC KEYWORD: oh-my-beads", `should not invoke for: ${query}`);
+    assertNotContains(ctx, "MAGIC KEYWORD: mr-fast", `should not invoke-fast for: ${query}`);
+    const state = readState();
+    assert(state?.active === false && state?.current_phase === "cancelled", `session cancelled for: ${query}`);
+  }
+});
+
+test("AUD-04: sanitize strips fenced code blocks before inline backticks", () => {
+  resetState();
+  const fencedInvoke = "```js\nconst s = `omb`;\n```";
+  const r1 = runScript("keyword-detector.mjs", { query: fencedInvoke });
+  assert(!parseOutput(r1.output)?.hookSpecificOutput?.additionalContext, "fenced template literal omb ignored");
+
+  writeState({ active: true, mode: "mr.beads", current_phase: "phase_2_planning", started_at: new Date().toISOString() });
+  const fencedCancel = "```js\nconst s = `cancel omb`;\n```";
+  const r2 = runScript("keyword-detector.mjs", { query: fencedCancel });
+  assert(!parseOutput(r2.output)?.hookSpecificOutput?.additionalContext, "fenced template literal cancel ignored");
+  assert(readState()?.active === true, "fenced cancel does not deactivate session");
+});
+
+test("AUD-04: explicit leading invoke beats incidental fetch docs / save this", () => {
+  for (const [query, expected] of [
+    ["mr.fast fix the fetch docs button", "MAGIC KEYWORD: mr-fast"],
+    ["mr.fast don't save this to localStorage", "MAGIC KEYWORD: mr-fast"],
+    ["omb add a save this button to the form", "MAGIC KEYWORD: oh-my-beads"],
+  ]) {
+    resetState();
+    const { output } = runScript("keyword-detector.mjs", { query });
+    const ctx = parseOutput(output)?.hookSpecificOutput?.additionalContext || "";
+    assertContains(ctx, expected, `expected ${expected} for: ${query}`);
+    assertNotContains(ctx, "MAGIC KEYWORD: external-context", `must not hijack to external-context: ${query}`);
+    assertNotContains(ctx, "MAGIC KEYWORD: learn-omb", `must not hijack to learn-omb: ${query}`);
+  }
+});
+
+test("AUD-04: supervise omb does not trigger invoke", () => {
+  for (const query of ["supervise omb", "supervise oh-my-beads", "omb supervise"]) {
+    resetState();
+    const { output } = runScript("keyword-detector.mjs", { query });
+    const ctx = parseOutput(output)?.hookSpecificOutput?.additionalContext;
+    assert(!ctx, `should not trigger invoke for: ${query} (got: ${ctx})`);
+  }
+});
+
+test("AUD-04: classifyFastIntent ignores URLs with ports, stack traces, and negated complex words", () => {
+  for (const query of [
+    "mr.fast fix https://api.example.com:8080/users",
+    "mr.fast fix crash:\n    at foo (src/app.js:12)",
+    "mr.fast fix bug, don't redesign",
+  ]) {
+    resetState();
+    const { output } = runScript("keyword-detector.mjs", { query });
+    const ctx = parseOutput(output)?.hookSpecificOutput?.additionalContext || "";
+    assertContains(ctx, "MAGIC KEYWORD: mr-fast", `should route to mr-fast: ${query}`);
+    assertContains(ctx, "Intent: standard", `should classify as standard: ${query}`);
+    assertNotContains(ctx, "too complex for Mr.Fast", `should not classify as complex: ${query}`);
+  }
+});
+
+test("AUD-04: complex suggestion does not overwrite an already-active Mr.Fast session", () => {
+  resetState();
+  writeState({
+    active: true,
+    mode: "mr.fast",
+    intent: "standard",
+    current_phase: "fast_execution",
+    started_at: new Date().toISOString(),
+    last_checked_at: new Date().toISOString(),
+  });
+  const { output } = runScript("keyword-detector.mjs", { query: "mr.fast redesign the entire auth layer" });
+  const ctx = parseOutput(output)?.hookSpecificOutput?.additionalContext || "";
+  assertContains(ctx, "too complex for Mr.Fast", "should still emit complex suggestion");
+  const state = readState();
+  assert(state?.active === true, `active Mr.Fast session must remain active, got ${state?.active}`);
+  assert(state?.current_phase === "fast_execution", `phase must remain fast_execution, got ${state?.current_phase}`);
+});
+
+test("AUD-02: keyword-detector -> state-bridge phase advance clears awaiting_confirmation and blocks premature Stop", () => {
+  resetState();
+  runScript("keyword-detector.mjs", { prompt: "omb build feature Y", cwd: TEMP_DIR, session_id: "aud02-s1" });
+  const sessFile = join(STATE_DIR, "sessions", "aud02-s1", "session.json");
+  const boot = JSON.parse(readFileSync(sessFile, "utf8"));
+  assert(boot.awaiting_confirmation === true, "bootstrap keeps awaiting_confirmation: true");
+
+  const res = runStateBridge(["write", "--phase", "phase_1_exploration", "--session-id", "aud02-s1"]);
+  assert(res?.success === true, "state-bridge write should succeed");
+  const advanced = JSON.parse(readFileSync(sessFile, "utf8"));
+  assert(advanced.awaiting_confirmation === false, "phase advance clears awaiting_confirmation");
+
+  const { output } = runScript("persistent-mode.cjs", { cwd: TEMP_DIR, session_id: "aud02-s1" });
+  const parsed = parseOutput(output);
+  assert(parsed?.decision === "block", "persistent-mode should block premature stop after phase advance");
+  assertContains(parsed?.reason || "", "state-bridge.cjs write --active false", "blockReason names state-bridge.cjs");
+  assertContains(parsed?.reason || "", "cancel omb", "mr.beads blockReason names cancel omb");
+  rmSync(join(STATE_DIR, "sessions", "aud02-s1"), { recursive: true, force: true });
+});
+
+test("AUD-02: post-tool-use-failure bv_server_down allows Stop in persistent-mode", () => {
+  resetState();
+  writeState({
+    active: true,
+    mode: "mr.beads",
+    current_phase: "phase_5_execution",
+    awaiting_confirmation: false,
+    started_at: new Date().toISOString(),
+    last_checked_at: new Date().toISOString(),
+    reinforcement_count: 0,
+  });
+  const now = new Date().toISOString();
+  writeFileSync(
+    join(STATE_DIR, "last-tool-error.json"),
+    JSON.stringify({ tool_name: "mcp__beads-village__ls", retry_count: 1, last_failure_at: now, error_snippet: "err", escalated: false })
+  );
+  runScript("post-tool-use-failure.mjs", {
+    cwd: TEMP_DIR, tool_name: "mcp__beads-village__ls", error: "Connection refused",
+  });
+  assert(readState()?.bv_server_down === true, "bv_server_down flag should be set");
+
+  const { output } = runScript("persistent-mode.cjs", { cwd: TEMP_DIR });
+  const parsed = parseOutput(output);
+  assert(!parsed?.decision || parsed.decision !== "block", "persistent-mode should allow stop when bv_server_down is true");
+});
+
+test("AUD-02: active mr.fast blockReason uses cancel mrfast and state-bridge.cjs", () => {
+  resetState();
+  writeState({
+    active: true,
+    mode: "mr.fast",
+    current_phase: "fast_execution",
+    awaiting_confirmation: false,
+    started_at: new Date().toISOString(),
+    last_checked_at: new Date().toISOString(),
+    reinforcement_count: 0,
+  });
+  const { output } = runScript("persistent-mode.cjs", { cwd: TEMP_DIR });
+  const parsed = parseOutput(output);
+  assert(parsed?.decision === "block", "mr.fast active phase should block premature stop");
+  assertContains(parsed?.reason || "", "cancel mrfast", "mr.fast blockReason uses cancel mrfast");
+  assertContains(parsed?.reason || "", "state-bridge.cjs write --active false", "mr.fast blockReason names state-bridge.cjs");
+  assertNotContains(parsed?.reason || "", "set session.json active=false", "no direct session.json edit advice");
+});
+
+test("AUD-02: cancel omb sets cancel_requested: true in session.json", () => {
+  resetState();
+  writeState({
+    active: true,
+    mode: "mr.beads",
+    current_phase: "phase_5_execution",
+    started_at: new Date().toISOString(),
+    last_checked_at: new Date().toISOString(),
+  });
+  runScript("keyword-detector.mjs", { prompt: "cancel omb", cwd: TEMP_DIR });
+  const state = readState();
+  assert(state?.active === false, "cancel should deactivate session");
+  assert(state?.cancel_requested === true, "cancel should set cancel_requested: true");
+});
+
+test("OPT-08: state-bridge status computes lazy telemetry metrics", () => {
+  resetState();
+  const s1Dir = join(STATE_DIR, "sessions", "s1");
+  const reviewsDir = join(s1Dir, "reviews");
+  mkdirSync(reviewsDir, { recursive: true });
+  writeFileSync(join(s1Dir, "session.json"), JSON.stringify({
+    active: false,
+    mode: "mr.beads",
+    current_phase: "complete",
+    started_at: "2026-12-05T00:00:00.000Z",
+    last_checked_at: "2026-12-05T00:01:00.000Z",
+    feature_slug: "opt-08-test",
+  }));
+  writeFileSync(join(s1Dir, "subagent-tracking.json"), JSON.stringify({
+    agents: [
+      { id: "a-1", role: "architect", model: "opus", status: "stopped", duration_ms: 8000 },
+      { id: "w-1", role: "worker", model: "sonnet", status: "stopped", duration_ms: 12000 },
+      { id: "w-2", role: "worker", model: "sonnet", status: "stopped", duration_ms: 15000 },
+    ],
+  }));
+  writeFileSync(join(reviewsDir, "bd-1.json"), JSON.stringify({ bead: "bd-1", round: 1, decision: "ACCEPT", decision_round: 1, status: "accepted" }));
+  writeFileSync(join(reviewsDir, "bd-2.json"), JSON.stringify({ bead: "bd-2", round: 1, decision: "ACCEPT", decision_round: 1, status: "accepted" }));
+  writeFileSync(join(reviewsDir, "bd-3.json"), JSON.stringify({ bead: "bd-3", round: 2, decision: "ACCEPT", decision_round: 2, status: "accepted" }));
+  writeFileSync(join(s1Dir, "supervisor.json"), JSON.stringify({
+    next_n: 3,
+    runs: [
+      { n: 1, trigger: "round-1", status: "COMPLETE", engine: "deterministic" },
+      { n: 2, trigger: "round-2", status: "COMPLETE", engine: "llm" },
+    ],
+  }));
+
+  const status = runStateBridge(["status", "--session-id", "s1"]);
+  assert(status?.success === true, "status should succeed");
+  assert(status?.metrics?.first_pass_accept_rate === 0.67, `expected 0.67, got ${status?.metrics?.first_pass_accept_rate}`);
+  assert(status?.metrics?.wall_clock_ms === 60000, `expected 60000, got ${status?.metrics?.wall_clock_ms}`);
+  assert(status?.metrics?.per_bead_retries?.["bd-1"] === 0, "bd-1 should have 0 retries");
+  assert(status?.metrics?.per_bead_retries?.["bd-2"] === 0, "bd-2 should have 0 retries");
+  assert(status?.metrics?.per_bead_retries?.["bd-3"] === 1, "bd-3 should have 1 retry");
+  assert(status?.metrics?.spawns_by_role?.worker === 2, "2 worker spawns");
+  assert(status?.metrics?.spawns_by_role?.architect === 1, "1 architect spawn");
+  assert(status?.metrics?.spawns_by_model?.sonnet === 2, "2 sonnet spawns");
+  assert(status?.metrics?.spawns_by_model?.opus === 1, "1 opus spawn");
+  assert(status?.metrics?.supervisor_engines?.deterministic === 1, "1 deterministic supervisor run");
+  assert(status?.metrics?.supervisor_engines?.llm === 1, "1 llm supervisor run");
 });
 
 finish();
