@@ -118,8 +118,8 @@ Bead lines (copied into the bead description at decomposition, one per line, exa
 Risk: R0|R1|R2|R3
 Disposition: Engineer|TestEngineer|TestcaseAuthor
 ```
-R0 docs/config text, one file, no behavior. R1 single code bead, no shared interface. R2 3+ files,
-shared interface, data format or migration. R3 auth, secrets, crypto, permissions, external effects, hook or enforcement code.
+R0 docs, comments, config text, container or epic bead; at most 1 reserved file (`review.skipMaxFiles`), no code behavior (skip requires `Reason` >= 20 chars). R1 single code bead, no shared interface. R2 3+ files,
+shared interface, shared-mode reservation, data format or migration. R3 auth, secrets, crypto, permissions, external effects, hook or enforcement code.
 
 #### Story 2: <Name>
 ...

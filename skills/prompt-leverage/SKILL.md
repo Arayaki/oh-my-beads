@@ -35,15 +35,15 @@ measurably better outputs.
 </Why_This_Exists>
 
 <Execution_Policy>
-- Preserve the user's objective, constraints, and tone
+- Preserve the user's objective, constraints, formatting (newlines and fenced code blocks), and tone
 - Prefer adding missing structure over rewriting everything
 - Keep prompts proportional — don't over-specify simple tasks
-- Mr.Fast mode caps intensity at Standard (speed over thoroughness)
+- Mr.Fast mode caps intensity at Light (speed over thoroughness)
 </Execution_Policy>
 
 <Steps>
 1. **Task Detection**
-   Classify the prompt by scanning for keywords:
+   Classify the prompt using word-boundary (`\b...\b`) keyword matching so substrings like `"prefix"` or `"rapid"` do not false-match `"fix"` or `"api"`:
    | Task Type | Trigger Words |
    |-----------|--------------|
    | coding | code, bug, fix, implement, api, endpoint, refactor, test |
@@ -56,25 +56,21 @@ measurably better outputs.
 2. **Intensity Inference**
    | Level | Trigger |
    |-------|---------|
-   | Deep | "careful", "thorough", "production", "critical", "security" |
+   | Deep | Word-boundary match on "careful", "deep", "thorough", "high stakes", "production", "critical", "complex", "security", "architecture" |
    | Standard | coding, research, review, analysis tasks (default) |
    | Light | writing, planning, simple tasks |
 
-   Mr.Fast mode: caps at Standard (never Deep).
+   Mr.Fast mode: caps at Light (never Standard or Deep).
 
-3. **Framework Block Injection**
-   Add structured blocks selectively:
-   - **Objective** — task + success definition
-   - **Context** — preserve intent, surface assumptions
-   - **Work Style** — task type, intensity, first-principles reasoning
+3. **Guardrail Injection**
+   Preserve the trimmed user prompt verbatim (including newlines, stack traces, and fenced code blocks), then append natural-prose guardrails with no visible framework labels:
    - **Tool Rules** — task-specific tool guidance
+   - **Reasoning Depth** — `Standard` adds first-principles reasoning; `Deep` additionally requires enumerating edge cases, failure modes, and rollback/security implications; `Light` omits both
    - **Output Contract** — expected result format
    - **Verification** — task-specific correctness checks
-   - **Done Criteria** — when to stop
 
 4. **Output**
-   Returns both the original prompt and the augmented version with metadata:
-   `[Task: coding | Intensity: Standard]`
+   `upgradePrompt(rawPrompt, options)` returns `{ augmented, task, intensity }`. `augmented` embeds the original prompt followed by the guardrails; `keyword-detector.mjs` injects `augmented` directly into `additionalContext` (no separate duplicate original section).
 </Steps>
 
 <Tool_Usage>
@@ -93,9 +89,9 @@ Why good: Original intent preserved, useful structure added for coding work
 
 <Good>
 Input: "mr.fast analyze why the API returns 500 errors"
-Output task: analysis, intensity: Standard (capped from Deep by mr.fast)
-Augmented adds: systematic tracing guidance, root cause verification, evidence requirements
-Why good: Analysis task correctly detected, intensity right-sized for fast mode
+Output task: analysis, intensity: Light (capped from Standard by mr.fast)
+Augmented adds: systematic tracing guidance, root cause verification, evidence requirements (omitting Standard/Deep reasoning blocks for speed)
+Why good: Analysis task correctly detected, intensity capped at Light for fast mode
 </Good>
 
 <Bad>
@@ -116,9 +112,9 @@ Goal → Context → Work Style → Tool Rules → Output Contract → Verificat
 
 ### Intensity Levels
 
-- **Light**: simple edits, formatting, quick rewrites — minimal scaffolding
-- **Standard**: typical coding, research, drafting — balanced structure
-- **Deep**: debugging, architecture, security, high-stakes — full verification loop
+- **Light**: simple edits, formatting, quick rewrites, and all Mr.Fast runs — minimal scaffolding (omits deep-reasoning and edge-case guardrails)
+- **Standard**: typical coding, research, review, analysis in Mr.Beads — adds first-principles reasoning guardrail
+- **Deep**: high-stakes, production, security, architecture in Mr.Beads — adds first-principles reasoning plus explicit edge-case, failure-mode, and rollback/security verification guardrail
 
 ### Task-Specific Tool Rules
 
@@ -137,11 +133,11 @@ User prompt → keyword-detector.mjs
                   ↓
               prompt-leverage.mjs (upgradePrompt)
                   ↓
-              Augmented prompt + metadata → additionalContext
+              Augmented prompt (original prompt verbatim + woven guardrails) → additionalContext
                   ↓
-              Skill invocation (mr-fast or using-oh-my-beads)
+              Skill invocation (mr-fast or master)
                   ↓
-              Agent receives both original + augmented prompt
+              Agent receives the augmented prompt
 ```
 
 The augmented prompt is advisory — agents use it to guide their execution style but

@@ -70,7 +70,7 @@ Rejected: mechanism 5 (`claude --bg` polling: SLP anti-pattern 10, worktree isol
 
 - Launcher (lane C, `scripts/supervisor-launch.mjs`) builds the brief from a fixed template plus file paths. Master supplies no text. The brief states outcome and authority, not a conclusion (SLP anti-pattern 20; peer-tactics "progressive disclosure").
 - Inputs, all read-only: `supervisor/<n>.facts.json` (primary), `reviews/*.json`, `session.json`, the main `transcript_path` from the hook input and each Peer's `agent_transcript_path` (stored by SubagentStop; the brief says to grep them for the facts-file keys, not read them whole, because a multi-MB transcript can exhaust the budget and end the run `PARTIAL`), `.beads/issues.jsonl`, `.oh-my-beads/history/<feature>/*`, `git diff --stat`.
-- Command: see W9. It uses `--strict-mcp-config` (no beads MCP in the child, so no second `init`, no identity side effects), `--permission-mode dontAsk`, `--permission-prompts none`, `--allowedTools` limited to Read, Grep, Glob, `Write(.oh-my-beads/history/*/supervisor-*.md)`, `Bash(git diff *)`, `Bash(git log *)`, `Bash(git status *)`, `Bash(br list *)`, `Bash(br show *)`; `--disallowedTools Agent AskUserQuestion` (`dontAsk` already refuses `Edit`, which is not in the allow list); `--no-session-persistence`; `--max-budget-usd` from config, `--max-turns 25` (accepted by 2.1.323, spike S5; the real turn cap, because agent-file `maxTurns` is not shown to apply to a `--agent` main thread, U14), `--model` from `models.supervisor`.
+- Command: see W9. It uses `--strict-mcp-config` (no beads MCP in the child, so no second `init`, no identity side effects), `--permission-mode dontAsk`, `--permission-prompts none`, `--allowedTools` limited to Read, Grep, Glob, `Edit(.oh-my-beads/history/<slug>/supervisor-<n>.md)` (fallback `Edit(.oh-my-beads/history/*/supervisor-*.md)`; Claude Code 2.1.332 BUG-1 requires `Edit(<path>)` instead of `Write(<glob>)` under `dontAsk` to allow file-write tools for that path only, while the `supervisor` role table still denies `Edit`/`MultiEdit`), exact git commands `Bash(git diff --stat)`, `Bash(git log --oneline -n 30)`, `Bash(git status --short)` (plus `-C <projectDir>` forms; prevents `git diff|log --output=<path>`), `Bash(br list *)`, `Bash(br show *)`; `--disallowedTools Agent AskUserQuestion`; `--no-session-persistence`; `--max-budget-usd` from config, `--max-turns 25` (accepted by 2.1.323, spike S5; the real turn cap, because agent-file `maxTurns` is not shown to apply to a `--agent` main thread, U14), `--model` from `models.supervisor`.
 - Recursion guard: the child inherits `OMB_SUPERVISOR_RUN=1` and `OMB_AGENT_ROLE=supervisor`. Every hook script exits with no output when `OMB_SUPERVISOR_RUN=1`, except `pre-tool-enforcer.mjs`, which then applies the `supervisor` role table. Reason: SessionStart, Stop and SessionEnd hooks would otherwise treat the child as a new OMB session and rewrite `session.json`.
 - Plugin loading: `--plugin-dir "${CLAUDE_PLUGIN_ROOT}"` so the child uses the same plugin copy as the parent. A `--plugin-dir` copy shadows an installed one of the same name (`plugins.md:81-82`), so there is one copy.
 - Cancel: the PID is stored in `supervisor/<n>.pid`; `skills/cancel` and `session-end.mjs` kill it.
@@ -123,12 +123,12 @@ Plain `Key: value` lines after the header line (W1). Lists use `- ` lines. Adapt
 |---|---|
 | Engineer | `Bead`, `Candidate-Paths` (list), `Diff-Summary`, `Commands` (each `<cmd> => exit <n>`), `Checks-After-Last-Write: yes\|no`, `Acceptance` (checklist, each criterion checked or not), `Self-Check` (per changed mechanism: enumeration possibly missing, docs sentence describing it, failure class lacking a falsifying test; evidence or `unknown`), `Assumptions`, `Risks`, `Dependencies`. Workers verify best-effort on changed files only; project-wide build and test belong to the verifier (section 5). |
 | Architect | `Problem` (reconstructed), `Ownership-Lifecycle-Failure`, `Alternatives`, `Recommendation`, `Strongest-Counterargument`, `Reversal-Conditions`, `Assumptions`, `Risks`, `Dependencies`. Decomposition mode adds `Beads-Proposed` (count) and `Is-Final-Phase: true\|false`. |
-| Reviewer | `Bead` or `Phase-Review`, `Candidate` (hash given in the prompt, or `unreported`), `Mandate` (lens), `Counts: P1=<n> P2=<n> P3=<n>`, `Findings` (each: trigger -> consequence -> evidence -> counterevidence or unknown), `Commands` (verifier and any seat that ran checks), `Checked`, `Unchecked`, `Unverifiable`. Probes write only in scratch, kill only recorded PIDs. Reviewer does not return ACCEPT. |
+| Reviewer | `Bead` or `Phase-Review`, `Candidate` (hash given in the prompt, or `unreported`), `Mandate` (lens), `Counts: P1=<n> P2=<n> P3=<n>`, `Findings` (each: trigger -> consequence -> evidence -> counterevidence or unknown), `Commands` (verifier and any seat that ran checks), `Checked`, `Unchecked`, `Unverifiable`, `Assumptions`, `Risks`, `Dependencies`. Probes write only in scratch, kill only recorded PIDs. Reviewer does not return ACCEPT. |
 | Scout | `Sources`, `Facts`, `Inferences`, `Unknowns`. Scout (full) also writes `CONTEXT.md` with locked decisions D1..Dn. |
 | TestEngineer | `Granted-Artifacts`, `Commands` (on the pinned candidate), `Coverage`, `Gaps`. No product verdict. |
 | TestcaseAuthor | `Cases` (each: `Req-ID`, prerequisites, inputs, expected result), `Coverage`, `Unknowns`. No acceptance. |
 
-Every handback also carries `Assumptions`, `Risks`, `Dependencies` (may be `none`). Read-only reports stay in the session unless the assignment names a write path.
+`Engineer`, `Architect`, and `Reviewer` handbacks also carry `Assumptions`, `Risks`, `Dependencies` (may be `none`, per W1); `Scout`, `TestEngineer`, and `TestcaseAuthor` omit them. Read-only reports stay in the session unless the assignment names a write path.
 
 ## 4. Verdicts, frozen candidate, done gate, review selection
 
@@ -613,8 +613,10 @@ argv:  <supervisor.bin> -p "<brief>"
        --add-dir "<dirname of transcript_path>" --add-dir "<S>"
        --strict-mcp-config
        --permission-mode dontAsk --permission-prompts none
-       --allowedTools "Read" "Grep" "Glob" "Write(.oh-my-beads/history/*/supervisor-*.md)"
-                      "Bash(git diff *)" "Bash(git log *)" "Bash(git status *)" "Bash(br list *)" "Bash(br show *)"
+       --allowedTools "Read" "Grep" "Glob" "Edit(.oh-my-beads/history/<slug>/supervisor-<n>.md)"
+                      "Bash(git diff --stat)" "Bash(git log --oneline -n 30)" "Bash(git status --short)"
+                      "Bash(git -C <projectDir> diff --stat)" "Bash(git -C <projectDir> log --oneline -n 30)" "Bash(git -C <projectDir> status --short)"
+                      "Bash(br list *)" "Bash(br show *)"
        --disallowedTools "Agent" "AskUserQuestion"
        --model <models.supervisor> --max-turns 25
        --no-session-persistence --max-budget-usd <supervisor.maxBudgetUsd> --output-format json
@@ -624,7 +626,7 @@ spawn: the hook runs `child_process.spawn(process.execPath, ["scripts/supervisor
   (c) after a kill writes the `TIMEOUT` stub (`Reason:` line). A late child cannot overwrite a stub because it is already dead;
   (d) updates `<S>/supervisor.json` under the lock (W4). The gate hook only reads that status.
 ```
-`dontAsk` denies every tool not in the allow list, so `Edit` and `MultiEdit` are already refused. The brief is built only from: the report path, the trigger, the state dir `<S>`, the facts file path, the transcript paths, and the sentence `Report observations and open questions. Do not give a verdict, do not instruct Peers.` The model alias is `models.supervisor` (default `opus`, same as the agent file frontmatter), passed with `--model`. Pre-flight (2.3 step 2) runs before this command: `<supervisor.bin> auth status` or a set `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`, 2 s limit.
+`dontAsk` denies every tool not in the allow list (`Edit(<report-path>)` is used instead of `Write(...)` due to Claude Code 2.1.332 BUG-1, while the `supervisor` role table in `pre-tool-enforcer.mjs` denies `Edit` and `MultiEdit` and allows `Write` only to `supervisor-<n>.md`; exact git commands prevent `git diff|log --output=<path>`). The brief is built only from: the report path, the trigger, the state dir `<S>`, the facts file path, the transcript paths, and the sentence `Report observations and open questions. Do not give a verdict, do not instruct Peers.` The model alias is `models.supervisor` (default `opus`, same as the agent file frontmatter), passed with `--model`. Pre-flight (2.3 step 2) runs before this command: `<supervisor.bin> auth status` or a set `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`, 2 s limit.
 
 ## W10 Spawn table (Master only)
 

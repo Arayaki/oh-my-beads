@@ -408,7 +408,7 @@ Only Master spawns Peers. Reviewers return `APPROVE` or `FINDINGS` (P1..P3); Mas
 Phase 6: risk-selected review seats per bead, bound to a frozen candidate; `done()` needs a recorded `ACCEPT`.
 Phase 6.5: Master spawns the specialist seats; findings become beads created by Master.
 Supervisor: observes only, writes `supervisor-<n>.md` reports. Config in `~/.oh-my-beads/config.json`:
-`models.supervisor`, `supervisor.at` (default `["round"]`), `supervisor.timeoutSec`, `supervisor.maxBudgetUsd`, `supervisor.bin`,
+`profile` (`balanced|max|economy`, default `balanced`), `models.*` (explicit role overrides), `supervisor.at` (default `["round"]`), `supervisor.timeoutSec`, `supervisor.maxBudgetUsd`, `supervisor.bin`,
 `enforce.doneGate` (`deny|warn|off`), `review.skipMaxFiles`.
 <!-- OMB:END -->
 ```

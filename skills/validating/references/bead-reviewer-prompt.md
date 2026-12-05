@@ -90,8 +90,8 @@ The bead is too large for a single Worker context.
 
 **Fail examples:**
 - Implements database layer AND API AND frontend AND tests in one bead
-- Description longer than ~2000 characters with multiple distinct sections
-- Five or more "and also" connectors
+- Spans multiple unrelated concerns or more than 5 files in one bead (note: concise structured execution context such as `Locked Design Decision`, `Impacted Tests`, and `Verify Commands` is expected and is NOT scope overload)
+- Five or more "and also" connectors linking distinct features
 
 **Pass example:**
 - Covers one concern, one layer, one set of related files.
@@ -118,6 +118,40 @@ No way for the Worker to confirm success.
 
 **Pass example:**
 - "Run `npm test -- --grep 'RateLimiter'` — 5 tests, all green."
+
+### P1 Pattern 6: Unresolved Design Branch ("Either A or B")
+
+The bead leaves multiple incompatible implementation choices open instead of one locked decision, forcing the Worker to guess or conflict with sibling beads.
+
+**Fail examples:**
+- "Clear the flag in `keyword-detector.mjs` (or clear it in `state-bridge.cjs`)" — two incompatible places with different test impacts
+- "Support globs in code or forbid globs in docs" — architect never chose
+
+**Pass example:**
+- "**Locked Design Decision:** Keep `awaiting_confirmation: true` at bootstrap and clear it in `state-bridge.cjs` on any non-bootstrap phase write."
+
+### P1 Pattern 7: Unlisted Pinned Tests / Missing Invariants
+
+The bead changes behavior pinned by existing tests/golden fixtures or governed by strict repo invariants (host purity, line caps, schema contracts) without naming them.
+
+**Fail examples:**
+- Changes a routing target string without noting the golden fixture or unit test asserting the old string
+- Edits a pure core module without warning that direct `process.env` / `Date.now()` breaks static purity tests
+
+**Pass example:**
+- "**Impacted Tests:** Update `test/run-tests.mjs:723` and `test/pi/fixtures/context/cc-golden.json:12,18`; keep `test/e2e-fix.test.mjs:129-134` green. **Guardrail:** Use `host.now()`, never `Date.now()`."
+
+### P1 Pattern 8: Invalid `beads_village` File Scope / Lock Spec
+
+The bead's file scope cannot be reserved cleanly in `beads_village` or leaves `create` vs `modify` / shared-lock regions unspecified.
+
+**Fail examples:**
+- Lists `**/*.py` or `*/config.ts` (refused by `beads-village@2.1.0` as whole-workspace)
+- Two parallel beads touch `src/routes.ts` with no dependency and no `mode="shared"` + `region` spec
+- Mentions "update the helper" without naming exact file paths (`create` vs `modify`)
+
+**Pass example:**
+- "`modify: src/routes.ts (mode="shared", region="handleAuth lines 50-120")`, `create: src/auth/jwt.test.ts`."
 
 ---
 

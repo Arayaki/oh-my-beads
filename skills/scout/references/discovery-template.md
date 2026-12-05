@@ -1,6 +1,6 @@
 # Discovery Template — Scout Output
 
-This template is used by the Scout skill in Phase 4 to write CONTEXT.md.
+This template is used by the Scout skill in Synthesis Mode (Step 2) to write CONTEXT.md.
 It is read by the Architect (planning), Validating skill, and all downstream agents.
 
 **Save to:** `.oh-my-beads/history/<feature-slug>/CONTEXT.md`
@@ -46,11 +46,11 @@ These are fixed. Planning must implement them exactly. No creative reinterpretat
 
 ### <Category>
 
-- **D1** [Specific, concrete decision — not a preference]
+- **D1:** [Specific, concrete decision — not a preference]
   *Rationale: [Why the user chose this]*
   *Rejected: [alternatives that were not chosen]*
 
-- **D2** [Specific, concrete decision]
+- **D2:** [Specific, concrete decision]
   *Rationale: [optional]*
 
 ### Agent's Discretion

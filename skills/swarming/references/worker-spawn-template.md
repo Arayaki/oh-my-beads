@@ -1,6 +1,8 @@
 # Worker Spawn Template
 
-Use this template when Master spawns Worker subagents in swarming (parallel) mode. The self-routing steps, tool rules and
+Use this template when Master spawns Worker subagents in swarming (parallel) mode. **HARD-GATE:** Master persists
+`.oh-my-beads/plans/worker-{bead-id}.md` for each ready bead BEFORE spawning Workers (`worker-{bead-id}.md` supplements,
+never strips or replaces, the live bead description from `show(id)`). The self-routing steps, tool rules and
 report formats live in `agents/worker.md` (the agent body is the Worker's system prompt), so the prompt below only
 carries the per-spawn context. Region and reporting notes are kept here as a reference for Master. Each Worker handles
 one bead and stops after `[DONE] <id>` (candidate pause); Master spawns the next Worker for the next ready bead.
@@ -60,12 +62,12 @@ No one assigns you specific beads. You claim what's ready.
    mcp__beads-village__claim()
    ```
 
-4. Read bead details:
+4. Read bead details (`## Locked Design Decision`, `## File Scope`, `## Invariants & Guardrails`, `## Impacted Tests & Fixtures`, `## Verify Commands`) and `.oh-my-beads/plans/worker-<bead-id>.md` (if present):
    ```
    mcp__beads-village__show(id=<bead-id>)
    ```
 
-5. Reserve files (with a `region` for shared access):
+5. Reserve exact files from `## File Scope` (literal directory prefix, never `**` or `*/x`; add `mode="shared"` + `region` when declared):
    ```
    # Exclusive lock (default) — sole ownership of entire file:
    mcp__beads-village__reserve(
@@ -86,15 +88,14 @@ No one assigns you specific beads. You claim what's ready.
    If reservation fails (files locked): send `[BLOCKED] <bead-id>` with the thread and stop; Master decides.
 
 6. Implement:
-   - Read all files in scope first
-   - Implement changes satisfying ALL acceptance criteria
-   - Follow existing code patterns
-   - Minimal changes, no TODOs, no feature creep
+   - Read all files in scope (and any named impacted tests/fixtures) first
+   - Follow `## Locked Design Decision` and `## Invariants & Guardrails`
+   - Implement changes satisfying ALL acceptance criteria; if an unlisted pinned test or conflicting invariant surfaces, stop with `HANDBACK: Engineer REOPEN_REQUEST` (with evidence) instead of deleting or bypassing tests
+   - Follow existing code patterns; minimal changes, no TODOs, no feature creep
 
-7. Self-verify (best-effort on changed files only):
-   - Syntax check and lint on modified files
-   - Type-check on modified files
-   - Run targeted tests if applicable
+7. Self-verify (scoped to changed files only, after last write):
+   - Run the bead's `## Verify Commands` (or syntax/lint/type-check/targeted checks on modified files — do NOT run project-wide `npm test` or `npm run build`)
+   - Record every command run as `<cmd> => exit <n>` in `HANDBACK: Engineer DONE`
 
 8. Report completion (with thread keyed to bead ID). The body is your `HANDBACK: Engineer DONE` block
    (Feature, Bead, Candidate-Paths, Diff-Summary, Commands as `<cmd> => exit <n>`, Checks-After-Last-Write, Acceptance,
@@ -199,6 +200,30 @@ mcp__beads-village__reserve(
 Optional. If present, check this bead first via ls(status="ready").
 Still verify it's actually ready before claiming. The live graph wins.
 </STARTUP_HINT>
+```
+
+---
+
+## Replacement / Post-Checkpoint Spawn Template (`MODE: resume`)
+
+Use this when Master spawns a fresh Worker for an already-`in_progress` bead (after a `[CHECKPOINT] <bead-id>` stop or when resuming the prior Worker via `SendMessage` on `CHANGES_REQUESTED` is unavailable). Passing `BEAD: <bead-id>` and `MODE: resume` tells the Worker to **skip `ls(status="ready")` and `claim()`** and call `show(id=<bead-id>)` + `reserve(...)` directly:
+
+```
+DISPOSITION: Engineer
+FEATURE: <FEATURE_SLUG>
+BEAD: <BEAD_ID>
+MODE: resume
+
+You are a replacement Worker continuing an already-in_progress bead.
+Do NOT call ls(status="ready") or claim() — the bead is already in_progress.
+
+1. Call mcp__beads-village__init(team="oh-my-beads")
+2. Call mcp__beads-village__show(id="<BEAD_ID>") and read .oh-my-beads/plans/worker-<BEAD_ID>.md
+3. Reserve the bead's files via mcp__beads-village__reserve(..., reason="bead:<BEAD_ID>")
+4. Apply the remaining work / review findings below, run scoped changed-file checks, send [DONE] <BEAD_ID> with HANDBACK: Engineer DONE, release(), and stop.
+
+## Checkpoint State or Review Findings
+<PROGRESS / REMAINING / STATE OR CHANGES_REQUESTED FINDINGS>
 ```
 
 ---

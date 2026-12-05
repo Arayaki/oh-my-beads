@@ -46,10 +46,10 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    6. **CHANGES_REQUESTED path (max 2 retries per bead):** resume the existing Worker with `SendMessage` to its agent ID so it keeps context:
       ```
       SendMessage(to="<worker-agent-id>",
-                  message="CHANGES_REQUESTED for <id> (round <n>):\n<findings, file:line, required fixes>\nFix only these, re-verify, re-send [DONE], release.")
+                  message="CHANGES_REQUESTED for <id> (round <n>):\n<findings, file:line, required fixes>\nRe-reserve the bead's files first (you released them after [DONE]), fix only these, re-verify, re-send [DONE], release.")
       ```
-      If the ID is unavailable or the resume is refused, spawn a fresh `Agent(subagent_type="oh-my-beads:worker", ...)` whose
-      prompt includes `worker-<id>.md` plus the findings. After the Worker's new `[DONE]`, send a new `[REVIEW-PLAN]` with
+      If the ID is unavailable or the resume is refused, spawn a fresh replacement `Agent(subagent_type="oh-my-beads:worker", ...)` with
+      `DISPOSITION: Engineer`, `FEATURE: <slug>`, `BEAD: <id>`, and `MODE: resume` (the bead is already `in_progress`, so the replacement Worker skips `claim()` and calls `show(<id>)` + `reserve()` directly), whose prompt includes `.oh-my-beads/plans/worker-<id>.md` plus the findings. After the Worker's new `[DONE]`, send a new `[REVIEW-PLAN]` with
       `Round: <n+1>`, then re-review by resuming the same seat (`SendMessage`, first line
       `RE-REVIEW <id> ROUND <n+1> CANDIDATE sha256:<hex>`, plus its own prior findings). A replacement seat gets a neutral first brief.
       Prior approval never carries to a new candidate. After 2 failed retries invoke the debugging skill, then escalate to the user.
@@ -60,19 +60,33 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    ```
    Read ~/.oh-my-beads/projects/{hash}/project-memory.json   # build.test, build.build, build.lint if present
    ```
-   Result is `APPROVE` or `FINDINGS` plus `Commands` (`<cmd> => exit <n>`). On failure identify the bead(s) and resume the
-   Worker(s); max 2 iterations. Skip it only if every bead of the phase was R0 and no source changed.
+   Result is `APPROVE` or `FINDINGS` plus `Commands` (`<cmd> => exit <n>`). On failure, do **not** send `CHANGES_REQUESTED`
+   on already-closed beads: Master creates a P1 fix bead via `add()` (same as Phase 6.5, citing the failing command and
+   responsible closed bead(s)), runs the normal Worker → per-bead review → `done()` cycle, and re-runs `verifier` (`MODE: batch`);
+   max 2 iterations, then escalate to the user. Skip batch verification only if every bead of the phase was R0 and no source changed.
 
-   **Phase 6.5: Feature-Level Full Review (Master spawns the seats; round risk = highest bead risk of the phase)**
+   **Phase 6.5: Conditional Feature-Level Full Review (Master spawns the seats; round risk = highest bead risk of the phase)**
 
-   | Round risk | Seats |
-   |------------|-------|
-   | all R0 | none: send `[ROUND-REVIEW] <slug> <k>` with body `Seats: none` and `Reason: <text>` |
-   | highest R1 | `code-reviewer` (Code+Architecture), `reviewer` with `MODE: learnings` |
-   | R2 or R3 | `code-reviewer`, `security-reviewer`, `reviewer` with `MODE: learnings` |
+   Phase 6.5 is **conditional** so low-risk phases that already passed per-bead review and Batch Verifier do not pay for redundant specialist spawns:
 
-   Spawn them with `PHASE-REVIEW: <slug> <k>`, `MODE: specialist` (or `learnings`), the build commands, CONTEXT.md, plan.md
-   and the phase git diff. Specialist prompts live in `review-agent-prompts.md` of the reviewer skill; put `SEAT-INSTRUCTIONS: <absolute path>` in each seat's spawn prompt (path rule in the Spawn Table of SKILL.md).
+   - **Skip Phase 6.5 specialist spawns** when ALL beads in the phase are `Risk: R0` or `Risk: R1` AND `< 4` beads touch shared interfaces AND all passed per-bead review + Batch Verifier (no Batch Verifier failure). Master MUST still send `[ROUND-REVIEW] <slug> <k>` so `state-bridge.cjs` and Supervisor facts stay complete:
+     ```
+     mcp__beads-village__msg(subj="[ROUND-REVIEW] <slug> <k>", to="all",
+       body="Seats: none\nMode: skipped-r0-r1\nReason: <non-empty reason, e.g. all R0/R1 passed per-bead review and batch verifier>")
+     ```
+   - **Run Phase 6.5** whenever `>= 1` bead is `R2`/`R3` OR `>= 4` beads touch shared interfaces OR Batch Verifier failed (requiring a fix bead). Update session.json to `phase_6_5_full_review` before spawning Phase 6.5 seats (`session-end.mjs` treats this as a critical resumable phase):
+     ```
+     node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_6_5_full_review --session-id <id>
+     ```
+
+   | Phase condition | Seats | `code-reviewer` model | `[ROUND-REVIEW]` body |
+   |-----------------|-------|-----------------------|-----------------------|
+   | All `R0` or `R1`, `< 4` beads share interfaces, all passed per-bead + Batch Verifier | none (skip specialist spawns) | — | `Seats: none\nMode: skipped-r0-r1\nReason: <non-empty text>` |
+   | All `R0`/`R1`, but `>= 4` beads share interfaces OR Batch Verifier failed | `code-reviewer` (cross-bead integration + shared contracts), `reviewer` with `MODE: learnings` | `sonnet` | `Seats: code-reviewer,reviewer\nReason: <text>` |
+   | `>= 1` `R2` bead (no `R3`) | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer`, `reviewer` with `MODE: learnings` | `sonnet` | `Seats: code-reviewer,security-reviewer,reviewer\nReason: <text>` |
+   | `>= 1` `R3` bead | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer`, `reviewer` with `MODE: learnings` | `opus` | `Seats: code-reviewer,security-reviewer,reviewer\nReason: <text>` |
+
+   When Phase 6.5 runs, scope `code-reviewer` strictly to **cross-bead integration and shared contracts** (`sonnet` on `R2` / `< R3`; `opus` only when `>= 1` `R3` bead is present). Spawn seats with `PHASE-REVIEW: <slug> <k>`, `MODE: specialist` (or `learnings`), the build commands, CONTEXT.md, plan.md and the phase git diff. Specialist prompts live in `review-agent-prompts.md` of the reviewer skill; put `SEAT-INSTRUCTIONS: <absolute path>` in each seat's spawn prompt (path rule in the Spawn Table of SKILL.md).
    Send `[ROUND-REVIEW] <slug> <k>` (`Seats: <list>`, `Reason: <text>`) when done.
 
    **Findings become beads created by Master** (`add`, template `review-bead-template.md` of the reviewer skill):
@@ -94,6 +108,12 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
      → Proceed to Phase 7 (summary & compounding)
    ```
 
-   Update session.json accordingly:
-   - Loop back: `current_phase: "phase_3_decomposition"` (increment phase counter)
-   - Final: `current_phase: "phase_7_summary"`
+   Update session.json via `state-bridge.cjs` accordingly:
+   - Loop back (`is_final_phase == false`, increment `current_phase_number` from `k` to `k+1`):
+     ```
+     node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_3_decomposition --session-id <id> --data '{"current_phase_number":<k+1>}'
+     ```
+   - Final (`is_final_phase == true`):
+     ```
+     node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_7_summary --session-id <id>
+     ```

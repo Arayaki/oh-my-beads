@@ -1,6 +1,6 @@
 # Gray Area Probes — Domain-Specific Discovery Templates
 
-Use these probes during Phase 3 (Gray Area Identification) of Scout exploration.
+Use these probes during Phase 2 (Gray Area Identification) of Scout exploration.
 After classifying the domain, scan the relevant probe list to identify gray areas the
 user hasn't addressed. Rank by impact (high = expensive rework if wrong).
 

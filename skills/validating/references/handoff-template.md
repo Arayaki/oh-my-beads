@@ -1,6 +1,6 @@
 # Validation Handoff Template
 
-Write to `.oh-my-beads/handoffs/validation-handoff.md` when the 65% context ceiling is hit.
+Write to `.oh-my-beads/handoffs/validation-handoff.md` when the 65% context ceiling is hit (discovered and re-injected on compaction alongside system-level hook handoffs).
 
 ```markdown
 ## Validation Handoff — Context Budget Exceeded
@@ -8,7 +8,7 @@ Write to `.oh-my-beads/handoffs/validation-handoff.md` when the 65% context ceil
 ### Progress
 - Depth: <light|standard|deep>
 - Bead count: <N>
-- Phase reached: <Phase N, Step X.Y>
+- Stage reached: <Stage N, Step X.Y>
 - Context usage at handoff: ~<N>%
 
 ### Completed
@@ -29,9 +29,9 @@ Write to `.oh-my-beads/handoffs/validation-handoff.md` when the 65% context ceil
 - Bead IDs checked: <list>
 
 ### Resume Instructions
-Re-spawn validating skill with:
+Resume validating skill in Master's context with:
 - depth: <same depth>
-- resume_from: "<Phase N, Step X.Y>"
+- resume_from: "<Stage N, Step X.Y>"
 - completed_dimensions: [<list>]
 ```
 

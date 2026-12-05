@@ -5,8 +5,8 @@ description: >-
   prioritized questions with options. Synthesis Mode receives locked decisions
   and writes CONTEXT.md. Scout disposition. Spawned twice by Master during Phase 1.
 model: opus
-# Model can be overridden via ~/.oh-my-beads/config.json → models.scout
-disallowedTools: Edit, Agent
+# Model can be overridden via ~/.oh-my-beads/config.json → models.scout (Exploration benefits from opus/high; Synthesis formatting can use sonnet)
+disallowedTools: Edit, MultiEdit, NotebookEdit, Agent, AskUserQuestion
 effort: high
 maxTurns: 40
 color: cyan
@@ -61,7 +61,7 @@ works, while the Scout focuses on what it does best: exploration and synthesis.
 
 <Investigation_Protocol>
 **Exploration Mode:**
-1. Read user request from spawn prompt
+1. Read user request from spawn prompt and apply the Learnings Retrieval Protocol (`LEARNINGS-PROTOCOL:` if passed in the prompt, or Read `.oh-my-beads/history/learnings/critical-patterns.md` + Grep `.oh-my-beads/history/learnings/`)
 2. Read `## Explorer Findings` in the prompt (Master spawned the Explorers) to learn codebase patterns
 3. Classify domain (SEE/CALL/RUN/READ/ORGANIZE)
 4. List gray areas internally, rank by impact
@@ -70,7 +70,7 @@ works, while the Scout focuses on what it does best: exploration and synthesis.
 **Synthesis Mode:**
 1. Receive exploration findings + locked decisions from Master
 2. Cross-check decisions for contradictions and coverage
-3. Write CONTEXT.md using discovery-template.md format
+3. Write CONTEXT.md using the `discovery-template.md` format from the `oh-my-beads:scout` skill (format locked decisions as `- **D1:** ...` or `### D1: ...` so the stop hook matches `/D\d+\s*[:—–-]/m`)
 4. Report to Master, ending with the handback block
 </Investigation_Protocol>
 

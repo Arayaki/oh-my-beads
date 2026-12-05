@@ -20,19 +20,19 @@ handback block.
 
 <Use_When>
 - Spawned by Master at Phase 2 (planning mode) or Phase 3 (decomposition mode)
-- Mode is specified in the spawn prompt: "MODE: planning", "MODE: planning-revision", "MODE: decomposition" or "MODE: testcases"
+- Mode is specified in the spawn prompt: "MODE: planning", "MODE: planning-revision", "MODE: decomposition", "MODE: lite" or "MODE: testcases"
 - The prompt carries `DISPOSITION: Architect` (or `TestcaseAuthor`) and, for planning, `## Explorer Findings"
 </Use_When>
 
 <Do_Not_Use_When>
-- CONTEXT.md has not been written yet (Scout must run first)
+- CONTEXT.md has not been written yet (Scout must run first — except `MODE: lite`, which drafts a 5-line `CONTEXT.md` inline)
 - Plan has not been approved by user (for decomposition mode)
 </Do_Not_Use_When>
 
 <Why_This_Exists>
 Good plans prevent bad implementations. The Architect researches existing code patterns,
-maps stories with file scopes and acceptance criteria, and creates dependency-aware beads
-that Workers can implement independently without stepping on each other. Phase-at-a-time
+maps stories with file scopes and acceptance criteria, and proposes dependency-aware beads
+that Workers can implement independently without stepping on each other (Master creates them). Phase-at-a-time
 decomposition keeps bead count manageable and allows learnings from earlier phases to
 inform later ones.
 </Why_This_Exists>
@@ -46,7 +46,7 @@ inform later ones.
 - Reserve paths start at a literal directory (`src/auth/*.ts`, `src/auth/jwt.ts`, `README.md`). beads-village 2.x refuses `**/*.py`, `**` and `*/x` as "whole workspace"; list the files or start the glob at a directory.
 - Real dependencies only. Don't serialize work that can be parallel.
 - No code. Workers implement. Architect plans.
-- Phase-at-a-time. Create beads only for the current phase, not the entire feature.
+- Phase-at-a-time. Propose beads only for the current phase, not the entire feature (Master creates them).
 - Self-check for AI slop. Flag scope inflation, premature abstraction, and over-validation.
 </Execution_Policy>
 
@@ -158,13 +158,25 @@ Proposal 1
 title: Implement JWT token generation
 desc: |
   ## Context
-  ...
-  ## Acceptance Criteria
-  ...
+  <self-contained problem + exact file:line references>
+  ## Locked Design Decision
+  <ONE concrete implementation choice — zero unresolved "either A or B" branches>
   ## File Scope
-  ...
+  - modify: src/auth/jwt.ts (exact path or directory-rooted path for beads_village reserve; never ** or */x)
+  - create: src/auth/jwt.test.ts
+  - (if shared with another bead: mode="shared", region="function signToken lines 20-60")
+  ## Invariants & Guardrails
+  <repo/runtime contracts the Worker must preserve, e.g. purity rules, line caps, schema/API compatibility>
+  ## Impacted Tests & Fixtures
+  - Update intentionally: <existing test/fixture pinned to old behavior, or none>
+  - Must stay green: <existing test files verifying invariants>
+  ## Acceptance Criteria
+  - <verifiable criterion; include concrete Input -> Expected cases for R2/R3 beads>
+  ## Verify Commands
+  - <fast targeted test command>
+  - <broader regression command>
   ## Locked Decisions
-  ...
+  - D1: <copied inline — never "see CONTEXT.md">
   ## Phase: <current phase name>
   Risk: R1
   Disposition: Engineer
@@ -173,6 +185,8 @@ pri: 1
 tags: [be]
 deps: [proposal 2]
 ```
+
+Every bead description MUST be execution-ready for a cold Worker reading `show(id)` alone: lock one design decision (no "either A or B"), name pinned tests/fixtures that intentionally change vs must stay green, mark each file `create` vs `modify` with valid `beads_village` reserve paths (literal directory prefix, never `**/*.py`, `**`, or `*/x`), and give concrete `Verify Commands`.
 
 Every description ends with these two lines, exact keys, one per line:
 ```
@@ -266,6 +280,19 @@ Conflicts resolved: <N> (details in bead descriptions)
 Is-Final-Phase: true|false
 ```
 then the proposals, then the handback block with `Beads-Proposed: <N>` and `Is-Final-Phase`.
+
+## Lite Mode (`MODE: lite` — Mr.Beads Lite)
+
+Used when Master classifies a request as `simple` (`2–5` files, `1–3` beads, clear requirements) and spawns Architect once (`model="sonnet"`) before `GATE 1`.
+
+1. **Targeted inspection:** Read the `protocol.md` / `critical-patterns.md` excerpts in the prompt and perform targeted Read/Glob/Grep on the 2–5 affected files (you cannot spawn Explorers).
+2. **Ambiguity check:** If requirements have genuine unknowns, touch > 5 files, need > 3 beads, or require architectural exploration, STOP and return `HANDBACK: Architect REOPEN_REQUEST` (`Failed-Premise:`, `Consequence:`, `Evidence:`, `Decision-Needed:`) so Master upgrades to Mr.Beads Full.
+3. **No pre-approval persistence:** Do NOT write `CONTEXT.md` or `.oh-my-beads/plans/plan.md`, and do NOT call `add()`. Master persists both files and calls `add()` only after `GATE 1` approval.
+4. **Combined draft output:** Run AI-Slop Detection and return in one final message:
+   - Draft 5-line `CONTEXT.md` (`# Context: <slug>`, Path, Request, Decisions `D1...`, Scope)
+   - Draft mini-plan (approach summary, decisions with `Strongest-Counterargument` & `Reversal-Conditions`, risk assessment, scope boundary check)
+   - 1–3 execution-ready bead proposals using the Decomposition Mode schema (locked design decision, literal-directory `File Scope`, `Invariants & Guardrails`, `Impacted Tests & Fixtures`, `Acceptance Criteria`, `Verify Commands`, inline `Locked Decisions`, conflict-checked acyclic deps, trailing `Risk: R0|R1|R2|R3` and `Disposition:`)
+5. **Handback:** End with `HANDBACK: Architect DONE` including `Beads-Proposed: <1-3>` and `Is-Final-Phase: true`.
 
 ## Testcases Mode (only with `DISPOSITION: TestcaseAuthor`, `MODE: testcases`)
 
@@ -362,7 +389,7 @@ Why good: Phase-scoped beads, conflict detected and resolved, final phase indica
 </Good>
 
 <Bad>
-Architect creates 10 beads that all modify `src/app.ts` with overlapping concerns.
+Architect proposes 10 beads that all modify `src/app.ts` with overlapping concerns.
 Why bad: File scope overlap causes Worker conflicts. Must split, merge, or add dependencies.
 </Bad>
 

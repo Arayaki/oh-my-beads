@@ -174,18 +174,21 @@ Version mismatch: plugin.json={a}, package.json={b}. Update package.json; remove
 
 ### Step A10: Check Supervisor Pre-flight
 
-The Supervisor runs a detached headless `claude -p --agent oh-my-beads:supervisor` at round close (and at gates when
-`supervisor.at` has `gate`). It needs the `claude` binary and a login. This check is WARN only, never ERROR: the
-Supervisor is optional and a failed pre-flight only turns its report into a `Status: FAILED` stub.
+The Supervisor runs a deterministic rule-engine (`scripts/supervisor-audit.mjs`) at `[ROUND-CLOSE]` under the default
+`supervisor.mode: "hybrid"` and escalates to a detached headless `claude -p --agent oh-my-beads:supervisor` on any anomaly
+(or unconditionally when `supervisor.mode` is `"always"`, or at gates when `supervisor.at` has `gate`). Clean rounds in
+`"hybrid"` and all rounds in `"deterministic"` succeed at `$0` without `claude` CLI auth; LLM runs need the `claude` binary
+and a login. This check is WARN only, never ERROR: the Supervisor is optional and a failed pre-flight only turns an LLM run's
+report into a `Status: FAILED` stub.
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/scripts/supervisor-launch.mjs" --preflight
 ```
 
-The command prints one JSON line: `{"ok":true|false,"bin":"...","test":"auth-status|env:ANTHROPIC_API_KEY|env:CLAUDE_CODE_OAUTH_TOKEN","reason":"...","at":["round"]}`.
+The command prints one JSON line: `{"ok":true|false,"bin":"...","test":"auth-status|env:ANTHROPIC_API_KEY|env:CLAUDE_CODE_OAUTH_TOKEN","reason":"...","at":["round"],"mode":"hybrid"}`.
 - `ok: true`: PASS. Show which test passed (`test`): `auth-status` means `<bin> auth status` reported a login, `env:<NAME>` means that variable is set.
-- `ok: false`: WARN with `reason` (binary not found, or not logged in). Fix: install or log in to `claude`, or set `supervisor.bin` in `~/.oh-my-beads/config.json`, or turn the Supervisor off with `supervisor.at = []`.
-- Also report `supervisor.at` (default `["round"]`; `[]` is off; `gate` is opt-in) from the same JSON (`at`).
+- `ok: false`: WARN with `reason` (binary not found, or not logged in). Fix: install or log in to `claude`, or set `supervisor.bin` in `~/.oh-my-beads/config.json`, or set `supervisor.mode` to `"deterministic"` (no LLM escalation) or `supervisor.at = []` (off).
+- Also report `supervisor.at` (default `["round"]`; `[]` is off; `gate` is opt-in) and `supervisor.mode` (`"hybrid"` default, `"always"`, `"deterministic"`) from the same JSON (`at`, `mode`).
 
 ### Step A11: Check the beads Server Name Matches the Hook Matcher
 
@@ -366,7 +369,7 @@ Present a structured health report:
 | A7 | CLAUDE.md OMB section | OK/WARN | <details> |
 | A8 | Scripts syntax | OK/ERROR | <details> |
 | A9 | Version consistency | OK/WARN | v{version} |
-| A10 | Supervisor pre-flight | OK/WARN | which test passed, `supervisor.at` |
+| A10 | Supervisor pre-flight | OK/WARN | which test passed, `supervisor.at`, `supervisor.mode` |
 | A11 | beads server name vs hook matcher | OK/ERROR | server names, matcher `mcp__.*beads.*` |
 | A12 | `bv` binary on PATH | OK/WARN | path, or "bv_insights/bv_plan/bv_priority need bv" |
 | A13 | Peer Bash fence | OK/WARN | `fence: on/off/unavailable`, backend |

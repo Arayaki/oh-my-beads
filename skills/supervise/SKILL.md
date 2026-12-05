@@ -74,7 +74,7 @@ Read in this order, and stop reading when you have what you need:
 4. Transcripts: the main `transcript_path` and each Peer's `agent_transcript_path` stored in `<S>/subagent-tracking.json`.
    Grep them for the keys in the facts file. Do not read a multi-megabyte transcript whole: that exhausts the budget and ends the run `PARTIAL`.
 
-Use only Read, Grep, Glob, the one `--reserve` command of Step 2 and these read-only commands, exactly as written: `git diff --stat`, `git log --oneline -n 30`, `git status --short`, `br list`, `br show`. The same three git commands may also be written with `git -C <the project directory>` (that one directory only). Never pass `--output` or any other flag to git.
+Use only Read, Grep, Glob, the Step 1 `state-bridge.cjs list` command, the Step 2 `--reserve` command, and these read-only commands, exactly as written: `git diff --stat`, `git log --oneline -n 30`, `git status --short`, `br list`, `br show`. The same three git commands may also be written with `git -C <the project directory>` (that one directory only). Never pass `--output` or any other flag to git.
 
 ## Step 4: Write the report
 

@@ -83,12 +83,17 @@ Agent(description="Document Specialist — {facet_name}",
       prompt="<the facet prompt below>")
 ```
 
-Facet prompt (documentation researcher):
+Facet prompt (documentation researcher — start with the Explorer disposition/mode labels):
+
+```
+DISPOSITION: Scout
+FEATURE: {slug}
+MODE: research
 
 1. **Search** for: "{search_query}"
    Use WebSearch to find the most authoritative sources (prefer official docs).
 
-2. **Fetch** the top 1–2 most relevant pages using WebFetch/FetchUrl.
+2. **Fetch** the top 1–2 most relevant pages using WebFetch.
 
 3. **Extract** key information:
    - Core concepts and definitions

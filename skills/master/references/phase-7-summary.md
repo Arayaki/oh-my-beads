@@ -13,16 +13,14 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    List each `supervisor-<n>.md` (report path, `Status`, your answer to each P1; a run still `running` is listed as running)
    and every R0 skip with its reason. Write `.oh-my-beads/history/<feature>/WRAP-UP.md`
 
-   **Step 7.2 — Run Compounding (4 Parallel Analysis Agents):**
+   **Step 7.2 — Run Compounding (2-Tier Fast-Path):**
    Invoke the compounding skill to capture learnings:
    ```
    Skill: oh-my-beads:compounding
    ```
-   The compounding skill runs 4 parallel analysts (spawned by Master, `explorer`, `MODE: analysis`):
-   - **Pattern Extractor** — identifies reusable code/architecture/process patterns
-   - **Decision Analyst** — evaluates decisions (good calls, bad calls, surprises, trade-offs)
-   - **Failure Analyst** — catalogs failures, blockers, wasted effort with prevention rules
-   - **Exit-State Auditor** — compares planned vs actual outcomes, decision compliance, scope fidelity
+   The compounding skill uses a 2-tier fast-path (learnings are ALWAYS written):
+   - **Clean Fast Wrap-Up (0 analyst subagents):** When the session had `0` P1 findings, `0` Worker `CHANGES_REQUESTED` retries, `0` debug notes, and `<= 3` beads, Master writes `.oh-my-beads/history/learnings/YYYYMMDD-<slug>.md` (noting clean run + key decisions) and `WRAP-UP.md` directly — zero subagent spawns.
+   - **Consolidated Single Analyst (1 subagent):** When the session had `>= 1` P1 finding, retry, debug note, or `> 3` beads, Master spawns **1** `oh-my-beads:explorer` (`model="sonnet"`, `MODE: analysis`) covering all 4 categories (**Patterns**, **Decisions**, **Failures**, **Exit-State Audit**) in one `HANDBACK: Scout DONE` pass (optional 2-analyst split only if `>= 3` phases AND `>= 10` beads).
 
    These produce:
    - `.oh-my-beads/history/learnings/YYYYMMDD-<slug>.md` — structured learnings file (with `anti_patterns:`)

@@ -55,12 +55,12 @@ MUST call `mcp__beads-village__release()` to unlock all held files. Failing to r
 holds up the entire swarm. The orchestrator MUST verify via `reservations()` that no
 stale locks remain.
 
-**Shared locks require a `region`.** When two Workers need the same file, use
-`mode="shared"` with a `region` value describing the edit scope (function name, line range,
-or module section). beads_village allows concurrent shared access when regions don't overlap.
-Without a `region` on shared locks, assume non-overlapping (optimistic). Never use
-`mode="exclusive"` when shared access with regions would suffice — exclusive locks
-serialize work unnecessarily.
+**Shared locks always require a `region`.** When two Workers need the same file, use
+`mode="shared"` with a non-empty `region` describing the edit scope (function name, line range,
+or module section) so beads_village can detect overlapping edits. Never omit `region` on a shared
+lock; if a bead requires whole-file control, use `mode="exclusive"` instead. Never use
+`mode="exclusive"` when shared access with non-overlapping regions would suffice — exclusive locks
+serialize work unnecessarily. Note: any bead using a shared-mode reservation is at least Risk **R2** (`reviewer` + `verifier` seats).
 
 **All messages MUST use `thread` keyed to bead ID, and `to="all"`.** Worker completion reports, blocker
 alerts, review plans, seat verdicts and Master verdicts MUST include `thread="bd-N"` (the bead ID) so that
@@ -84,7 +84,7 @@ releases and stops. Master keeps the pool filled by spawning the next Worker whe
 - Read the inbox on events (a Worker message, a seat verdict, a phase change), not in a loop: the same read-only call (`ls`, `inbox`, `reservations`) five times with no state change is polling debt.
 - beads_village is the single source of truth for bead state, file locks, and messaging.
 - Workers are self-routing: they call `ls(status="ready")` and `claim()` themselves.
-- The orchestrator monitors, resolves conflicts, and keeps the swarm healthy.
+- The orchestrator monitors, resolves conflicts, pipelines per-bead reviews as soon as any Worker finishes, and keeps the swarm healthy.
 - No pre-assigned tracks or waves. The live bead graph drives execution order.
 - File coordination via `reserve()` / `release()` / `reservations()` with shared/exclusive modes.
 - All per-bead communication threaded via `thread="bd-N"` for traceability.
@@ -109,13 +109,9 @@ releases and stops. Master keeps the pool filled by spawning the next Worker whe
    - Check `mcp__beads-village__reservations()` for existing file locks
    - Recommended: 2-4 Workers for most features (cap at number of ready beads)
 
-4. Update session state:
-   ```json
-   {
-     "current_phase": "phase_5_execution",
-     "execution_mode": "parallel",
-     "swarm_workers": N
-   }
+4. Update session.json via `state-bridge.cjs`:
+   ```
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_5_execution --session-id <id> --data '{"execution_mode":"parallel","swarm_workers":N}'
    ```
 
 ## Phase 2: Initialize Coordination
@@ -134,8 +130,10 @@ mcp__beads-village__msg(
 
 ## Phase 3: Spawn Workers
 
-Master spawns Workers in parallel using the Agent tool. Each Worker gets the labels `DISPOSITION: Engineer` and `FEATURE: <slug>`
-(no `BEAD:` label: the Worker self-routes and learns its bead from `claim()`):
+**HARD-GATE (from `oh-my-beads:master`):** Before spawning Workers, write `.oh-my-beads/plans/worker-{bead-id}.md` for every ready bead in the current phase. `worker-{bead-id}.md` supplements (never strips or replaces) the live bead description from `show(id)` and carries any invariants, pinned tests, or verify commands learned from earlier beads.
+
+Master spawns Workers in parallel using the Agent tool. Each fresh self-routing Worker gets the labels `DISPOSITION: Engineer` and `FEATURE: <slug>`
+(no `BEAD:` label: the Worker self-routes and learns its bead from `claim()`). For a replacement or post-checkpoint Worker on an already-`in_progress` bead, pass both `BEAD: <id>` and `MODE: resume` so it skips `claim()` and calls `show(<id>)` + `reserve()` directly:
 
 ```
 Agent(
@@ -147,18 +145,30 @@ Agent(
 )
 ```
 
+For standalone beads tagged `Disposition: TestEngineer`, route directly to `oh-my-beads:test-engineer` (never spawn `test-engineer` as a side-helper on a Worker's bead — it must own its own bead so its reserved test files enter its own frozen candidate hash with zero `AP-2` collision):
+
+```
+Agent(
+  description="TestEngineer: <bead-id>",
+  subagent_type="oh-my-beads:test-engineer",
+  prompt="DISPOSITION: TestEngineer\nFEATURE: <slug>\nBEAD: <bead-id>\n\n## Swarm Context\n- Feature: <name>\n- Execution mode: Parallel (standalone TestEngineer bead)\n\nRead .oh-my-beads/plans/worker-<bead-id>.md. Claim the bead, reserve only your test files (reason=\"bead:<bead-id>\"), write and run tests, send [DONE] <bead-id> with HANDBACK: TestEngineer DONE, then release.",
+  model="sonnet",
+  run_in_background=true
+)
+```
+
 Load `${CLAUDE_SKILL_DIR}/references/worker-spawn-template.md` for the full spawn template.
 
-**Worker self-routing (one bead per Worker):**
+**Peer self-routing (one bead per Worker or Test Engineer):**
 1. `mcp__beads-village__init(team="oh-my-beads")`
 2. `mcp__beads-village__ls(status="ready")` — find claimable work
 3. `mcp__beads-village__claim()` — pick up a bead
-4. `mcp__beads-village__reserve(paths, reason="bead:<id>", ttl, mode, region)` — lock files, with a `region` for shared mode
+4. `mcp__beads-village__reserve(paths, reason="bead:<id>", ttl, mode, region)` — lock files, with a `region` for shared mode (`test-engineer` reserves test files only)
 5. Implement + self-verify (best-effort)
-6. End with `HANDBACK: Engineer DONE` and `mcp__beads-village__msg(subj="[DONE] <id>", to="all", thread="<id>", body=<handback block>)`
+6. End with `HANDBACK: Engineer DONE` (or `HANDBACK: TestEngineer DONE`) and `mcp__beads-village__msg(subj="[DONE] <id>", to="all", thread="<id>", body=<handback block>)`
 7. `mcp__beads-village__release()` — unlock files, then stop writing (candidate pause)
 
-Workers do NOT call `done()` — Master does that after `[ACCEPT]`.
+Workers and Test Engineers do NOT call `done()` — Master does that after `[ACCEPT]`.
 
 ## Phase 4: Monitor + Tend
 
@@ -175,46 +185,47 @@ mcp__beads-village__ls(status="ready")         # available work
 mcp__beads-village__reservations()             # file lock state (includes mode/region)
 ```
 
-### Handling Worker Completion Reports
+### Handling Worker Completion Reports (Pipelined Per-Bead Review)
 
-When a Worker reports `[DONE] <bead-id>`, run the per-bead flow in Phase 6 of the `oh-my-beads:master` skill (it is the same in both modes):
+**Pipeline immediately — do NOT wait for sibling Workers or batch reviews behind a wave.** As soon as ANY Worker reports `[DONE] <bead-id>` and releases its locks, Master immediately freezes the candidate (`[REVIEW-PLAN] <id>`) and spawns its review seat(s) with `run_in_background=true` while sibling Workers continue implementing independent beads. `[ACCEPT]` + `done()` occur per-bead as each review completes, unlocking dependent beads immediately.
 
-1. Verify the bead state: `mcp__beads-village__show(id=<bead-id>)`, read the Worker's handback block, then `mcp__beads-village__ack_message(id=<msg-id>)`.
-2. Read `Risk:` from the bead and send the plan; this freezes the candidate and returns its hash:
+When a Worker reports `[DONE] <bead-id>`, run the per-bead flow in Phase 6 of the `oh-my-beads:master` skill right away:
+
+1. Verify the bead state: `mcp__beads-village__show(id=<bead-id>)`, read the Worker's handback block, confirm locks were released (`reservations()`), then `mcp__beads-village__ack_message(id=<msg-id>)`.
+2. Immediately read `Risk:` from the bead and send the plan; this freezes the candidate and returns its hash (do not wait for other in-progress Workers):
    ```
    mcp__beads-village__msg(subj="[REVIEW-PLAN] <id>", to="all", thread="<id>",
      body="Round: <n>\nBead-Risk: R<0-3>\nRisk: R<0-3>\nDowngrade-Reason: <text or none>\nSeats: <comma list or none>\nReason: <text>")
    ```
-3. Spawn the seats the risk needs (`reviewer` for R1, plus `verifier` for R2, plus `security-reviewer` for R3; none for an R0 skip with a `Reason`).
-   Each gets a neutral brief and the labels:
+3. Immediately spawn all seats the bead's Risk requires in parallel with `run_in_background=true` (`reviewer` for R1; `reviewer` + `verifier` for R2 — including 3+ files, shared interface, shared-mode reservation, or data format/migration; `reviewer` + `verifier` + `security-reviewer` for R3; `Seats: none` for an R0 skip — docs/comments/config text/container bead, at most `review.skipMaxFiles` (default 1) reserved file, no code behavior — with a `Reason` of at least 20 characters). Sibling Workers keep running in parallel.
+   Each seat gets a neutral brief and the labels:
    ```
    Agent(
-     description="Reviewer: bead <id>",
-     subagent_type="oh-my-beads:reviewer",
+     description="Review <id>: <seat>",
+     subagent_type="oh-my-beads:<reviewer|verifier|security-reviewer>",
      prompt="DISPOSITION: Reviewer\nFEATURE: <slug>\nBEAD: <id>\nMODE: review\nCANDIDATE: sha256:<hex>\nROUND: <n>\n\n## Mandate\n<lens>\n## Facts\n<bead details, criteria>\n## Questions\n<falsifiable questions>",
      model="sonnet",
      run_in_background=true
    )
    ```
    Do not name the Worker or state an expected verdict.
-4. Collect `[APPROVE] <id>` / `[FINDINGS] <id>` with `inbox(thread="<id>", all=true)`, rule on each finding, then record
-   `[ACCEPT] <id>` (candidate quoted, `Seats-Returned:` filled) and call
-   `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")`. `P1 > 0` from any seat forbids `[ACCEPT]`.
+4. As soon as that bead's review seat(s) complete (without waiting for sibling Workers or other reviews), collect `[APPROVE] <id>` / `[FINDINGS] <id>` with `inbox(thread="<id>", all=true)`, rule on each finding, record `[ACCEPT] <id>` (candidate quoted, `Seats-Returned:` filled), and call `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")`. `P1 > 0` from any seat forbids `[ACCEPT]`. Closing per-bead immediately unlocks any dependent beads in the graph.
 5. On findings that need a fix: send `[CHANGES_REQUESTED] <id>`, then resume the existing Worker with
-   `SendMessage(to="<worker-agent-id>", message="CHANGES_REQUESTED for <id> (round <n>):\n<findings and required fixes>")`
+   `SendMessage(to="<worker-agent-id>", message="CHANGES_REQUESTED for <id> (round <n>):\n<findings and required fixes>\nRe-reserve the bead's files first (you released them after [DONE]), fix only these, re-verify, re-send [DONE], release.")`
    using the agent ID from its spawn/completion notification (max 2 retries per bead, then the debugging skill, then escalate). A finished
    subagent resumes with its full history. If the ID is unavailable or the resume is refused,
-   fall back to spawning a new `oh-my-beads:worker` with the bead details plus the findings in its prompt.
+   fall back to spawning a fresh replacement `oh-my-beads:worker` with `BEAD: <id>` and `MODE: resume` (the bead is already `in_progress`, so it skips `claim()` and calls `show(<id>)` + `reserve()` directly), plus `.oh-my-beads/plans/worker-<id>.md` and the findings in its prompt.
    After the rewrite and the Worker's new `[DONE] <id>`, send `[REVIEW-PLAN] <id>` with `Round: <n+1>` and re-review by resuming the same seat
    (first line `RE-REVIEW <id> ROUND <n+1> CANDIDATE sha256:<hex>`).
-6. Fill the pool: if a ready bead exists and fewer Workers than the pool size are running, spawn the next Worker.
+6. Fill the pool immediately: whenever a Worker finishes or a per-bead `done()` unlocks newly ready dependent beads and fewer Workers than the pool size are running, spawn the next Worker.
 
-### Handling Blocker Alerts
+### Handling Blocker & Checkpoint Alerts
 
-When a Peer reports `[BLOCKED] <bead-id>` (body: `Missing:`, `Evidence:`, `Decision-Needed:`), `[REOPEN_REQUEST] <bead-id>` or `[DEPENDENCY_REQUEST] <bead-id>`:
+When a Peer reports `[BLOCKED] <bead-id>` (body: `Missing:`, `Evidence:`, `Decision-Needed:`), `[CHECKPOINT] <bead-id>` (Worker stopped at ~75% context with `HANDBACK: Engineer BLOCKED`), `[REOPEN_REQUEST] <bead-id>` or `[DEPENDENCY_REQUEST] <bead-id>`:
 
 1. Check the thread for context: `mcp__beads-village__inbox(thread="<bead-id>", all=true)`
 2. Assess severity:
+   - **Context checkpoint (`[CHECKPOINT] <bead-id>`)** → spawn a fresh replacement Worker with `BEAD: <bead-id>` and `MODE: resume` carrying `.oh-my-beads/plans/worker-<bead-id>.md` and the checkpoint `Progress`/`Remaining`/`State` (skips `claim()`, calls `show(<bead-id>)` + `reserve()` directly)
    - **File conflict** → see File Conflict Resolution below
    - **Dependency not met** → check graph, may be a timing issue
    - **Technical failure** → create fix bead or escalate
@@ -229,7 +240,7 @@ When a Worker needs a file another Worker holds:
 1. Check reservations: `mcp__beads-village__reservations()`
 2. Identify holder, requester, their modes, and regions
 3. Choose resolution:
-   - **Shared access:** If both Workers edit different regions, convert to `mode="shared"` with a `region` each — both can proceed concurrently
+   - **Shared access:** If both Workers edit different regions, convert to `mode="shared"` with a `region` each — both can proceed concurrently (note: any bead using a shared-mode reservation is at least Risk **R2** and requires `reviewer` + `verifier` seats in review)
    - **Wait:** Requester defers to next ready bead
    - **Release:** Ask holder to release at safe checkpoint
    - **Defer:** Create follow-up bead for the blocked change
@@ -269,7 +280,7 @@ When no beads remain `in_progress` and no `ready` beads exist:
 1. Final verification:
    ```
    br list --json                                 # or .beads/issues.jsonl: no open or in_progress beads of this phase
-   mcp__beads-village__ls(status="in_progress")   # should be empty (ls(status="open") can miss open issues)
+   mcp__beads-village__ls(status="in_progress")   # should be empty (use br list --json for open issues)
    mcp__beads-village__reservations()             # should be empty (no stale locks)
    ```
 
@@ -278,14 +289,9 @@ When no beads remain `in_progress` and no `ready` beads exist:
    - Ask user whether to defer, create cleanup beads, or continue later
 
 3. If all beads are closed and reviewed:
-   - Update session state:
-     ```json
-     {
-       "current_phase": "phase_5_complete",
-       "swarm_complete": true,
-       "beads_closed": N,
-       "workers_used": K
-     }
+   - Update session.json via `state-bridge.cjs` (canonical phase `phase_6_review`):
+     ```
+     node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_6_review --session-id <id> --data '{"swarm_complete":true,"beads_closed":N,"workers_used":K}'
      ```
 
 4. Handoff:
@@ -293,7 +299,7 @@ When no beads remain `in_progress` and no `ready` beads exist:
 </Steps>
 
 <Tool_Usage>
-- **beads_village:** ls, show, done, reservations, msg, inbox, ack_message, bv_insights, bv_priority, bv_plan
+- **beads_village:** ls, show, add, update, done, reservations, msg, inbox, ack_message, bv_insights, bv_priority, bv_plan
 - **Agent** — Spawn Worker and Reviewer seat sub-agents (always with `subagent_type="oh-my-beads:<role>"` and labels)
 - **SendMessage** — Resume a Worker or a seat by agent ID on `CHANGES_REQUESTED`
 - **Read, Write** — State files and handoffs ONLY (never source code)
@@ -306,7 +312,8 @@ Stop and self-correct if you catch yourself doing any of these:
 - **Editing source code** — orchestrator never writes code (Workers do)
 - **Assigning specific beads** — Workers self-route via `ls(status="ready")` + `claim()`
 - **Ignoring file conflicts** — every conflict must be resolved or escalated
-- **Skipping review** — every bead needs `[REVIEW-PLAN]` and `[ACCEPT]` before `done()`; R0 beads need a recorded skip reason
+- **Skipping review** — every bead needs `[REVIEW-PLAN]` and `[ACCEPT]` before `done()`; R0 skips (at most `review.skipMaxFiles` reserved file, no code behavior) need a `Reason` of at least 20 characters; shared-mode reservations are at least R2
+- **Batching reviews behind Worker waves** — pipeline `[DONE] <id>` → immediate `[REVIEW-PLAN] <id>` + background review seat(s) → per-bead `[ACCEPT]` + `done()` as each bead finishes so dependent beads unlock immediately without waiting for sibling Workers
 - **Accepting a seat verdict as acceptance** — only Master's `[ACCEPT]` counts
 - **Using `br close`** — the hook denies it; close with `done()` only
 - **Messages without thread** — all per-bead messages must use `thread="bd-N"`
@@ -338,15 +345,16 @@ parallelism. Messages must be threaded for traceability.
 <Escalation_And_Stop_Conditions>
 - Worker fails same bead 2 times, or 2 `CHANGES_REQUESTED` rounds on one bead: debugging skill, then escalate to user with failure context
 - File conflict repeats on same file: bead decomposition may be too coarse — escalate
-- No progress after 3 polling cycles: check if all Workers are stuck, escalate if so
+- No progress across 3 consecutive event checks (no bead state or reservation change): check if all Workers are stuck, escalate if so (never poll in a loop)
 - Build/test failures accumulate: create fix beads or stop and escalate
 - Orchestrator context heavy: checkpoint and pause gracefully
 </Escalation_And_Stop_Conditions>
 
 <Final_Checklist>
 - [ ] Swarm readiness confirmed (ready beads exist, graph acyclic)
-- [ ] Workers spawned with `DISPOSITION: Engineer` label and region guidance (one bead per Worker)
-- [ ] Every completed bead has a `[REVIEW-PLAN]`, seats per risk (or an R0 skip reason) and Master's `[ACCEPT]`
+- [ ] `.oh-my-beads/plans/worker-{bead-id}.md` persisted for every ready bead before spawning Workers (HARD-GATE)
+- [ ] Workers spawned with `DISPOSITION: Engineer` label and region guidance (one bead per Worker; replacement/post-checkpoint Workers get `BEAD: <id>` + `MODE: resume`)
+- [ ] Every completed bead has a `[REVIEW-PLAN]`, seats per risk (R2 includes shared-mode reservations; R0 skip requires at most `review.skipMaxFiles` file and a `Reason` >= 20 chars) and Master's `[ACCEPT]`
 - [ ] All blockers resolved or escalated
 - [ ] File conflicts coordinated — shared locks with regions preferred over exclusive
 - [ ] All per-bead messages use `thread="bd-N"` (HARD-GATE)
@@ -365,10 +373,10 @@ The `reserve` parameter is `region` (not `region_hint`).
 | Mode | Region | Behavior |
 |------|--------|----------|
 | `exclusive` | — | Only this Worker can access the file. Use for sole ownership. |
-| `shared` | `"function parseArgs"` | Multiple Workers can edit the same file if regions don't overlap. |
-| `shared` | `"lines 50-120"` | Line-range `region`. beads_village checks for range overlap. |
-| `shared` | (empty) | Optimistic shared access — assumes non-overlapping. |
+| `shared` | `"function parseArgs"` | Multiple Workers can edit the same file if regions don't overlap (at least Risk **R2**). |
+| `shared` | `"lines 50-120"` | Line-range `region`. beads_village checks for range overlap (at least Risk **R2**). |
 
+**Always specify a `region` on `mode="shared"`** (never omit `region`; if whole-file ownership is needed, use `mode="exclusive"`).
 **Prefer shared+region** when beads touch different parts of the same file.
 **Use exclusive** only when the bead requires whole-file control (e.g., config files, package.json).
 
@@ -409,7 +417,7 @@ When resuming from a checkpoint:
 
 1. Read `.oh-my-beads/handoffs/swarming-checkpoint.md`
 2. Check `mcp__beads-village__inbox(unread=true, all=true)` for messages during pause
-3. Check bead state: `mcp__beads-village__ls(status="open")` + `ls(status="in_progress")`
+3. Check bead state: `br list --json` (all open/in-progress issues) + `mcp__beads-village__ls(status="in_progress")`
 4. Check `mcp__beads-village__reservations()` for stale locks
 5. Resume monitoring loop from Phase 4
 </Advanced>

@@ -85,7 +85,7 @@ test("docs: every SKILL.md names its own references/ files through ${CLAUDE_SKIL
 
 test("docs: Master's Spawn Table passes the cross-skill paths that agent and skill files name", () => {
   const s = read(MASTER);
-  for (const [label, file] of [["SEAT-INSTRUCTIONS", "reviewer/references/review-agent-prompts.md"], ["LEARNINGS-PROTOCOL", "compounding/references/learnings-retrieval-protocol.md"], ["SKILL-TEMPLATE", "learner/references/skill-template.md"]]) {
+  for (const [label, file] of [["SEAT-INSTRUCTIONS", "reviewer/references/review-agent-prompts.md"], ["LEARNINGS-PROTOCOL", "compounding/references/learnings-retrieval-protocol.md"]]) {
     assert(s.includes(`${label}: \${CLAUDE_SKILL_DIR}/../${file}`), `master SKILL.md does not pass ${label}`);
     assert(existsSync(join(ROOT, "skills", file)), `${file} missing`);
   }

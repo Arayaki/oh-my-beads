@@ -47,22 +47,18 @@ node "$BRIDGE" read --session-id <id>
 
 ## Step 2: Stop the Supervisor
 
-If `<S>/supervisor.json` exists, stop every run whose `status` is `running`. Kill the process group of the PID in
-`<S>/supervisor/<n>.pid` (the launcher started the child detached) and mark the run `FAILED` with reason `cancelled`:
+If `<S>/supervisor.json` exists, stop every running Supervisor child and wrapper and mark its run `FAILED` with reason `cancelled` using `killRuns` from `supervisor-launch.mjs` (takes `supervisor.lock` so it never races the detached launcher):
 
 ```
-node -e '
-const fs=require("fs"),p=process.argv[1]+"/supervisor.json";
-if(!fs.existsSync(p))process.exit(0);
-const j=JSON.parse(fs.readFileSync(p,"utf8"));
-for(const r of j.runs||[]){
-  if(r.status!=="running")continue;
-  const f=process.argv[1]+"/supervisor/"+r.n+".pid";
-  let pid=r.pid; try{pid=parseInt(fs.readFileSync(f,"utf8"),10)||pid}catch{}
-  if(pid){try{process.kill(-pid,"SIGTERM")}catch{try{process.kill(pid,"SIGTERM")}catch{}}}
-  r.status="FAILED"; r.reason="cancelled"; r.ended_at=new Date().toISOString();
-}
-fs.writeFileSync(p,JSON.stringify(j,null,2));
+node --input-type=module -e '
+import { existsSync } from "fs";
+import { join } from "path";
+import { pathToFileURL } from "url";
+const S = process.argv[1];
+if (!existsSync(join(S, "supervisor.json"))) process.exit(0);
+const { killRuns } = await import(pathToFileURL(join(process.env.CLAUDE_PLUGIN_ROOT, "scripts/supervisor-launch.mjs")).href);
+const killed = killRuns(process.cwd(), S, "cancelled");
+console.log(JSON.stringify({ killed }));
 ' "<S>"
 ```
 
@@ -70,17 +66,34 @@ If nothing is running, this changes nothing. A missing `supervisor.json` is fine
 
 ## Step 3: Record Cancellation
 
-Update session.json (this is the only way; do not Edit the file):
+Update session.json (this is the only way; do not Edit the file). Passing `--active false` also mirror-deactivates any matching active project-root `session.json` so no ghost `[MODE CONFLICT]` remains:
 ```
 node "$BRIDGE" write --phase cancelled --active false --session-id <id> --data '{"cancelled_at":"<ISO timestamp>","cancel_reason":"user_requested"}'
+```
+If `node "$BRIDGE" list` still shows an active `root` session (for example, a different mode), deactivate it as well:
+```
+node "$BRIDGE" write --phase cancelled --active false --session-id root --data '{"cancelled_at":"<ISO timestamp>","cancel_reason":"user_requested"}'
 ```
 
 ## Step 4: Clean Up State
 
-Remove or reset these under `<S>` if they exist:
+Remove or reset these under `<S>` via Bash (never Write/Edit on `<S>`):
 - `<S>/reviews/` — delete the directory (per-bead review state of this session only)
 - `<S>/tool-tracking.json` — delete
 - `<S>/subagent-tracking.json` — mark all agents as cancelled (set each `agents[].status` to `"cancelled"`)
+
+```
+rm -rf "<S>/reviews" "<S>/tool-tracking.json"
+node -e '
+const fs=require("fs"),p=process.argv[1]+"/subagent-tracking.json";
+if(!fs.existsSync(p))process.exit(0);
+const j=JSON.parse(fs.readFileSync(p,"utf8"));
+if(Array.isArray(j.agents)){for(const a of j.agents)a.status="cancelled";}
+const tmp=p+".tmp."+process.pid;
+fs.writeFileSync(tmp,JSON.stringify(j,null,2));
+fs.renameSync(tmp,p);
+' "<S>"
+```
 
 Do not touch `<S>/supervisor/` or the reports under `.oh-my-beads/history/<slug>/`: they are the audit trail.
 

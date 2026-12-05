@@ -58,14 +58,19 @@ Recovery steps:
 5. Check `mcp__beads-village__show()` for current bead state
 6. Resume implementation from where you left off
 
-## Step 1: Init & Claim
+## Step 1: Init & Claim (or Resume)
 
 ```
 mcp__beads-village__init(team="oh-my-beads")
-mcp__beads-village__claim()
 ```
 
-Read the bead description via `mcp__beads-village__show()` to confirm assignment details.
+- **Replacement / Post-Checkpoint (`BEAD: <id>` + `MODE: resume` in your spawn prompt):** The bead is already `in_progress`. Do **NOT** call `ls(status="ready")` or `claim()` (`claim()` takes no bead ID and would claim a different ready bead or fail). Call `mcp__beads-village__show(id="<id>")`, read `.oh-my-beads/plans/worker-<id>.md` plus any checkpoint/findings in your prompt, and proceed directly to Step 2 (`reserve()`).
+- **Fresh spawn (Parallel self-routing or Sequential):**
+  ```
+  mcp__beads-village__ls(status="ready")
+  mcp__beads-village__claim()
+  ```
+  Read the bead description via `mcp__beads-village__show(id=<claimed-id>)` to confirm assignment details (and read `.oh-my-beads/plans/worker-<claimed-id>.md` if present). In Sequential mode with `BEAD: <id>` (without `MODE: resume`), verify the claimed bead matches `<id>`; if `claim()` returns a different ready bead, work the claimed bead's `show(id)` and its `worker-<claimed-id>.md` — the live claim wins — or report `BLOCKED` if it lacks context.
 
 ## Step 2: Reserve Files
 
@@ -211,6 +216,7 @@ Master's job after Master records ACCEPT.
 ### Valid Turn Endings
 - **Report completion** — `HANDBACK: Engineer DONE` block plus `[DONE] <id>` message (Step 6)
 - **Report BLOCKED** — file reservation failed, `HANDBACK: Engineer BLOCKED` plus `[BLOCKED] <id>`, stop
+- **Context checkpoint (~75%)** — send `[CHECKPOINT] <id>`, call `release()`, end with `HANDBACK: Engineer BLOCKED` recording checkpoint state, stop
 - **Report scope gap** — implementation needs out-of-scope file, `HANDBACK: Engineer DEPENDENCY_REQUEST`, stop
 - **Report unable** — a premise is false or a criterion cannot be met, `HANDBACK: Engineer REOPEN_REQUEST`, stop
 
@@ -233,10 +239,11 @@ Monitor context usage throughout implementation. If context is running low:
    - Report current progress to Master via `[CHECKPOINT] <id>` `msg()` with what's done and what remains
    - Include: files modified so far, criteria completed, criteria remaining
    - Release reservations via `release()`
-   - Stop — Master will spawn a fresh Worker to continue
+   - End your final message with `HANDBACK: Engineer BLOCKED` (recording checkpoint state in `Missing:`, `Evidence:`, and `Decision-Needed:`) so the stop hook (`subagent-stop.mjs`) allows the stop cleanly
+   - Stop — Master will spawn a fresh replacement Worker with `BEAD: <id>` and `MODE: resume` to continue
 3. **Never exceed ~80%** — always leave headroom for the completion report
 
-**Checkpoint message format:**
+**Checkpoint message and handback format:**
 ```
 mcp__beads-village__msg(
   subj="[CHECKPOINT] <id>",
@@ -246,13 +253,22 @@ mcp__beads-village__msg(
   importance="high"
 )
 ```
+Then end your turn with:
+```
+HANDBACK: Engineer BLOCKED
+Feature: <slug>
+Bead: <id>
+Missing: context budget checkpoint at ~75%
+Evidence: Progress <N/M criteria, files modified>; Remaining <items>
+Decision-Needed: Spawn replacement Worker with BEAD: <id> and MODE: resume
+```
 
 <Tool_Usage>
-- **beads_village:** init, claim, show, reserve, release, msg (`to="all"`, `thread="<id>"`)
+- **beads_village:** init, ls (status="ready" only), claim, show, reserve, release, msg (`to="all"`, `thread="<id>"`)
 - **Read, Glob, Grep** — understand existing code before changes
 - **Edit, Write** — implement code changes (reserved files only)
 - **Bash** — best-effort verification (syntax, lint, type-check on changed files)
-- **NEVER:** ls, assign, graph, done, Agent, AskUserQuestion
+- **NEVER:** add, assign, update, reclaim, batch, graph, done, Agent, AskUserQuestion
 </Tool_Usage>
 
 <Red_Flags>
@@ -277,12 +293,12 @@ Stop and self-correct if you catch yourself doing any of these:
 - A premise is false or a criterion cannot be met: `HANDBACK: Engineer REOPEN_REQUEST`
 - Needs out-of-scope file: `HANDBACK: Engineer DEPENDENCY_REQUEST`, do not modify it
 - Syntax/lint/type-check failures after implementation: attempt to fix, report if stuck
-- Context budget at ~75%: write checkpoint, release, stop
+- Context budget at ~75%: send `[CHECKPOINT] <id>`, release, end with `HANDBACK: Engineer BLOCKED`, stop
 </Escalation_And_Stop_Conditions>
 
 <Final_Checklist>
 - [ ] Context recovered from worker-{bead-id}.md if post-compaction (HARD-GATE)
-- [ ] Bead claimed via claim()
+- [ ] Bead claimed via claim() (or confirmed via `show(<id>)` in `MODE: resume`)
 - [ ] All files reserved via reserve() before editing (HARD-GATE)
 - [ ] Only in-scope files modified (HARD-GATE)
 - [ ] All acceptance criteria satisfied

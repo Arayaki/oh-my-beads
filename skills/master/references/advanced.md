@@ -4,7 +4,7 @@ Moved out of SKILL.md to keep it short. Workflow semantics are in SKILL.md; this
 
 ## State Transitions
 
-On every phase transition, update session.json with `node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase <phase> --session-id <id> --data '<json>'` (never Write/Edit on the state dir) and write `handoffs/<phase>.md`:
+On every phase transition, update session.json with `node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase <phase> --session-id <id> --data '<json>'` (never Write/Edit on the state dir) and write `.oh-my-beads/handoffs/<phase>.md`:
 
 ```markdown
 ## Handoff: Phase N -> Phase N+1

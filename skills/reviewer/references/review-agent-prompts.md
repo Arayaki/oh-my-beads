@@ -6,9 +6,11 @@ they complete and receives their findings in its prompt. Each receives isolated 
 git diff + CONTEXT.md + plan.md. No session history, no expected outcome.
 
 Master pastes the Shared Context Block and the seat's lens prompt into the spawn prompt, with the
-labels `DISPOSITION: Reviewer`, `MODE: specialist` (seats 1-2) or `MODE: learnings` (seat 3), `PHASE-REVIEW: <slug> <k>`.
+labels `DISPOSITION: Reviewer`, `FEATURE: <slug>`, `MODE: specialist` (seats 1-2) or `MODE: learnings` (seat 3),
+`PHASE-REVIEW: <slug> <k>`, and `SEAT-INSTRUCTIONS: <absolute path>`.
 A seat returns its findings in the handback block (`HANDBACK: Reviewer APPROVE|FINDINGS`, see
-the reviewer skill's SKILL.md). Seats never call `add()`; Master creates the review beads from the findings
+the reviewer skill's SKILL.md) and MUST include `Phase-Review: <slug> <k>`. Seats never call `add()`
+and never send per-bead `msg` verdicts; Master creates the review beads from the findings
 using `review-bead-template.md` (same folder).
 
 Referenced by: the reviewer skill's SKILL.md (Specialist Seats, Phase 6.5)
@@ -86,7 +88,8 @@ Do NOT create beads. List each finding in the handback `Findings:` field, one pe
 
 - P<severity> <concise problem title>: trigger -> consequence -> evidence (file:line + code snippet) -> counterevidence or unknown. Add a proposed fix with file:line.
 
-Set `Mandate: Code+Architecture`, `Counts: P1=<n> P2=<n> P3=<n>`, and end with `HANDBACK: Reviewer APPROVE` (P1=0)
+Set `Feature: <slug>`, `Phase-Review: <slug> <k>`, `Candidate: <hash from the prompt, or unreported>`,
+`Mandate: Code+Architecture`, `Counts: P1=<n> P2=<n> P3=<n>`, and end with `HANDBACK: Reviewer APPROVE` (P1=0)
 or `HANDBACK: Reviewer FINDINGS`. If no findings: `APPROVE` with `Counts: P1=0 P2=0 P3=0`.
 Also verify every deliverable at 3 levels (EXISTS, SUBSTANTIVE, WIRED) and list the table in the message body.
 ```
@@ -137,7 +140,8 @@ For security findings:
 For test coverage findings:
 - P<severity> <concise problem title>: gap (what is not tested) -> risk (what could break undetected) -> evidence -> counterevidence or unknown. Add the proposed test with file location.
 
-Set `Mandate: Security+Tests`, `Counts: P1=<n> P2=<n> P3=<n>`, and end with `HANDBACK: Reviewer APPROVE` (P1=0)
+Set `Feature: <slug>`, `Phase-Review: <slug> <k>`, `Candidate: <hash from the prompt, or unreported>`,
+`Mandate: Security+Tests`, `Counts: P1=<n> P2=<n> P3=<n>`, and end with `HANDBACK: Reviewer APPROVE` (P1=0)
 or `HANDBACK: Reviewer FINDINGS`. If no findings: `APPROVE` with `Counts: P1=0 P2=0 P3=0`.
 ```
 
@@ -165,7 +169,8 @@ Your job: cross-reference their findings (pasted in your prompt) with
    handback `Findings:` field:
    - P3 Learning candidate: <pattern name>: pattern (what keeps happening) -> evidence (the findings that demonstrate it) -> prevention rule (how to catch it earlier) -> compounding action (what to add to critical-patterns.md)
 
-4. **Report**: set `Mandate: Learnings`, `Counts: P1=0 P2=0 P3=<number of candidates>`, and end with
+4. **Report**: set `Feature: <slug>`, `Phase-Review: <slug> <k>`, `Candidate: <hash from the prompt, or unreported>`,
+   `Mandate: Learnings`, `Counts: P1=0 P2=0 P3=<number of candidates>`, and end with
    `HANDBACK: Reviewer APPROVE` (or `FINDINGS` when you list candidates). Put in `Checked:` the known patterns matched
    and in `Findings:` the new patterns, plus one sentence of key insight. Master creates the
    `learnings-candidate` beads from your list.
@@ -179,11 +184,11 @@ Master spawns the seats; no Reviewer spawns another agent. Labels go on the firs
 
 ```
 # Step 1: parallel specialist seats (Master, one call each, in background)
-subagent_type="oh-my-beads:code-reviewer"      model=opus    labels: DISPOSITION: Reviewer, MODE: specialist, PHASE-REVIEW: <slug> <k>
-subagent_type="oh-my-beads:security-reviewer"  model=sonnet  labels: DISPOSITION: Reviewer, MODE: specialist, PHASE-REVIEW: <slug> <k>
+subagent_type="oh-my-beads:code-reviewer"      model=opus    labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: specialist, PHASE-REVIEW: <slug> <k>, SEAT-INSTRUCTIONS: <absolute path>
+subagent_type="oh-my-beads:security-reviewer"  model=sonnet  labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: specialist, PHASE-REVIEW: <slug> <k>, SEAT-INSTRUCTIONS: <absolute path>
 
 # Step 2: learnings synthesis (after the two seats return; their findings are pasted in the prompt)
-subagent_type="oh-my-beads:reviewer"           model=sonnet  labels: DISPOSITION: Reviewer, MODE: learnings,   PHASE-REVIEW: <slug> <k>
+subagent_type="oh-my-beads:reviewer"           model=sonnet  labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: learnings,  PHASE-REVIEW: <slug> <k>, SEAT-INSTRUCTIONS: <absolute path>
 ```
 
 Which seats run depends on the round risk: all R0 skips the phase seats (Master records `[ROUND-REVIEW] <slug> <k>`),

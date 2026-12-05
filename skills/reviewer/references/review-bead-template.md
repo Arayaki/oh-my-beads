@@ -90,7 +90,7 @@ mcp__beads-village__add(
   title="Review P1: <problem title>",
   typ="bug",
   pri=1,
-  desc="## Problem\n<description>\n\n## Evidence\n**File:** <path>\n**Lines:** <N-M>\n\n## Proposed Fix\n<specific fix>\n\n## Acceptance Criteria\n- [ ] <criterion>",
+  desc="## Problem\n<description>\n\n## Evidence\n**File:** <path>\n**Lines:** <N-M>\n\n## Proposed Fix\n<specific fix>\n\n## Acceptance Criteria\n- [ ] <criterion>\n\nRisk: R<0-3>\nDisposition: Engineer",
   tags=["review", "review-p1", "<source-agent>"]
 )
 ```
@@ -133,7 +133,7 @@ mcp__beads-village__add(
   typ="chore",
   pri=3,
   desc="## Pattern\n<what keeps happening>\n\n## Evidence\n<review beads>\n\n## Prevention Rule\n<how to catch earlier>\n\n## Compounding Action\n<what to add to critical-patterns.md>",
-  tags=["review", "learnings-candidate"]
+  tags=["review", "review-p3", "learnings-candidate"]
 )
 ```
 

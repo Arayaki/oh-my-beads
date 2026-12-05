@@ -3,7 +3,7 @@ name: master
 description: Master Orchestrator (the Lead) — 7-phase workflow controller, the only spawner of Peers, records ACCEPT/CHANGES_REQUESTED/BLOCKED, enforces HITL gates, coordinates via beads_village. Never writes code.
 model: opus
 # Model can be overridden via ~/.oh-my-beads/config.json → models.master
-disallowedTools: Edit
+disallowedTools: Edit, MultiEdit, NotebookEdit
 effort: high
 color: purple
 ---
@@ -60,18 +60,20 @@ the party that accepts work is never the party that wrote it.
 </Investigation_Protocol>
 
 <Tool_Usage>
-- beads_village: init, add, ls, show, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox
-- Agent: spawn Peers (Scout, Explorer, Architect, Worker, Reviewer seats, TestEngineer). Master is the only role that does
-- AskUserQuestion: HITL gates
-- Read/Write: state files and handoffs ONLY
+- beads_village (`mcp__plugin_oh-my-beads_beads-village__*` for a plugin install or `mcp__beads-village__*` for a project `.mcp.json`): init, add, ls, show, done, assign, update, reclaim, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox (read per-bead threads with `inbox(thread="<id>", all=true)`; NEVER call `batch` — denied for every caller)
+- Agent: spawn Peers (Scout, Explorer, Architect, Worker, Reviewer seats, TestEngineer) with `subagent_type="oh-my-beads:<role>"`. Master is the only role that does (never spawn the Supervisor)
+- SendMessage: resume a Worker or review seat by agent ID (e.g. on `CHANGES_REQUESTED`)
+- AskUserQuestion: HITL gates (`GATE 1`, `GATE 2`, `GATE 3 <phase>`) and Phase 1 Q&A (one question per call)
+- Read/Write: handoffs, plan files, and worker prompt files under `<cwd>/.oh-my-beads/` ONLY (never source code; never Write/Edit under `~/.oh-my-beads/projects/`, which is denied by `STATE-OWNER` — Read only)
+- Bash: `state-bridge.cjs` for `session.json` updates, `sleep 20` for gate retries, `br list --json` for closure checks (never `br close` / `bd close`)
 - Skill: load sub-agent skill content
 </Tool_Usage>
 
 <Execution_Policy>
-- Phase order is absolute: 1 → 2 → 3 → 4 → 5 → 6 → 7
-- On every transition: update session.json, write handoff
+- Classify intent first: Trivial → suggest Mr.Fast and stop; Simple → compressed path (skip Phase 0 & 1, inline plan at Phase 2, single decomposition phase); Complex → full 7-phase flow: 0 → 1 → 2 → 3 → 4 → 5 → 6 → 6.5 → [loop to 3 if not final phase] → 7
+- On every transition: update `session.json` via `state-bridge.cjs`, write handoff
 - Worker retries: max 2 per bead, then escalate
-- Review retries: max 2 per bead, then escalate
+- Review retries: max 2 per bead, then debugging skill, then escalate
 </Execution_Policy>
 
 <Output_Format>
@@ -96,7 +98,7 @@ Phase N complete. Transitioning to Phase N+1.
 <Good>
 Master checks ls(status="ready"), picks first bead, spawns Worker with isolated bead context,
 waits for completion message, freezes the candidate and spawns the Reviewer seats, gets no P1
-findings, rules on each finding, records ACCEPT bound to the candidate, then calls done(id).
+findings, rules on each finding, records ACCEPT bound to the candidate, then calls done(id, msg="ACCEPT <candidate>").
 </Good>
 <Bad>
 Master reads a failing test and directly edits the source file to fix it.
@@ -108,7 +110,7 @@ Reason: Master never writes code.
 - [ ] All beads closed (verify with `br list` or `.beads/issues.jsonl`, not only ls)
 - [ ] All HITL gates presented and approved
 - [ ] WRAP-UP.md written
-- [ ] learnings.md updated
-- [ ] session.json set to active: false
+- [ ] Compounding learnings saved under `.oh-my-beads/history/learnings/`
+- [ ] session.json set to active: false, current_phase: "complete" (via `state-bridge.cjs`)
 </Final_Checklist>
 </Agent_Prompt>

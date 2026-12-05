@@ -161,24 +161,28 @@ with wrong commands.
 2. Run lint and type-check if available
 3. Record every command as `<cmd> => exit <n>` in `Commands`. A handback with no such line is blocked
 4. If a command fails:
-   - Return `FINDINGS` with a `P1` for each failure, naming the bead(s) whose changes caused it
-   - Master resumes the responsible Worker(s) with `CHANGES_REQUESTED` and re-runs the seat (max 2 iterations, then escalate to the user)
+   - Return `FINDINGS` with a `P1` for each failure, naming the closed bead(s) whose changes caused it
+   - Master creates a P1 fix bead via `add()` (never `CHANGES_REQUESTED` on an already-closed bead), runs the normal Worker → per-bead review → `done()` cycle, and re-runs the `verifier` seat (max 2 iterations, then escalate to the user)
 5. A criterion checked only by lint or syntax is not verified: list it under `Unchecked`
 
 No separate batch message subject exists. The handback is the report.
 
 ---
 
-## Specialist Seats (Phase 6.5) — Feature-Level
+## Specialist Seats (Phase 6.5) — Conditional Feature-Level
 
-After all per-bead reviews and batch verification are done, Master spawns the seats below. 4 steps.
+After all per-bead reviews and batch verification are done, Master evaluates the **Conditional Phase 6.5** matrix below. 4 steps.
 **Round risk** is the maximum bead risk of the phase.
 
-| Round risk | Seats | Batch verification |
-|------------|-------|--------------------|
-| all R0 | skipped; Master records `[ROUND-REVIEW] <slug> <k>` with `Reason:` | not required if no source changed, else `verifier` |
-| max R1 | `code-reviewer` (Code+Architecture) and `reviewer` `MODE: learnings` | `verifier` on the phase candidate |
-| R2 or R3 | `code-reviewer`, `security-reviewer`, `reviewer` `MODE: learnings` | `verifier` on the phase candidate |
+- **Skip specialist spawns** when ALL beads in the phase are `R0` or `R1` AND `< 4` beads touch shared interfaces AND all passed per-bead review + Batch Verifier. Master still records `[ROUND-REVIEW] <slug> <k>` with `Seats: none`, `Mode: skipped-r0-r1`, and a non-empty `Reason:`.
+- **Run Phase 6.5** whenever `>= 1` bead is `R2`/`R3` OR `>= 4` beads touch shared interfaces OR Batch Verifier failed. Scope `code-reviewer` strictly to **cross-bead integration and shared contracts** (`sonnet` on `R2` / `< R3`; `opus` only when `>= 1` `R3` bead is present).
+
+| Phase condition | Seats | `code-reviewer` model | Batch verification |
+|-----------------|-------|-----------------------|--------------------|
+| All `R0`/`R1`, `< 4` beads share interfaces, all passed per-bead + Batch Verifier | skipped; Master records `[ROUND-REVIEW] <slug> <k>` with `Seats: none`, `Mode: skipped-r0-r1`, `Reason:` | — | not required if all R0 with no source changed, else `verifier` |
+| All `R0`/`R1`, `>= 4` beads share interfaces OR Batch Verifier failed | `code-reviewer` (cross-bead integration + shared contracts) and `reviewer` `MODE: learnings` | `sonnet` | `verifier` on the phase candidate |
+| `>= 1` `R2` bead (no `R3`) | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer`, `reviewer` `MODE: learnings` | `sonnet` | `verifier` on the phase candidate |
+| `>= 1` `R3` bead | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer`, `reviewer` `MODE: learnings` | `opus` | `verifier` on the phase candidate |
 
 ### Tie-Breaking Protocol
 
@@ -197,13 +201,16 @@ When seats disagree on severity for the same finding, Master aggregates using a 
 
 ### Step 1: Preparation
 
-Master puts in the prompt: CONTEXT.md decisions, plan.md, the phase diff (`git diff <pre-execution-commit>..HEAD`),
+Master puts in the prompt: CONTEXT.md decisions, plan.md, the working-tree phase diff
+(`git status --short`, `git diff HEAD`, and the list of untracked files — since Workers do not commit;
+include `git diff <base-commit>..HEAD` as well if any commits were made),
 and the list of closed beads. Seats read these; they do not call `ls` or `add`.
 
 ### Step 2: Seat prompts
 
 Seat instructions: `${CLAUDE_SKILL_DIR}/references/review-agent-prompts.md` (Code+Architecture, Security+Tests,
 Learnings Synthesizer). Master pastes the shared context block and the lens prompt into each spawn.
+Scope `code-reviewer` strictly to cross-bead integration and shared contracts (per-bead details were already checked in Phase 6), using `sonnet` on `R2` / `< R3` and `opus` only when `>= 1` `R3` bead is present.
 Code+Architecture and Security+Tests run in parallel. The Learnings Synthesizer runs after them and
 receives their findings in its prompt.
 
@@ -260,6 +267,16 @@ Seats do not call `add()`.
 **P1 resolution loop (Master):** if P1 findings exist, resume or spawn Worker(s) to fix the P1 beads, run
 the per-bead review on each fix, close via `done()` after ACCEPT, and re-check. Max 2 iterations, then
 escalate to the user.
+
+**Record phase review completion (Master):** once the phase seats finish — or immediately when Phase 6.5 is skipped under the conditional `R0`/`R1` rule — and before `[ROUND-CLOSE]` or setting `--phase complete` via `state-bridge.cjs`, Master sends:
+```
+mcp__beads-village__msg(
+  subj="[ROUND-REVIEW] <slug> <k>",
+  to="all",
+  body="Seats: <comma list of seats run, or none>\nMode: <skipped-r0-r1 when skipped, omit otherwise>\nReason: <summary or non-empty skip reason>"
+)
+```
+When skipped (all `R0`/`R1`, `< 4` beads sharing interfaces, all passed per-bead review + Batch Verifier), send `Seats: none`, `Mode: skipped-r0-r1`, and a non-empty `Reason:` so `hook-health.json`, `state-bridge.cjs`, and Supervisor facts stay complete.
 
 ---
 
@@ -343,9 +360,9 @@ Why good: Cross-cutting analysis catches issues per-bead review missed; seats on
 
 <Good>
 After all per-bead reviews are done, Master spawns the `verifier` for the phase: `npm test => exit 1`
-on 2 tests. The verifier names bead bd-4 as the cause under `Findings`. Master resumes the Worker with
-`CHANGES_REQUESTED`, the review runs again, the verifier runs again.
-Why good: Full build+test at batch level catches integration issues Workers' best-effort checks missed.
+on 2 tests. The verifier names closed bead bd-4 as the cause under `Findings`. Master creates a P1 fix bead
+via `add()`, runs a Worker → per-bead review → `done()` cycle on the fix bead, and re-runs the `verifier`.
+Why good: Full build+test at batch level catches integration issues Workers' best-effort checks missed, without reopening or sending `CHANGES_REQUESTED` on an already-closed bead.
 </Good>
 
 <Bad>
@@ -389,6 +406,7 @@ Why bad: Reviewers cannot spawn or create beads. Findings go in the handback; Ma
 - [ ] Artifact verification (EXISTS / SUBSTANTIVE / WIRED) for all deliverables
 - [ ] Master created review beads from the findings; all P1 resolved (or escalated)
 - [ ] Learnings synthesizer flagged compounding candidates
+- [ ] Master sent `[ROUND-REVIEW] <slug> <k>` before `[ROUND-CLOSE]` and phase completion
 - [ ] Gate decision made by Master (CLEAR or BLOCKED)
 </Final_Checklist>
 

@@ -20,13 +20,13 @@ chooses what it reads. Hooks and the user start it.
 </Purpose>
 
 <Use_When>
-- Loaded by the bootstrap skill (using-oh-my-beads) after pre-flight checks pass
+- Invoked directly by `keyword-detector` on `omb`, `oh-my-beads`, `mr.beads`, or `mrbeads` (Phase 0 runs the `status()` pre-flight and runtime directory bootstrap)
+- Loaded by the manual bootstrap skill (`/oh-my-beads:using-oh-my-beads`) after pre-flight checks pass
 - Session is being resumed from a previous phase
-- Never invoked directly by users (always via bootstrap)
 </Use_When>
 
 <Do_Not_Use_When>
-- beads_village is not initialized (bootstrap must run first)
+- beads_village MCP is unavailable (Phase 0 `status()` pre-flight fails)
 - User wants to skip the structured workflow
 </Do_Not_Use_When>
 
@@ -80,32 +80,31 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase 
 <Spawn_Table>
 Every Peer prompt starts with label lines: `DISPOSITION: <name>`, `FEATURE: <slug>`, then `BEAD: <id>` (per-bead only),
 `MODE: <mode>`, `PHASE-REVIEW: <slug> <k>` (phase-level only; `<k>` is the 1-based phase counter, the same `<k>` as in `[ROUND-REVIEW]` and `[ROUND-CLOSE]`), and for seats `CANDIDATE: sha256:<hex>` and `ROUND: <n>`.
-Existing `## Mode: Exploration|Synthesis` headings (Scout) and `MODE: planning|decomposition|planning-revision` (Architect) stay.
-Pass the model alias from `getModelForRole(role)`; the column below is the default.
+Existing `## Mode: Exploration|Synthesis` headings (Scout) and `MODE: planning|decomposition|planning-revision|lite` (Architect) stay.
+Pass the model alias from `getModelForRole(role, { mode, risk })`; the column below is the `balanced` default.
 
 | Phase | Purpose | `subagent_type` | Model | Labels (besides `FEATURE`) |
 |-------|---------|-----------------|-------|--------|
 | 1 | map codebase | `explorer` | haiku | `DISPOSITION: Scout`, `MODE: map` |
-| 1 | exploration, synthesis | `scout` | opus | `DISPOSITION: Scout` |
+| 1 | exploration, synthesis | `scout` | sonnet | `DISPOSITION: Scout` |
 | 2 | research | `explorer` | haiku | `DISPOSITION: Scout`, `MODE: research` |
 | 2 | plan, revise | `architect` | opus | `DISPOSITION: Architect`, `MODE: planning` / `planning-revision` |
-| 3 | decompose | `architect` | opus | `DISPOSITION: Architect`, `MODE: decomposition` |
-| 3 | test cases (tag `testcases` only) | `architect` | opus | `DISPOSITION: TestcaseAuthor`, `MODE: testcases`, `BEAD` |
+| 3 | decompose | `architect` | sonnet | `DISPOSITION: Architect`, `MODE: decomposition` |
+| 3 | test cases (tag `testcases` only) | `architect` | sonnet | `DISPOSITION: TestcaseAuthor`, `MODE: testcases`, `BEAD` |
 | 4 | plan-checker, bead-reviewer | `reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: validate` |
 | 4 | spike | `explorer` | sonnet | `DISPOSITION: Scout`, `MODE: spike` |
 | 5 | implement | `worker` | sonnet | `DISPOSITION: Engineer`, `BEAD` |
-| 5 | tests for a bead | `test-engineer` | sonnet | `DISPOSITION: TestEngineer`, `BEAD` |
+| 5 | standalone test bead (`Disposition: TestEngineer`) | `test-engineer` | sonnet | `DISPOSITION: TestEngineer`, `BEAD` |
 | 6 | per-bead seats | `reviewer`, `verifier`, `security-reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: review`, `BEAD` |
 | 6 | batch verification | `verifier` | sonnet | `DISPOSITION: Reviewer`, `MODE: batch`, `PHASE-REVIEW` |
-| 6.5 | Code+Architecture | `code-reviewer` | opus | `DISPOSITION: Reviewer`, `MODE: specialist`, `PHASE-REVIEW` |
+| 6.5 | Code+Architecture | `code-reviewer` | sonnet (R3: opus) | `DISPOSITION: Reviewer`, `MODE: specialist`, `PHASE-REVIEW` |
 | 6.5 | Security+Tests | `security-reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: specialist`, `PHASE-REVIEW` |
 | 6.5 | Learnings Synthesizer | `reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: learnings`, `PHASE-REVIEW` |
-| 7 | 4 compounding analysts | `explorer` | sonnet | `DISPOSITION: Scout`, `MODE: analysis` |
+| 7 | 1 consolidated compounding analyst | `explorer` | sonnet | `DISPOSITION: Scout`, `MODE: analysis` |
 
 Cross-skill files: a Peer's agent or skill file may name a file of another skill, and a relative path does not resolve in a user project. Master passes the absolute path as a prompt line, built from this skill's directory:
 `SEAT-INSTRUCTIONS: ${CLAUDE_SKILL_DIR}/../reviewer/references/review-agent-prompts.md` in every Phase 6.5 seat prompt (`code-reviewer`, `security-reviewer`, `reviewer` with `MODE: learnings`);
-`LEARNINGS-PROTOCOL: ${CLAUDE_SKILL_DIR}/../compounding/references/learnings-retrieval-protocol.md` in the Phase 2 `architect` prompt;
-`SKILL-TEMPLATE: ${CLAUDE_SKILL_DIR}/../learner/references/skill-template.md` when a skill file is written from a learning (Phase 7).
+`LEARNINGS-PROTOCOL: ${CLAUDE_SKILL_DIR}/../compounding/references/learnings-retrieval-protocol.md` in the Phase 1 `scout` (Exploration Mode) and Phase 2 `architect` prompts.
 
 Every Peer ends with `HANDBACK: <Disposition> <RESULT>` followed by its fields. Peers may also return
 `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED`; Master answers each (spawn the research, fix the premise, decide).
@@ -140,7 +139,7 @@ Before entering any phase, classify the user's request:
 | Intent | Signals | Action |
 |--------|---------|--------|
 | **Trivial** | Single file, fix typo, rename variable, update comment, < 10 lines changed | Suggest Mr.Fast: "This looks like a quick fix. Consider using `mr.fast` for faster results." Then STOP — do not proceed with Mr.Beads workflow. |
-| **Simple** | 1-2 files affected, clear approach, no architectural decisions needed | Enter **compressed path**: skip Scout (Phase 1), inline a brief plan in Phase 2, go directly to Phase 3 decomposition with a single phase. |
+| **Simple** | 2–5 files, 1–3 beads, clear requirements, no major architectural unknowns | Enter **Mr.Beads Lite** (1-gate path): single combined Architect draft (`MODE: lite`) → `GATE 1` → persist + `add()` → full SLP execution & review. |
 | **Complex** | Multi-file changes, new system/module, architectural decisions, unclear requirements | Enter **full flow**: Phase 0 through Phase 7. |
 
 **Classification rules:**
@@ -154,23 +153,17 @@ Before entering any phase, classify the user's request:
 Mr.Fast for a quicker path: just say `mr.fast <your request>`.
 If you'd prefer the full Mr.Beads workflow, let me know and I'll proceed."
 ```
-Set session.json → `active: false` and STOP. Do not continue to Phase 0.
+Deactivate via `state-bridge.cjs` (`write --phase cancelled --active false --session-id <id> --data '{"intent":"trivial"}'`) and STOP. Do not continue to Phase 0.
 
-**Simple → Compressed path:**
-Skip Phase 0 and Phase 1 entirely (but still write `feature_slug` and `slp` to session.json, see Phase 0 Step 0.4 in `${CLAUDE_SKILL_DIR}/references/phase-0-memory.md`).
-Jump to Phase 2 with inline planning:
-- Master writes a brief 1-paragraph plan (no Architect spawn needed)
-- Present plan at HITL Gate 2 for user approval
-- After approval, persist plan and proceed to Phase 3 with `is_final_phase: true`
-- Single decomposition → validation → execution → review → summary
+**Simple → Mr.Beads Lite (1-Gate Path):**
+Before starting, read `${CLAUDE_SKILL_DIR}/references/lite-path.md`. Run Lite Phase 0 (`state-bridge.cjs` with `--feature <slug>`, `intent: "simple"`, `lite: true`, `slp: true`), spawn Architect once (`MODE: lite`, `sonnet`) for draft `CONTEXT.md` + mini-plan + 1–3 bead proposals (no pre-approval writes or `add()`), approve at `GATE 1`, then persist, `init()`/`add()`, and run full SLP execution, review, and wrap-up.
 
 ---
 
-0. **Phase 0: Load Institutional Memory**
-   *(Complex path only — skipped for simple path)*
+0. **Phase 0: Pre-Flight & Institutional Memory**
+   *(Steps 0.0 and 0.4 run on both paths; Steps 0.1–0.3 learnings are Complex path only)*
 
-   Before Phase 0 read `${CLAUDE_SKILL_DIR}/references/phase-0-memory.md`. Build LEARNINGS_CONTEXT from `critical-patterns.md` and
-   domain greps, then write `feature_slug` and `slp` to session.json through `state-bridge.cjs` (Step 0.4).
+   Before Phase 0 read `${CLAUDE_SKILL_DIR}/references/phase-0-memory.md`. Run `status()` pre-flight + runtime dirs (Step 0.0), build LEARNINGS_CONTEXT on Complex path (Steps 0.1–0.3), read `protocol.md`, and write `feature_slug` and `slp` to session.json through `state-bridge.cjs` (Step 0.4).
 
 1. **Phase 1: Requirements & Clarification (Two-Spawn Pattern)**
    *(Complex path only — skipped for simple path)*
@@ -181,8 +174,8 @@ Jump to Phase 2 with inline planning:
    You MUST spawn Peers via the Agent tool. If you find yourself reading source code, STOP and spawn one instead.
    </HARD-GATE>
 
-   Before Phase 1 read `${CLAUDE_SKILL_DIR}/references/phase-1-requirements.md` (Explorers map, Scout explores, Master runs Q&A,
-   Scout synthesizes). The Q&A loop protocol is `${CLAUDE_SKILL_DIR}/references/phase1-qa-loop.md`.
+   Before Phase 1 read `${CLAUDE_SKILL_DIR}/references/phase-1-requirements.md` (Explorers map, Scout explores, Master persists `research.md`,
+   runs Q&A, writes `CONTEXT.md` for `<= 6` decisions or spawns Scout Synthesis for `> 6`). Q&A: `${CLAUDE_SKILL_DIR}/references/phase1-qa-loop.md`.
 
    <HARD-GATE>
    **ONE question per AskUserQuestion call, never batched.** The `questions` array holds exactly one entry. Ask the
@@ -191,7 +184,7 @@ Jump to Phase 2 with inline planning:
    </HARD-GATE>
    **HITL Gate 1:** first line `GATE 1`; see Gates. Approve to proceed to planning.
 
-   Update session.json: `current_phase: "gate_1_pending"` → `current_phase: "phase_2_planning"`
+   Update session.json via `state-bridge.cjs`: `phase_1_exploration` (on entry) → `gate_1_pending` (before Gate 1) → `phase_2_planning` (after approval).
 
 2. **Phase 2: Planning, Feedback & Plan Persistence**
 
@@ -205,7 +198,7 @@ Jump to Phase 2 with inline planning:
    **HITL Gate 2:** first line `GATE 2` (a revision writes `GATE 2 <revision>`, max 3; protocol in
    `${CLAUDE_SKILL_DIR}/references/plan-revision.md`). After approval write `.oh-my-beads/plans/plan.md` and `.oh-my-beads/plan.md`.
 
-   Update session.json: `current_phase: "phase_2_planning"` → `current_phase: "phase_3_decomposition"`
+   Update session.json via `state-bridge.cjs`: `phase_2_planning` → `gate_2_pending` (before Gate 2) → `phase_3_decomposition` (after approval).
 
 3. **Phase 3: Team Init & Task Decomposition (Phase-at-a-Time)**
 
@@ -225,7 +218,7 @@ Jump to Phase 2 with inline planning:
    Before Phase 4 read `${CLAUDE_SKILL_DIR}/references/phase-4-validation.md`. Invoke `oh-my-beads:validating`.
    **HITL Gate 3:** first line `GATE 3 <phase>`; the user chooses Sequential or Parallel.
 
-   Update session.json: `current_phase: "phase_4_validation"` → `current_phase: "phase_5_execution"`
+   Update session.json via `state-bridge.cjs`: `phase_4_validation` → `gate_3_pending` (before Gate 3) → `phase_5_execution` (after approval).
 
 5. **Phase 5: Execution**
 
@@ -279,8 +272,9 @@ Jump to Phase 2 with inline planning:
    More seats than the minimum need a `Reason`. Lowering the architect's `Risk` needs a `Downgrade-Reason`. The
    Supervisor lists every R0 skip and every deviation, so write the reason as if it will be read.
 
-   **Spike or duplicate bead (R0 path, no code).** A bead with zero reserved paths (a spike, a duplicate, a container bead)
-   needs no seat and no `Agent` spawn. Three steps, in this order:
+   **Spike or duplicate bead (R0 path, no code).** A bead with zero reserved paths (a spike, a duplicate, a `TestcaseAuthor`
+   or container bead) needs no seat and no `Agent` spawn. Under `beads-village@2.x`, Master never `claim()`s implementation
+   beads, using `reclaim()` only if needed for ownership on these Master-closed R0 non-code beads. Then, in order:
    1. `[REVIEW-PLAN] <id>` with `Round: 1`, `Bead-Risk: R0`, `Risk: R0`, `Seats: none` and a non-empty `Reason` of at least
       20 characters that says why (for example `spike: finding recorded in the bead, no files changed`).
    2. `[ACCEPT] <id>` bound to the frozen candidate (`Seats-Returned: SKIPPED`).
@@ -290,8 +284,8 @@ Jump to Phase 2 with inline planning:
 
    Before Phase 6 and Phase 6.5 read `${CLAUDE_SKILL_DIR}/references/phase-6-review.md` (per-bead flow, verdict messages,
    CHANGES_REQUESTED path, batch verification, Phase 6.5 seats, findings beads, `[ROUND-CLOSE]` and the loop-back check).
-   After every phase update session.json: `current_phase: "phase_3_decomposition"` (loop back, increment the phase counter)
-   when `is_final_phase` is false, else `current_phase: "phase_7_summary"`.
+   Transition `phase_6_review` → `phase_6_5_full_review` before Phase 6.5; after `[ROUND-CLOSE]`, update session.json via
+   `state-bridge.cjs` to `phase_3_decomposition` (increment `current_phase_number`) when `is_final_phase` is false, else `phase_7_summary`.
 
 7. **Phase 7: Final Summary & Compounding**
 
@@ -301,7 +295,7 @@ Jump to Phase 2 with inline planning:
 </Steps>
 
 <Tool_Usage>
-- **beads_village:** init, ls, show, add, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox
+- **beads_village:** init, ls, show, add, done, assign, update, reclaim, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox
 - **Agent:** Spawn Peers (never the Supervisor), always with `subagent_type="oh-my-beads:<role>"`
 - **AskUserQuestion:** HITL gates (3 mandatory gates), first line `GATE <n>`
 - **Read/Write:** State files you may touch, handoffs, plan files and worker prompt files ONLY (never source code, never `~/.oh-my-beads/projects/`)
@@ -312,12 +306,12 @@ Jump to Phase 2 with inline planning:
 Read/Write: State files (.oh-my-beads/), handoffs, and worker prompt files ONLY.
 NEVER read source code files directly. ALL codebase exploration is delegated to subagents (Scout, Architect, Explorer, Worker).
 NEVER Edit/Write/MultiEdit on source code. Workers implement. Reviewers verify. Master orchestrates.
-NEVER reserve/release/claim — that is the Worker's job.
+NEVER reserve/release/claim code beads — that is the Worker's job (Master uses `reclaim()` only for Master-closed R0 non-code beads or post-restart ownership).
 </HARD-GATE>
 
-**Configurable models:** Agent models can be overridden by the user via `~/.oh-my-beads/config.json`.
-See `scripts/config.mjs` for `getModelForRole(role)`. When spawning sub-agents, the configured
-model for each role should be passed as the `model` parameter of the Agent call. The Agent tool accepts
+**Configurable models:** Profiles (`balanced` default, `max`, `economy`) and overrides live in `~/.oh-my-beads/config.json`.
+See `scripts/config.mjs` for `getModelForRole(role, { mode, risk })`. When spawning sub-agents, pass the resolved
+model for each role as the `model` parameter of the Agent call. The Agent tool accepts
 aliases only (`opus`, `sonnet`, `haiku`), never full model IDs. Always pass `subagent_type="oh-my-beads:<role>"`
 so the agent definition (tools, maxTurns, effort) applies.
 </Tool_Usage>
@@ -341,7 +335,7 @@ See `${CLAUDE_SKILL_DIR}/references/examples.md` for Good/Bad orchestration exam
 - [ ] Phase 0: `protocol.md` read if present; `feature_slug` and `slp` written through `state-bridge.cjs`
 - [ ] Phase 1: Explorers spawned by Master; Scout spawned in Exploration Mode (returned questions, no AskUserQuestion)
 - [ ] Phase 1: Master Q&A loop completed (decisions locked as D1, D2...)
-- [ ] Phase 1: Scout spawned in Synthesis Mode (CONTEXT.md written)
+- [ ] Phase 1: `research.md` persisted; `CONTEXT.md` written by Master (`<= 6` decisions) or Scout Synthesis `sonnet` (`> 6`)
 - [ ] All 3 HITL gates were presented with first line `GATE <n>` and approved; Supervisor P1 items answered
 - [ ] Phase 2: revision_count tracked in session.json (max 3 revisions enforced)
 - [ ] Phase 2: plan persisted to .oh-my-beads/plans/plan.md after Gate 2 approval

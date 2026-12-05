@@ -30,31 +30,35 @@ faster path; large or critical features get deep verification with extended spik
 <HARD-GATE>
 **Validation is a mandatory pre-execution gate. NEVER skip it.** Every feature —
 regardless of size, complexity, or user request — must pass through this validation
-before any Worker is spawned. The approval gate (Phase 5, `GATE 3`) is blocking: no execution
+before any Worker is spawned. The approval gate (Stage 5, `GATE 3`) is blocking: no execution
 without explicit user approval. If a user asks to skip validation, explain that it
 is a non-negotiable quality gate and proceed with the appropriate depth level instead.
 </HARD-GATE>
 
 ## Depth Configuration
 
-The Master sets the validation depth when spawning. If not specified, auto-detect from bead count.
+Choose the validation depth in Master's context (or auto-detect from bead count).
 
-| Depth | When Used | Dimensions | Max Iterations | Spikes | Polishing | Fresh-Eyes |
-|-------|-----------|------------|----------------|--------|-----------|------------|
-| **light** | < 5 beads or simple features | 4 key dimensions (2, 4, 5, 7) | 2 | Skip | Graph health + dedup only | Skip |
-| **standard** | 5-15 beads, typical features | All 8 dimensions | 3 | HIGH-risk only | Full (6 rounds) | Yes |
-| **deep** | > 15 beads or critical/high-risk features | All 8 dimensions | 4 | All risk levels | Full + cross-phase coherence | Yes + second pass |
+| Depth | When Used | Dimensions (`plan-checker`) | Max Iterations | Spikes | Polishing | Fresh-Eyes (`bead-reviewer`) |
+|-------|-----------|-----------------------------|----------------|--------|-----------|------------------------------|
+| **light (streamlined)** | `< 5` beads AND `0` Gate 2 revision cycles | Skip `plan-checker` | 0 | Skip | `graph()` + `bv_insights()` + dedup (in parallel with `bead-reviewer`) | Single-pass (P1 Patterns 1–8) |
+| **light (revised)** | `< 5` beads AND `>= 1` Gate 2 revision cycle | 4 key dimensions (2, 4, 5, 7) | 2 | Skip | `graph()` + `bv_insights()` + dedup | Single-pass (P1 Patterns 1–8) |
+| **standard** | 5-15 beads, typical features | All 8 dimensions | 3 | HIGH-risk only | Full (6 rounds) | Yes (P1 Patterns 1–8) |
+| **deep** | > 15 beads or critical/high-risk features | All 8 dimensions | 4 | All risk levels | Full + cross-phase coherence | Yes + second pass (P1 Patterns 1–8) |
 
-**Auto-detection rules (when Master doesn't set depth):**
-- Bead count < 5 → `light`
+**Auto-detection rules (when depth is not explicitly set):**
+- Bead count `< 5` AND `revision_count == 0` at Gate 2 → `light` (streamlined: skip `plan-checker`, run single-pass `bead-reviewer` in parallel with `graph()` + `bv_insights()`)
+- Bead count `< 5` AND `revision_count >= 1` at Gate 2 → `light` (revised: run 4-dimension `plan-checker` + `bead-reviewer`)
 - Bead count 5-15 → `standard`
 - Bead count > 15 → `deep`
 
-Accept the depth parameter from the Master's spawn prompt. Log the depth in session state.
+Log the chosen depth in session.json via `state-bridge.cjs`.
 
 <Steps>
 
-## Phase 0: Context Budget Baseline
+*(Internal validation steps below are numbered **Stage 0–Stage 5** so they are distinct from Master Workflow Phases 0–7.)*
+
+## Stage 0: Context Budget Baseline
 
 <HARD-GATE>
 **Monitor context budget throughout validation.** Before starting, note the current
@@ -66,11 +70,13 @@ Do NOT continue validation past 65% — write a handoff and stop.
 Establish context baseline:
 1. Note current context consumption estimate
 2. Set 65% as the hard ceiling for validation work
-3. If starting above 50%, prefer `light` depth regardless of Master's setting
+3. If starting above 50%, prefer `light` depth
 
-## Phase 1: Structural Verification
+## Stage 1: Structural Verification
 
-**Maximum iterations determined by depth level. Nothing advances until this passes.**
+**Streamlined skip (`< 5` beads AND `0` Gate 2 revision cycles):** When the plan passed Gate 2 with `0` revision cycles (`revision_count == 0`) AND Phase 3 produced `< 5` beads, **skip redundant `plan-checker`** and proceed directly to Stage 3 (where single-pass `bead-reviewer` enforcing P1 Patterns 1–8 runs in parallel with `graph()` + `bv_insights()`).
+
+**Full `plan-checker` (`>= 5` beads OR `>= 1` Gate 2 revision cycle):** Maximum iterations determined by depth level. Nothing advances until this passes.
 
 ### Step 1.1 — Determine Dimensions to Check
 
@@ -113,7 +119,7 @@ For **light** depth, instruct the plan-checker to only verify dimensions 2, 4, 5
 
 ### Step 1.3 — Triage results
 
-**If every checked dimension is `OK` (result `APPROVE`):** proceed to Phase 2.
+**If every checked dimension is `OK` (result `APPROVE`):** proceed to Stage 2.
 
 **If any dimension is `ISSUE` (result `FINDINGS`):**
 
@@ -136,15 +142,15 @@ For **light** depth, instruct the plan-checker to only verify dimensions 2, 4, 5
 After max iterations with any `ISSUE` still present: stop, escalate to user, explain which
 dimension is still failing and why. Do not attempt further iterations.
 
-## Phase 2: Spike Execution
+## Stage 2: Spike Execution
 
-**Light depth: skip entirely.** Proceed to Phase 3.
+**Light depth: skip entirely.** Proceed to Stage 3.
 
 **Standard depth:** Run for HIGH-risk items only from the plan's Risk Assessment.
 
 **Deep depth:** Run for all identified risk items (HIGH and MEDIUM).
 
-**If no applicable risk items exist, skip to Phase 3.**
+**If no applicable risk items exist, skip to Stage 3.**
 
 ### Step 2.1 — Create spike beads
 
@@ -152,7 +158,7 @@ dimension is still failing and why. Do not attempt further iterations.
 mcp__beads-village__add(
   title="Spike: <specific yes/no question>",
   typ="task", pri=0,
-  desc="Risk: R0\nDisposition: Engineer\n## Spike Question\n<yes/no question>\n## Time Box\n30 minutes\n## Success: YES means...\n## Failure: NO means..."
+  desc="## Spike Question\n<yes/no question>\n## Time Box\n30 minutes\n## Success: YES means...\n## Failure: NO means...\n\nRisk: R0\nDisposition: Scout"
 )
 ```
 
@@ -169,11 +175,17 @@ Agent(
 )
 ```
 
-### Step 2.3 — Act on results
+### Step 2.3 — Act on results and close the spike bead
 
-**YES:** Embed spike findings into affected bead descriptions. Update plan if constraints tightened.
+**Always close the spike bead** (after either YES or NO) via the R0 skip path before Phase 5 starts, so it is never left open at `pri=0` for Phase 5 Workers:
+1. Call `reclaim()` if needed for `beads-village@2.x` ownership (Master never `claim()`s code beads).
+2. Send `[REVIEW-PLAN] <id>` with `Round: 1`, `Bead-Risk: R0`, `Risk: R0`, `Seats: none`, and a `Reason` of at least 20 characters (e.g. `spike: finding recorded in the bead, no files changed`).
+3. Send `[ACCEPT] <id>` bound to the frozen candidate (`Seats-Returned: SKIPPED`).
+4. Call `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")`. Never use `br close`.
 
-**NO:** Proceed to Spike Failure Protocol (Step 2.4).
+**YES:** Embed spike findings into affected bead descriptions, update plan if constraints tightened, and close the spike bead via the R0 skip path above.
+
+**NO:** Close the spike bead via the R0 skip path above, then proceed to Spike Failure Protocol (Step 2.4).
 
 ### Step 2.4 — Spike Failure Protocol
 
@@ -190,20 +202,20 @@ When a spike returns NO (risk not mitigated):
    Options:
      1. "Reduce scope" — Remove the risky story/bead and proceed without it
      2. "Accept risk" — Proceed despite the unmitigated risk (documented in plan)
-     3. "Revise plan" — Return to Phase 2 (Architect planning) with spike findings
+     3. "Revise plan" — Return to Master Phase 2 (Architect planning) with spike findings
    ```
 
 4. **Act on user choice:**
-   - **Reduce scope:** Close affected bead(s), re-run `bv_insights()`, continue
+   - **Reduce scope:** Close affected bead(s) via the R0 skip path (zero reserved paths, no code changed), re-run `bv_insights()`, continue
    - **Accept risk:** Add risk notice to beads, update plan, continue
-   - **Revise plan:** Update session state to `phase_2_planning`, pass findings to Architect
+   - **Revise plan:** Clean up obsolete Phase 3 beads for the current phase via the R0 skip path (with a `Reason` noting plan revision so stale beads do not linger into the next Phase 3 decomposition), then update session.json via `state-bridge.cjs write --phase phase_2_planning --session-id <id>` and pass findings to Architect
 
 5. **Multiple spike failures:** Present each independently. User may choose different
    options for different spikes.
 
-## Phase 3: Bead Polishing
+## Stage 3: Bead Polishing
 
-**Light depth:** Run Rounds 1 and 4 only (graph health + deduplication). Skip other rounds.
+**Light depth (`< 5` beads):** Run `mcp__beads-village__graph()` + `mcp__beads-village__bv_insights()` (Round 1) **in parallel** with a single-pass `bead-reviewer` (Round 5, enforcing P1 Patterns 1–8), then run deduplication (Round 4). Skip Rounds 2, 3, and 6. Fix all `P1` flags before proceeding to Stage 4.
 
 **Standard depth:** Run all 6 rounds.
 
@@ -212,10 +224,11 @@ When a spike returns NO (risk not mitigated):
 ### Round 1: Graph health
 
 ```
+mcp__beads-village__graph()
 mcp__beads-village__bv_insights()
 ```
 
-Fix cycles, bottlenecks, disconnected beads, and orphaned work.
+Fix cycles, bottlenecks, disconnected beads, and orphaned work. On light depth, issue `graph()` + `bv_insights()` in the same parallel turn as the Round 5 `bead-reviewer` spawn.
 
 ### Round 2: Priority sanity (standard/deep only)
 
@@ -235,13 +248,13 @@ Verify parallel execution tracks make sense and no track is overloaded.
 
 ### Round 4: Deduplication
 
-Read all bead titles/descriptions from `mcp__beads-village__ls(status="open")`:
+Read all bead titles/descriptions from `br list --json`:
 - Same story + same file scope + same goal → close redundant
 - Same outcome expressed as two beads → merge
 
-### Round 5: Fresh-eyes review (standard/deep only)
+### Round 5: Fresh-eyes review (all depths; parallel with Round 1 on light depth)
 
-Load `${CLAUDE_SKILL_DIR}/references/bead-reviewer-prompt.md`. Master spawns a Reviewer:
+Load `${CLAUDE_SKILL_DIR}/references/bead-reviewer-prompt.md` (enforcing P1 Patterns 1–8). Master spawns a Reviewer:
 
 ```
 Agent(
@@ -271,7 +284,7 @@ If this is not the first phase in a phase-at-a-time flow, verify:
 - Dependencies on completed-phase artifacts are explicit
 - No regression risk from current-phase changes to completed-phase files
 
-## Phase 4: Exit-State Readiness Review
+## Stage 4: Exit-State Readiness Review
 
 **Light depth:** Ask questions 1 and 4 only.
 
@@ -288,7 +301,7 @@ If any answer is "no" or "not sure", route back:
 - Risk gaps → add spikes or descope
 - Bead clarity → update bead descriptions
 
-## Phase 5: Final Approval Gate
+## Stage 5: Final Approval Gate
 
 <HARD-GATE>
 **This gate is mandatory and blocking (HITL Gate 3).** No execution begins without
@@ -311,15 +324,15 @@ Plan Summary:
 - Beads: <N>
 
 Structural Verification:
-- Dimensions checked: <4 or 8> (depth: <light|standard|deep>)
-- Result: APPROVE (after <N> iterations)
+- Dimensions checked: <skipped (light, < 5 beads & 0 Gate 2 revisions) | 4 | 8> (depth: <light|standard|deep>)
+- Result: <SKIPPED (streamlined light) | APPROVE (after <N> iterations)>
 
 Spike Results: <skipped (light) | N items checked | no HIGH-risk items>
 
 Polishing Results:
-- Graph issues fixed: <N>
+- Graph issues fixed: <N> (`graph()` + `bv_insights()`)
 - Duplicates removed: <N>
-- Fresh-eyes review: <skipped (light) | N P1 fixed>
+- Fresh-eyes review (`bead-reviewer`, P1 Patterns 1–8): <N P1 fixed>
 
 Exit-State Readiness:
 - Key questions verified: <2 or 4>
@@ -328,6 +341,11 @@ Unresolved concerns:
 - <none | list>
 
 Choose execution mode:
+```
+
+Before presenting Gate 3, transition session.json to `gate_3_pending`:
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase gate_3_pending --session-id <id>
 ```
 
 ```
@@ -341,27 +359,20 @@ Supervisor run). Gate rules (newest Supervisor report path in the question, `SUP
 
 ### If user approves
 
-Update session state:
-```json
-{
-  "current_phase": "phase_4_validated",
-  "validation_passed": true,
-  "validation_depth": "<light|standard|deep>",
-  "execution_mode": "<sequential|parallel>",
-  "stories_count": N,
-  "beads_count": N
-}
+Update session.json via `state-bridge.cjs` (canonical phase `phase_5_execution`):
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_5_execution --session-id <id> --data '{"validation_passed":true,"validation_depth":"<light|standard|deep>","execution_mode":"<sequential|parallel>","stories_count":N,"beads_count":N}'
 ```
 
-Handoff: `Validation complete (depth: <level>). Proceed to Phase 5 execution.`
+Handoff: `Validation complete (depth: <level>). Proceed to Master Phase 5 execution.`
 
 ### If user rejects
 
 Ask what concerns them and route back:
-1. Story coverage → Phase 3 Round 6
-2. Risk/spike concern → Phase 2
-3. Bead quality → Phase 3 Round 5
-4. Fundamental approach → escalate to Architect replanning
+1. Story coverage → Stage 3 Round 6
+2. Risk/spike concern → Stage 2
+3. Bead quality → Stage 3 Round 5
+4. Fundamental approach → clean up obsolete Phase 3 beads for the current phase via the R0 skip path (with a `Reason` noting Gate 3 rejection so stale beads are not left open), then escalate to Master Phase 2 (Architect replanning via `state-bridge.cjs write --phase phase_2_planning --session-id <id>`)
 
 </Steps>
 
@@ -374,7 +385,7 @@ Do NOT attempt to "finish quickly" — write the handoff and stop.
 </HARD-GATE>
 
 **Monitoring checkpoints:** Check context usage at:
-- Start of each Phase (0-5)
+- Start of each Stage (0-5)
 - After each structural verification iteration
 - After each spike execution
 - After each polishing round
@@ -386,17 +397,12 @@ Do NOT attempt to "finish quickly" — write the handoff and stop.
 
 Use the handoff template in `${CLAUDE_SKILL_DIR}/references/handoff-template.md`.
 
-3. **Update session state:**
-```json
-{
-  "current_phase": "phase_4_validation",
-  "validation_paused": true,
-  "validation_resume_point": "<Phase N, Step X.Y>",
-  "context_budget_exceeded": true
-}
+3. **Update session.json via `state-bridge.cjs`:**
+```
+node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_4_validation --session-id <id> --data '{"validation_paused":true,"validation_resume_point":"<Stage N, Step X.Y>","context_budget_exceeded":true}'
 ```
 
-4. **Report to Master:** `Validation paused at 65% context. Handoff written. Resume with fresh context.`
+4. **Pause and report:** `Validation paused at 65% context. Handoff written to .oh-my-beads/handoffs/validation-handoff.md. Resume with fresh context.`
 
 <Tool_Usage>
 - **Agent** — Master spawns plan-checker, bead-reviewer (`reviewer`, `MODE: validate`) and spike (`explorer`, `MODE: spike`) subagents
@@ -406,10 +412,11 @@ Use the handoff template in `${CLAUDE_SKILL_DIR}/references/handoff-template.md`
 - **mcp__beads-village__bv_plan** — Parallel execution tracks (standard/deep)
 - **mcp__beads-village__graph** — Dependency visualization
 - **mcp__beads-village__add** — Create spike beads (via Master)
-- **mcp__beads-village__done** — Close duplicate/spike beads (via Master). The done gate applies: record an R0 plan first (`[REVIEW-PLAN] <id>` with `Seats: none` and a `Reason` of at least 20 characters, then `[ACCEPT] <id>` with `Seats-Returned: SKIPPED`), then `done(id="<id>", msg="ACCEPT <candidate>")`
+- **mcp__beads-village__update** — Refine bead descriptions, priorities, or metadata during polishing (via Master)
+- **mcp__beads-village__reclaim, done** — Close duplicate, spike, or superseded Phase 3 beads (via Master). Under `beads-village@2.x`, call `reclaim()` if needed for ownership on a Master-closed R0 non-code bead; then record an R0 plan (`[REVIEW-PLAN] <id>` with `Seats: none` and a `Reason` of at least 20 characters), `[ACCEPT] <id>` (`Seats-Returned: SKIPPED`), and `done(id="<id>", msg="ACCEPT <candidate>")`
 - **Read, Glob, Grep** — Read plan, CONTEXT.md, bead content
 - **AskUserQuestion** — Gate 3 approval (HARD-GATE: mandatory)
-- **NEVER:** Write/Edit source code, reserve, release, claim
+- **NEVER:** Write/Edit source code, reserve, release, or `claim()` implementation/code beads (use `reclaim()` only when needed for Master-closed R0 non-code beads)
 </Tool_Usage>
 
 <Red_Flags>
@@ -429,9 +436,10 @@ Stop and self-correct if you catch yourself doing any of these:
 
 <Examples>
 <Good>
-Feature has 3 beads. Master sets depth=light. Validator checks dimensions 2, 4, 5, 7 only.
-All pass on iteration 1. Skips spikes, runs graph health + dedup only. Presents approval gate.
-Why good: Appropriate depth for small feature. Fast validation without wasting context.
+Feature has 3 beads and passed Gate 2 with 0 revision cycles. Master uses streamlined light depth:
+skips redundant plan-checker, skips spikes, and runs single-pass bead-reviewer (P1 Patterns 1–8)
+in parallel with graph() + bv_insights() plus dedup. All P1=0. Presents approval gate.
+Why good: Appropriate depth for small, unrevised feature. Fast validation without wasting a redundant plan-checker spawn.
 </Good>
 
 <Good>
@@ -442,8 +450,8 @@ Why good: Caught file collision. Full verification appropriate for medium featur
 </Good>
 
 <Good>
-Context usage reaches 65% during Phase 3 Round 4. Validator stops immediately, writes
-handoff with completed dimensions and resume point. Reports to Master.
+Context usage reaches 65% during Stage 3 Round 4. Validation stops immediately, writes
+handoff with completed dimensions and resume point, and pauses cleanly.
 Why good: Respected the hard ceiling. Handoff enables clean resume with fresh context.
 </Good>
 
@@ -453,7 +461,7 @@ Why bad: Wasted context budget on light-path-eligible feature. Should use depth=
 </Bad>
 
 <Bad>
-Validator sees context at 70% but tries to "quickly finish" Phase 3.
+Context is at 70% but validation tries to "quickly finish" Stage 3.
 Why bad: 65% is the hard ceiling. Stop and handoff immediately.
 </Bad>
 </Examples>
@@ -462,18 +470,18 @@ Why bad: 65% is the hard ceiling. Stop and handoff immediately.
 - Structural verification fails after max iterations (2/3/4 by depth): escalate to user
 - Spike returns NO: present 3-option Spike Failure Protocol
 - Fresh-eyes review finds > 5 `P1` flags: note plan needs significant rework
-- Context budget exceeds 65%: write handoff, stop, report to Master
+- Context budget exceeds 65%: write handoff, stop, and report pause to user
 - User rejects at Gate 3: route to specific concern area
 </Escalation_And_Stop_Conditions>
 
 <Final_Checklist>
-- [ ] Depth determined (light/standard/deep — from Master or auto-detected from bead count)
+- [ ] Depth determined (light/standard/deep — chosen in Master context or auto-detected from bead count)
 - [ ] Context budget baseline established (65% hard ceiling)
-- [ ] Structural dimensions verified (4 for light, 8 for standard/deep)
-- [ ] Iteration limit respected (2/3/4 by depth)
+- [ ] Structural dimensions verified (skipped `plan-checker` on `< 5` beads with 0 Gate 2 revisions; 4 for revised light; 8 for standard/deep)
+- [ ] Iteration limit respected (2/3/4 by depth when `plan-checker` runs)
 - [ ] Spikes executed if applicable (skip for light, HIGH-risk for standard, all for deep)
-- [ ] Polishing completed at appropriate depth
-- [ ] Fresh-eyes review completed (standard/deep only)
+- [ ] Polishing completed at appropriate depth (`bead-reviewer` P1 Patterns 1–8 in parallel with `graph()`/`bv_insights()` on light)
+- [ ] Fresh-eyes review (`bead-reviewer`) completed with 0 P1 flags remaining
 - [ ] Exit-state readiness confirmed
 - [ ] User approval obtained at Gate 3 (HARD-GATE: mandatory, blocking)
 - [ ] Session state updated with execution mode and validation depth

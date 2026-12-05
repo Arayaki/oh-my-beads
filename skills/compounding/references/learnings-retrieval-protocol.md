@@ -10,9 +10,7 @@ as rigorously as they are captured.
 
 ## Step 1: Read Critical Patterns (mandatory)
 
-```bash
-cat .oh-my-beads/history/learnings/critical-patterns.md
-```
+Use the **Read** tool on `.oh-my-beads/history/learnings/critical-patterns.md`.
 
 If the file does not exist, note "No critical patterns yet" and continue.
 
@@ -36,17 +34,15 @@ Pull 3-5 domain keywords from:
 
 ## Step 3: Grep for Domain-Relevant Learnings
 
-For each keyword, search the learnings directory by tag:
+For each keyword, search the learnings directory by tag using the **Grep** tool (case-insensitive, files with matches):
 
-```bash
-grep -r "tags:.*<keyword>" .oh-my-beads/history/learnings/ -l -i
-```
+- Pattern: `tags:.*<keyword>`
+- Path: `.oh-my-beads/history/learnings/`
 
-Also search `applicable-when` fields:
+Also search `applicable-when` fields with **Grep** (case-insensitive, files with matches):
 
-```bash
-grep -r "Applicable-when:.*<keyword>" .oh-my-beads/history/learnings/ -l -i
-```
+- Pattern: `Applicable-when:.*<keyword>`
+- Path: `.oh-my-beads/history/learnings/`
 
 Collect unique file paths from all searches.
 

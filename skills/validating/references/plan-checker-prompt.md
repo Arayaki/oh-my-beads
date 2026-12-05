@@ -13,8 +13,8 @@ You do not implement anything. You do not praise the plan. You verify structural
 You receive:
 
 - All bead descriptions (from `mcp__beads-village__ls` + `show`)
-- `.oh-my-beads/history/<feature>/CONTEXT.md` — locked decisions
-- `.oh-my-beads/plans/plan.md` — approved implementation plan
+- `.oh-my-beads/history/<feature>/CONTEXT.md` — locked decisions (on the Simple path, this is a minimal 5-line file with `Path: simple (compressed)` and `D1`)
+- `.oh-my-beads/plans/plan.md` — approved implementation plan (on the Simple path, a compact 1-paragraph plan + file list + Story 1)
 
 Read all inputs in full before verifying.
 
@@ -128,6 +128,7 @@ OK if:
 - Every story maps to at least one bead
 - Every bead belongs to a recognizable story
 - No story is orphaned (no beads) or overloaded (>5 beads)
+- **Simple-path fallback:** When `CONTEXT.md` marks `Path: simple (compressed)`, verify against the inline Story 1 and file list in `plan.md` rather than requiring a multi-phase Story Map.
 
 ISSUE if:
 
@@ -145,6 +146,7 @@ OK if:
 
 - Every locked decision (D1, D2...) is reflected in at least one bead's description
 - Beads that implement decisions reference them explicitly
+- **Simple-path fallback:** When `CONTEXT.md` marks `Path: simple (compressed)`, check against the minimal `D1` decision only.
 
 ISSUE if:
 

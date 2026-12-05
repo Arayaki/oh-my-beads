@@ -2,8 +2,9 @@
 name: compounding
 description: >-
   Capture learnings from completed features to make future work faster.
-  Invoke after Phase 6 review completes and all beads are closed. Master runs 4 parallel
-  read-only analysts (patterns/decisions/failures/exit-audit), synthesizes into
+  Invoke after Phase 6 review completes and all beads are closed. Uses a 2-tier fast-path:
+  Clean Fast Wrap-Up (0 analysts) for small clean runs, or 1 consolidated read-only analyst
+  (patterns/decisions/failures/exit-audit), synthesizes into
   .oh-my-beads/history/learnings/YYYYMMDD-[slug].md, promotes critical items to
   critical-patterns.md. Trigger: Phase 7 of Master workflow, or manual invocation.
   Key output: critical-patterns.md is read by Scout and Architect at session start —
@@ -37,7 +38,7 @@ every cycle.
 
 <Execution_Policy>
 - Complete all phases in order
-- Phase 2 (4-analyst analysis) runs in parallel. Master spawns the analysts (`oh-my-beads:explorer`, haiku-class and read-only, run with `model="sonnet"`, `MODE: analysis`). `executor` is a Mr.Fast Engineer with write tools and is not used here.
+- Phase 2 uses a 2-tier fast-path: Clean Fast Wrap-Up (0 analyst subagents on clean runs with `<= 3` beads) or 1 consolidated read-only analyst (`oh-my-beads:explorer`, haiku-class and read-only, run with `model="sonnet"`, `MODE: analysis`; optional 2-analyst split only if `>= 3` phases AND `>= 10` beads). `executor` is a Mr.Fast Engineer with write tools and is not used here.
 - Only the orchestrator (Master) writes the final learnings file — analysts are read-only and return their tables in the handback
 - Be specific — "test more carefully" is worthless; name the file, the function, the scenario
 - Do NOT fabricate findings — if the feature ran smoothly, write that
@@ -64,158 +65,118 @@ If ANY gate fails, do NOT create the skill file. Log the skip reason and move on
 
 <Steps>
 1. **Phase 1: Gather Context**
+   Resolve the active session state directory `<S>` = `~/.oh-my-beads/projects/{hash}/sessions/{session_id}` (from `OMB-STATE: dir=<S>` printed at SessionStart, or via `state-bridge.cjs status`).
+
    Read all artifacts from the completed feature:
    ```
    .oh-my-beads/history/<feature>/CONTEXT.md     — locked decisions
    .oh-my-beads/plans/plan.md                    — implementation plan
    .oh-my-beads/history/<feature>/WRAP-UP.md     — Phase 7 summary (if exists)
-   ~/.oh-my-beads/projects/{hash}/session.json    — runtime state (system-level)
-   ~/.oh-my-beads/projects/{hash}/tool-tracking.json — files modified, failures (system-level)
-   ~/.oh-my-beads/projects/{hash}/subagent-tracking.json — agent lifecycle (system-level)
+   .oh-my-beads/history/debug-notes.md           — failure patterns captured by debugging skill (if exists)
+   <S>/session.json                              — runtime state (sessions/{session_id}/session.json)
+   <S>/tool-tracking.json                        — files modified, failures (if exists)
+   <S>/subagent-tracking.json                    — agent lifecycle (if exists)
    ```
 
    Also run:
    ```bash
-   git log --oneline -20   # recent feature commits
+   git log --oneline -20                         # recent feature commits
+   br list --label learnings-candidate --json    # candidate learnings flagged by Reviewers (if any)
    ```
 
-   Build internal summary: what was built, what risks were flagged, what surprises emerged.
+   Build internal summary: what was built, what risks were flagged, what debug notes or `learnings-candidate` beads surfaced, and what surprises emerged.
 
-   **If no history files exist:** fall back to reading the session summary and recent git diff.
+   **If no history files exist:** fall back to reading the session summary, `debug-notes.md` / `learnings-candidate` beads (if any), and recent git diff.
    Compounding is still valuable even with partial context.
 
-2. **Phase 2: Four-Category Analysis (4 Parallel Agents)**
+2. **Phase 2: Analysis (2-Tier Fast-Path)**
 
-   Master launches four analysts simultaneously. Each returns its findings in its final message
-   (the `Facts:` field of `HANDBACK: Scout DONE`, with `Inferences:` and `Unknowns:`). They are read-only: no temp files.
-   Do NOT have analysts write the final learnings file. Every prompt starts with the labels
-   `DISPOSITION: Scout`, `FEATURE: <slug>`, `MODE: analysis`.
+   Choose the analysis tier from Phase 1 session metrics (never spawn 4 separate analysts):
 
-   **Agent 1: Pattern Extractor**
+   **Tier 1 — Clean Fast Wrap-Up (0 analyst subagents):**
+   Use when ALL of the following hold:
+   - `0` P1 findings across the session
+   - `0` Worker `CHANGES_REQUESTED` retries
+   - `0` debug notes (no entries for this feature in `.oh-my-beads/history/debug-notes.md` and no `learnings-candidate` beads)
+   - `<= 3` beads completed
+
+   When Tier 1 applies:
+   - Spawn **0** analyst subagents.
+   - Master writes `.oh-my-beads/history/learnings/YYYYMMDD-<slug>.md` (noting the clean run + key decisions from `CONTEXT.md` / `plan.md`) and `WRAP-UP.md` directly.
+   - Proceed directly to Phase 3 (triage/frontmatter), Phase 4 (critical promotion check), Phase 5 (skill promotion check), and Phase 6 (session state update). Both `<HARD-GATE>` blocks still apply — the learnings file is ALWAYS written.
+
+   **Tier 2 — Consolidated Single Analyst (1 subagent):**
+   Use when ANY of the following hold:
+   - `>= 1` P1 finding
+   - `>= 1` Worker `CHANGES_REQUESTED` retry
+   - `>= 1` debug note or `learnings-candidate` bead
+   - `> 3` beads completed
+
+   Master spawns **1** `oh-my-beads:explorer` (`model="sonnet"`, `MODE: analysis`) covering all four categories (**Patterns**, **Decisions**, **Failures**, **Exit-State Audit**) in a single structured `HANDBACK: Scout DONE` pass. The analyst is read-only (no temp files; do NOT have the analyst write the final learnings file). Pass `DISPOSITION: Scout`, `FEATURE: <slug>`, `MODE: analysis`, `STATE_DIR: <S>` (where `<S>` is the resolved `~/.oh-my-beads/projects/{hash}/sessions/{session_id}` path), any `learnings-candidate` bead summaries from Phase 1, and point to `.oh-my-beads/history/debug-notes.md` (if present).
+
    ```
    Agent(
-     description="Extract reusable patterns",
+     description="Consolidated compounding analysis (patterns, decisions, failures, exit-audit)",
      subagent_type="oh-my-beads:explorer",
-     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\n\nRead the feature artifacts. Identify REUSABLE PATTERNS:
+     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\nSTATE_DIR: <S>\n\nRead the feature artifacts — CONTEXT.md, plan.md, WRAP-UP.md (if exists), .oh-my-beads/history/debug-notes.md (if exists), any learnings-candidate beads provided below, and <S>/session.json, <S>/tool-tracking.json, <S>/subagent-tracking.json (under sessions/{session_id}/). Cover all four analysis sections in one pass:
 
-- Code patterns: utilities, abstractions worth standardizing
-- Architecture patterns: structural decisions that worked
-- Process patterns: workflow approaches that saved time
-- Integration patterns: how this connected to other systems
-
-Fill this table for each pattern found:
+## 1. Reusable Patterns
+Identify code, architecture, process, and integration patterns worth standardizing. Be specific (actual files, functions, modules). If fewer than 2 patterns found, state that explicitly.
 
 | Name | Description | File/Location | Applicable-when | Reusability |
 |------|-------------|---------------|-----------------|-------------|
 | <concise name> | <what it does, why valuable> | <specific file path> | <condition for future use> | High / Medium / Low |
 
-Be specific. Name actual files, functions, and modules.
-If fewer than 2 patterns found, state that explicitly.
-
-Return the table in your handback `Facts:` field and end with `HANDBACK: Scout DONE`.",
-     model="sonnet"
-   )
-   ```
-
-   **Agent 2: Decision Analyst**
-   ```
-   Agent(
-     description="Analyze key decisions",
-     subagent_type="oh-my-beads:explorer",
-     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\n\nRead the feature artifacts. Identify significant DECISIONS:
-
-- Good calls: saved time or prevented problems
-- Bad calls: required rework
-- Surprises: turned out differently than expected
-- Trade-offs: conscious choices with alternatives
-
-Fill this table for each decision:
+## 2. Key Decisions
+Identify good calls, bad calls, surprises, and conscious trade-offs.
 
 | Decision | Choice Made | Alternatives Rejected | Outcome | Tag | Recommendation |
 |----------|-------------|----------------------|---------|-----|----------------|
 | <what was decided> | <what was chosen> | <what was rejected> | <how it played out> | GOOD_CALL / BAD_CALL / SURPRISE / TRADEOFF | <imperative advice> |
 
-Return the table in your handback `Facts:` field and end with `HANDBACK: Scout DONE`.",
-     model="sonnet"
-   )
-   ```
-
-   **Agent 3: Failure Analyst**
-   ```
-   Agent(
-     description="Analyze failures and waste",
-     subagent_type="oh-my-beads:explorer",
-     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\n\nRead the feature artifacts. Identify FAILURES, BLOCKERS, WASTE:
-
-- Bugs and root causes
-- Wrong assumptions requiring backtracking
-- Blockers and resolutions
-- Wasted effort (unnecessary work)
-- Missing prerequisites discovered mid-execution
-- Test gaps allowing regressions
-
-Fill this table for each failure:
+## 3. Failures, Blockers & Waste
+Identify bugs/root causes, wrong assumptions, blockers, wasted effort, missing prerequisites, and test gaps (including debug-notes.md and learnings-candidate beads). If the feature ran smoothly, write that honestly — do not fabricate failures.
 
 | What Happened | Root Cause | Time Blocked (est.) | Prevention Rule |
 |---------------|-----------|---------------------|-----------------|
 | <specific description> | <why it happened> | <minutes/hours> | <Always.../Never.../When X, do Y...> |
 
-If the feature ran smoothly, write that honestly. Do not fabricate failures.
+## 4. Exit-State Audit (Planned vs Actual)
+Compare plan.md acceptance criteria and CONTEXT.md locked decisions (D1, D2...) against what was delivered.
 
-Return the table in your handback `Facts:` field and end with `HANDBACK: Scout DONE`.",
-     model="sonnet"
-   )
-   ```
-
-   **Agent 4: Exit-State Auditor**
-   ```
-   Agent(
-     description="Compare planned outcomes vs actual outcomes",
-     subagent_type="oh-my-beads:explorer",
-     prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: analysis\n\nRead the feature artifacts. Compare what was PLANNED vs what was DELIVERED.
-
-Read these artifacts:
-- plan.md: the approved implementation plan (stories, acceptance criteria)
-- CONTEXT.md: locked decisions (D1, D2, D3...)
-- WRAP-UP.md: execution summary (if exists)
-- session.json / subagent-tracking.json: execution metadata
-
-Produce a structured comparison:
-
-## Planned vs Actual
-
+### Planned vs Actual
 | Story/Item | Planned | Actual | Status |
 |------------|---------|--------|--------|
 | <story from plan> | <what was planned> | <what was delivered> | DELIVERED / PARTIAL / DROPPED / EMERGED |
 
-## Decision Compliance
-
+### Decision Compliance
 | Decision | Honored? | Notes |
 |----------|----------|-------|
 | D1: <title> | Yes / No / Partially | <explanation> |
 
-## Scope Assessment
-
+### Scope Assessment & Exit-State Summary
 - **Scope creep items**: work that emerged unplanned
 - **Dropped items**: planned work not delivered
 - **Scope fidelity score**: High (>90%) / Medium (70-90%) / Low (<70%)
+- **Planned vs actual exit state & gap**: <concise summary>
 
-## Exit-State Summary
-
-- Planned exit state: <from plan.md acceptance criteria>
-- Actual exit state: <from WRAP-UP.md and reality>
-- Gap: <what differs>
-
-Return the table in your handback `Facts:` field and end with `HANDBACK: Scout DONE`.",
+Return all four sections in your handback `Facts:` field (with `Inferences:` and `Unknowns:`) and end with `HANDBACK: Scout DONE`.",
      model="sonnet"
    )
    ```
 
+   **Optional 2-Analyst Split (large multi-phase sessions only):**
+   Only if the session spanned `>= 3` phases **AND** `>= 10` beads, Master may split Tier 2 into **2** parallel `oh-my-beads:explorer` (`model="sonnet"`, `MODE: analysis`, `STATE_DIR: <S>`) spawns:
+   - **Analyst A:** Sections 1–2 (Reusable Patterns + Key Decisions)
+   - **Analyst B:** Sections 3–4 (Failures/Blockers/Waste + Exit-State Audit)
+
 3. **Phase 3: Synthesis & Triage**
 
-   After all four agents complete:
+   After Phase 2 completes:
 
-   **Step 3.1 — Read the four analyst handbacks** (the `Facts:` tables)
+   **Step 3.1 — Gather findings:**
+   - **Tier 1 (Clean Fast Wrap-Up):** Synthesize directly from the Phase 1 artifacts (`CONTEXT.md`, `plan.md`, `WRAP-UP.md`, `session.json`, `git log`).
+   - **Tier 2 (Consolidated Analyst or optional 2-analyst split):** Read the analyst handback(s) (`Facts:` tables).
 
    **Step 3.2 — Triage each finding:**
    - `domain`: which technical area — use one of the standard domain tags:
@@ -234,40 +195,11 @@ Return the table in your handback `Facts:` field and end with `HANDBACK: Scout D
    ```
    .oh-my-beads/history/learnings/YYYYMMDD-<slug>.md
    ```
-   Use the format from `${CLAUDE_SKILL_DIR}/references/learnings-template.md`.
+   Use the format from `${CLAUDE_SKILL_DIR}/references/learnings-template.md`. Include distilled entries from `.oh-my-beads/history/debug-notes.md` and `learnings-candidate` beads where applicable.
 
-   **Step 3.5 — Prune critical-patterns.md if oversized:**
+4. **Phase 4: Promote Critical Learnings & Prune**
 
-   **Threshold: 50 entries. Archive count: 20 oldest entries.**
-
-   After writing new learnings, count total entries in critical-patterns.md
-   (each entry starts with `## [`):
-   ```
-   Grep pattern="^## \[" path=".oh-my-beads/history/learnings/critical-patterns.md" output_mode="count"
-   ```
-
-   If total entries exceed **50**:
-   1. Read critical-patterns.md and identify the **oldest 20** entries (by date prefix in headers)
-   2. Append those **20** entries to the archive file:
-      ```
-      .oh-my-beads/history/learnings/critical-patterns-archive.md
-      ```
-      If the archive file does not exist, create it with header:
-      ```markdown
-      # Critical Patterns Archive
-
-      Archived entries from critical-patterns.md. These are older learnings that have been
-      rotated out to maintain signal-to-noise ratio in the active patterns file.
-      Entries are appended, never overwritten.
-
-      ---
-      ```
-      Append the **20** oldest entries to the archive (do NOT overwrite existing archive content).
-   3. Remove the **20** archived entries from critical-patterns.md
-   4. Log: "Archived 20 oldest patterns to maintain signal-to-noise ratio (threshold: 50, archived: 20)"
-   5. Report in Phase 6 output: `"patterns_archived": 20, "archive_path": ".oh-my-beads/history/learnings/critical-patterns-archive.md"`
-
-4. **Phase 4: Promote Critical Learnings**
+   **Step 4.1 — Append critical learnings:**
 
    For every finding tagged `severity: critical`, check promotion criteria:
    - Affects more than one potential future feature
@@ -296,6 +228,37 @@ Return the table in your handback `Facts:` field and end with `HANDBACK: Scout D
 
    ---
    ```
+
+   **Step 4.2 — Prune `critical-patterns.md` AFTER appending new critical entries:**
+
+   **Threshold: 50 entries. Archive count: 20 oldest entries.**
+
+   After Step 4.1 finishes appending all new critical entries, count total entries in `critical-patterns.md`
+   (each entry starts with `## [`):
+   ```
+   Grep pattern="^## \[" path=".oh-my-beads/history/learnings/critical-patterns.md" output_mode="count"
+   ```
+
+   If total entries exceed **50**:
+   1. Read `critical-patterns.md` and identify the **oldest 20** entries (by date prefix in headers)
+   2. Append those **20** entries to the archive file:
+      ```
+      .oh-my-beads/history/learnings/critical-patterns-archive.md
+      ```
+      If the archive file does not exist, create it with header:
+      ```markdown
+      # Critical Patterns Archive
+
+      Archived entries from critical-patterns.md. These are older learnings that have been
+      rotated out to maintain signal-to-noise ratio in the active patterns file.
+      Entries are appended, never overwritten.
+
+      ---
+      ```
+      Append the **20** oldest entries to the archive (do NOT overwrite existing archive content).
+   3. Remove the **20** archived entries from `critical-patterns.md`
+   4. Log: `"Archived 20 oldest patterns to maintain signal-to-noise ratio (threshold: 50, archived: 20)"`
+   5. Record `"patterns_archived": 20` and `"archive_path": ".oh-my-beads/history/learnings/critical-patterns-archive.md"` for Phase 6 (otherwise `"patterns_archived": 0, "archive_path": null`).
 
 5. **Phase 5: Skill Promotion**
 
@@ -338,8 +301,7 @@ Return the table in your handback `Facts:` field and end with `HANDBACK: Scout D
    {cwd}/.oh-my-beads/skills/<slug>.md
    ```
 
-   The skill file MUST use the same format as the Learner skill
-   (see `skill-template.md` of the learner skill; Master passes its absolute path to whoever writes the file):
+   The skill file MUST use the same format as the Learner skill (inline template below):
 
    ```yaml
    ---
@@ -386,31 +348,35 @@ Return the table in your handback `Facts:` field and end with `HANDBACK: Scout D
    ```
 
 6. **Phase 6: Update Session State**
-   Update `session.json`:
+   Update `<S>/session.json` (via `state-bridge.cjs write`):
    ```json
    {
      "compounding_complete": true,
      "learnings_file": "history/learnings/YYYYMMDD-<slug>.md",
      "critical_promotions": N,
+     "patterns_archived": 0,
+     "archive_path": null,
      "skills_promoted": M
    }
    ```
+   (When Step 4.2 pruned `critical-patterns.md`, set `"patterns_archived": 20` and `"archive_path": ".oh-my-beads/history/learnings/critical-patterns-archive.md"`.)
 
    Report to Master:
    ```
    Compounding complete.
    - Learnings: .oh-my-beads/history/learnings/YYYYMMDD-<slug>.md
    - Critical promotions: N findings added to critical-patterns.md
+   - Patterns archived: K (archive: .oh-my-beads/history/learnings/critical-patterns-archive.md, if K > 0)
    - Skills promoted: M learned skill files created in .oh-my-beads/skills/
    - Total accumulated learnings: <count of files in history/learnings/>
    ```
 </Steps>
 
 <Tool_Usage>
-- **Read, Glob, Grep** — Gather artifacts from feature history
-- **Agent** — Master spawns 4 parallel analysts (`oh-my-beads:explorer`, `MODE: analysis`: pattern/decision/failure/exit-audit)
-- **Write** — Learnings file, critical-patterns.md, and promoted skill files (.oh-my-beads/skills/*.md)
-- **Bash** — Git log for commit history
+- **Read, Glob, Grep** — Gather artifacts from feature history, `.oh-my-beads/history/debug-notes.md`, and `<S>` (`sessions/{session_id}/`)
+- **Agent** — Master spawns 0 analysts on Clean Fast Wrap-Up, or 1 consolidated analyst (`oh-my-beads:explorer`, `model="sonnet"`, `MODE: analysis`, passing `STATE_DIR: <S>`; optional 2-analyst split only if `>= 3` phases AND `>= 10` beads)
+- **Write** — Learnings file, `critical-patterns.md`, `critical-patterns-archive.md`, and promoted skill files (`.oh-my-beads/skills/*.md`)
+- **Bash** — `git log`, `br list --label learnings-candidate --json`, and `state-bridge.cjs`
 - **NEVER:** Edit source code, reserve, claim, done, spawn the Supervisor
 </Tool_Usage>
 
@@ -443,14 +409,14 @@ Cannot be promoted to a skill — no error messages, no file paths, no actionabl
 </Escalation_And_Stop_Conditions>
 
 <Final_Checklist>
-- [ ] All feature artifacts read (CONTEXT.md, plan.md, state files)
-- [ ] 4 analysis agents completed (patterns, decisions, failures, exit-audit)
+- [ ] All feature artifacts read (`CONTEXT.md`, `plan.md`, `debug-notes.md`, `learnings-candidate` beads, and `<S>` under `sessions/{session_id}/`)
+- [ ] Phase 2 completed via Clean Fast Wrap-Up (0 spawns) or 1 consolidated analyst (patterns, decisions, failures, exit-audit) with `STATE_DIR: <S>` passed (or optional 2-analyst split if `>= 3` phases AND `>= 10` beads)
 - [ ] Learnings file written with YAML frontmatter, domain tags and `anti_patterns:`
-- [ ] Critical findings promoted to critical-patterns.md (if any)
-- [ ] critical-patterns.md pruned if >50 entries (oldest 20 archived to critical-patterns-archive.md)
-- [ ] Skill promotion: qualifying learnings promoted to .oh-my-beads/skills/ (HARD-GATE quality gates applied)
+- [ ] Critical findings promoted to `critical-patterns.md` (if any)
+- [ ] `critical-patterns.md` pruned AFTER Phase 4 appends if >50 entries (oldest 20 archived to `critical-patterns-archive.md`)
+- [ ] Skill promotion: qualifying learnings promoted to `.oh-my-beads/skills/` (HARD-GATE quality gates applied)
 - [ ] Learnings written before feature close (HARD-GATE)
-- [ ] Session state updated (including skills_promoted count)
+- [ ] Session state updated (including `skills_promoted`, `patterns_archived`, and `archive_path`)
 - [ ] Report sent to Master
 </Final_Checklist>
 

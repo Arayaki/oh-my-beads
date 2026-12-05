@@ -56,7 +56,7 @@ Peers: Engineer | Architect | Reviewer | Scout | TestEngineer | TestcaseAuthor  
 
 - **File tools.** In an active Mr.Beads session a Peer's `Write`, `Edit`, `MultiEdit` and `NotebookEdit` are denied (`STATE-OWNER`) on `OMB_HOME`, `~/.claude`, `CLAUDE_PLUGIN_ROOT`, `<cwd>/.claude/settings*.json` and `<cwd>/.mcp.json`, by real path (a symlink does not help). Before, only the project state root was denied. Limit: with `claude --plugin-dir <this repo>` the plugin root is the repo, so a Peer cannot edit `scripts/` in that mode.
 - **PowerShell.** A Peer's `PowerShell` call is denied without parsing (the Bash tokenizer cannot read it). Master gets a warning. Nothing changes outside an active Mr.Beads session (a Mr.Fast executor keeps `PowerShell`). The tool does not exist on Linux, so this is tested with simulated hook input only.
-- **git.** For git a Peer may set only allowlisted keys (`user.name`, `user.email`, `color.*`, `core.quotepath` and a few yes/no keys); a key that names a program (`core.pager`, `core.editor`, `credential.helper`, `GIT_PAGER`, `EDITOR`) takes one bare program name; every `!` alias must end in a known read command. A key outside the allowlist is denied even with a harmless value (`http.sslVerify=false`, `core.hooksPath=hooks`).
+- **git.** For git a Peer may set only allowlisted keys (`user.name`, `user.email`, `color.*`, `core.quotepath` and a few yes/no keys); a key that names a program (`core.pager`, `core.editor`, `credential.helper`, `GIT_PAGER`, `EDITOR`) takes one bare program name (pagers also allow safe display flags such as `less -R` / `less -FRX`); every `!` alias must end in a known read command. A key outside the allowlist is denied even with a harmless value (`http.sslVerify=false`, `core.hooksPath=hooks`).
 - **state-bridge.** `state-bridge.cjs write --data` lists the keys it dropped (`mode`, `active`) in `ignored` (PR-07 behaviour, now visible).
 - **Keyword.** `skip ahead|right|directly|over|straight to omb ...` is a request for `omb`. `skip omb` still negates.
 - **Boundary.** The Bash guard is a blocklist for an honest model. Closed by boundary, not fixed: `GIT_DIR`, `git -C`, `--git-dir`, a `.git/config` or `~/.gitconfig` written by a file tool or by a program the Peer runs, `PATH`, `GIT_EXEC_PATH`, a name or path built at run time (`at now < $PWD/f`, `exec <$PWD/f; sh`), `cat f | sh`, the Bash-side lexical `.beads` symlink, and any program the Peer writes and then runs. Only an OS sandbox closes them; `enforce.fence: on` does for the `.beads` and state-root writes (next paragraph).
@@ -121,9 +121,9 @@ Any Peer may also return `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED`. `e
 
 The hook enforces only that a plan exists and its seats returned. The Supervisor lists deviations as facts. `Seats: none` is accepted for any risk when `Reason` is non-empty; the 20-character and R0-only rules are Master's, and the Supervisor reports a skip that breaks them. While no `msg()` has ever been seen the done gate is blind and only warns (fact `gate-blind`), so a session that never sends a message has no done gate for the main thread; a subagent is still denied.
 
-**Supervisor.** It is never spawned by Master. Three mechanisms: hook checkpoints (facts in `reviews/<id>.json` and `supervisor/<n>.facts.json`), a detached headless `claude -p --agent oh-my-beads:supervisor` run (at every `[ROUND-CLOSE]` by default, at the 3 gates when `gate` is in `supervisor.at`), and the user-run skill `/oh-my-beads:supervise`. The report is `.oh-my-beads/history/<feature>/supervisor-<n>.md`: facts, findings (P1-P3), open questions, no verdicts. Master shows the report path at the next gate and answers every P1 item.
+**Supervisor.** It is never spawned by Master. Three mechanisms: hook checkpoints (facts in `reviews/<id>.json` and `supervisor/<n>.facts.json`), a hybrid round-close audit (`scripts/supervisor-audit.mjs` runs at `$0` before `preflight()` on clean `[ROUND-CLOSE]` rounds under default `supervisor.mode: "hybrid"` and escalates to a detached headless `claude -p --agent oh-my-beads:supervisor` on any anomaly, at the 3 gates when `gate` is in `supervisor.at`, or unconditionally when `supervisor.mode` is `"always"`), and the user-run skill `/oh-my-beads:supervise`. The report is `.oh-my-beads/history/<feature>/supervisor-<n>.md`: facts, findings (P1-P3), open questions, no verdicts. Master shows the report path at the next gate and answers every P1 item.
 
-Config in `~/.oh-my-beads/config.json`: `supervisor.at` (default `["round"]`; `[]` turns it off), `supervisor.timeoutSec` (180), `supervisor.maxBudgetUsd` (1), `supervisor.bin` (`claude`), `models.supervisor` (`opus`), `enforce.doneGate` (`deny|warn|off`), `enforce.masterScope` (`deny|warn|off`, default `warn`), `enforce.fence` (`off|on`, default `off`), `review.skipMaxFiles` (1).
+Config in `~/.oh-my-beads/config.json`: `profile` (`"balanced"|"max"|"economy"`, default `"balanced"`), `supervisor.at` (default `["round"]`; `[]` turns it off), `supervisor.mode` (`"hybrid"|"always"|"deterministic"`, default `"hybrid"`), `supervisor.timeoutSec` (180), `supervisor.maxBudgetUsd` (1), `supervisor.bin` (`claude`), `models.supervisor` (`sonnet` in `balanced`/`economy`, `opus` in `max`), `enforce.doneGate` (`deny|warn|off`), `enforce.masterScope` (`deny|warn|off`, default `warn`), `enforce.fence` (`off|on`, default `off`), `review.skipMaxFiles` (1).
 
 ### Mr.Fast Flow (tiered)
 
@@ -511,18 +511,18 @@ Agent definitions live in `agents/*.md`. Each file defines the agent's role, mod
 
 | Agent | Agent File | Skill | Writes Code? | beads_village Tools | Model (alias) | Effort / maxTurns |
 |-------|-----------|-------|-------------|-------------------|-------|-------------------|
-| **Master** (Lead) | `agents/master.md` | `oh-my-beads:master` | NO | init, add, ls, show, done, assign, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox | opus | high / — |
+| **Master** (Lead) | `agents/master.md` | `oh-my-beads:master` | NO | init, add, ls, show, done, assign, update, reclaim, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox | opus | high / — |
 | **Scout** | `agents/scout.md` | `oh-my-beads:scout` | NO | (none) | opus | high / 40 |
 | **Fast Scout** | `agents/fast-scout.md` | `oh-my-beads:fast-scout` | NO | (none) | sonnet | medium / 20 |
 | **Architect** | `agents/architect.md` | `oh-my-beads:architect` | NO | (none; proposes beads, Master `add()`s) | opus | high / 60 |
 | **Worker** | `agents/worker.md` | `oh-my-beads:worker` | YES | init, ls (ready), claim, show, reserve, release, msg | sonnet | medium / 100 |
-| **Reviewer** | `agents/reviewer.md` | `oh-my-beads:reviewer` | NO | ls (validate mode), show, search, msg | sonnet | medium / 40 |
+| **Reviewer** | `agents/reviewer.md` | `oh-my-beads:reviewer` | NO | ls (validate mode), show, search, msg (review mode) | sonnet | medium / 40 |
 | **Explorer** | `agents/explorer.md` | — | NO | (none) | haiku | low / 25 |
 | **Executor** | `agents/executor.md` | — | YES | reserve, release | sonnet | medium / 80 |
-| **Verifier** | `agents/verifier.md` | — | NO | (none) | sonnet | medium / 30 |
+| **Verifier** | `agents/verifier.md` | — | NO | show, msg (review mode) | sonnet | medium / 30 |
 | **Code Reviewer** | `agents/code-reviewer.md` | — | NO | (none) | opus | high / 40 |
-| **Security Reviewer** | `agents/security-reviewer.md` | — | NO | (none) | sonnet | medium / 40 |
-| **Test Engineer** | `agents/test-engineer.md` | — | Test files only | (none) | sonnet | medium / 60 |
+| **Security Reviewer** | `agents/security-reviewer.md` | — | NO | show, msg (review mode) | sonnet | medium / 40 |
+| **Test Engineer** | `agents/test-engineer.md` | — | Test files only | init, ls (ready), claim, show, reserve, release, msg, inbox | sonnet | medium / 60 |
 | **Supervisor** | `agents/supervisor.md` | `oh-my-beads:supervise` (user-run) | NO (report file only) | (none; `msg`, `inbox` only in the user-run skill) | opus | high / 25 |
 
 **Spawning and enforcement (Claude Code subagent docs, https://code.claude.com/docs/en/sub-agents.md):**
@@ -884,34 +884,37 @@ The compounding skill (Phase 7) can auto-promote qualifying learnings into skill
 
 ### Configurable Agent Models
 
-Users can override which model each agent role uses via `~/.oh-my-beads/config.json`:
+Users can select a model profile (`"balanced"` default, `"max"`, or `"economy"`) and/or override individual roles via `~/.oh-my-beads/config.json`:
 
 ```json
 {
+  "profile": "balanced",
   "models": {
-    "master": "opus",
-    "scout": "opus",
-    "fast-scout": "sonnet",
+    "master": "sonnet",
+    "scout": "sonnet",
+    "fast-scout": "haiku",
     "architect": "opus",
     "worker": "sonnet",
     "reviewer": "sonnet",
     "explorer": "haiku",
     "executor": "sonnet",
     "verifier": "sonnet",
-    "code-reviewer": "opus",
+    "code-reviewer": "sonnet",
     "security-reviewer": "sonnet",
     "test-engineer": "sonnet",
-    "supervisor": "opus"
+    "supervisor": "sonnet"
   },
-  "supervisor": { "at": ["round"], "timeoutSec": 180, "maxBudgetUsd": 1, "bin": "claude" },
-  "enforce": { "doneGate": "deny", "masterScope": "warn" },
+  "supervisor": { "at": ["round"], "mode": "hybrid", "timeoutSec": 180, "maxBudgetUsd": 1, "bin": "claude" },
+  "enforce": { "doneGate": "deny", "masterScope": "warn", "fence": "off" },
   "review": { "skipMaxFiles": 1 }
 }
 ```
 
-- Module: `scripts/config.mjs` — exports `loadConfig()`, `getModelForRole(role)`, `getSupervisorConfig()`, `getEnforceConfig()`, `DEFAULT_MODELS`
+- Module: `scripts/config.mjs` — exports `loadConfig(host?)`, `getModelForRole(role, hostOrOpts?)`, `getSupervisorConfig(host?)`, `getEnforceConfig(host?)`, `MODEL_PROFILES`, `DEFAULT_PROFILE`, `DEFAULT_MODELS`
+- Profiles: `balanced` (default — `opus` on `architect` planning and `R3` `code-reviewer`; `sonnet` on `architect` decomposition/testcases/lite and most roles; `haiku` on `explorer`, `fast-scout`, and `trivial` `executor`), `max` (`opus` on `master`, `scout`, `architect`, `code-reviewer`, `supervisor`; no downgrades), `economy` (`sonnet` ceiling with `haiku` on `explorer`, `fast-scout`, and `trivial` `executor`; no `opus` escalations)
+- 4-tier resolution in `getModelForRole(role, { host, mode, risk })`: (1) explicit user `models[role]` in `config.json`, (2) profile mode/risk rule, (3) `MODEL_PROFILES[profile][role]`, (4) fallback `"sonnet"`
 - Values must be model aliases (`opus`, `sonnet`, `haiku`): the Agent tool `model` parameter does not accept full model IDs. Agent frontmatter uses the same aliases
-- Missing config returns defaults; invalid JSON returns defaults
+- Missing config returns defaults; invalid/unreadable JSON fails closed (`enforce.fence: "on"`, `doneGate: "deny"`)
 - Each agent .md file documents that its model can be overridden via config
 
 ### External Context Skill

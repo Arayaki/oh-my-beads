@@ -15,7 +15,7 @@ Master Orchestrator for the strict 7-phase workflow.
 </Purpose>
 
 <Use_When>
-- User says "oh-my-beads", "omb", "mr.beads", "mrbeads", or invokes `/oh-my-beads:using-oh-my-beads`
+- User explicitly invokes `/oh-my-beads:using-oh-my-beads` to bootstrap or resume a Mr.Beads session (note: keyword triggers like `omb`, `oh-my-beads`, `mr.beads`, `mrbeads` route directly via `keyword-detector` to `oh-my-beads:master`, which runs the minimal `status()` pre-flight and directory creation in Phase 0)
 - User wants to start the full Mr.Beads workflow (7-phase, multi-agent orchestration)
 - User wants to resume a previous Mr.Beads session
 - User has a non-trivial feature request that benefits from structured decomposition
@@ -76,15 +76,17 @@ is refused unless Master recorded `ACCEPT` for a frozen candidate. Mr.Fast is un
    ```
 
 4. **Initialize Session State**
-   Write the session state with `state-bridge.cjs` (`active` is set only with `--active`, not inside `--data`):
+   Write the session state with `state-bridge.cjs` (`active` is set with `--active`; `--allow-mode` is required so `"mode": "mr.beads"` is persisted and all Mr.Beads gates are active; start at `--phase bootstrap` so Master Phase 0 does not move backward):
    ```
-   node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_1_exploration --active true --session-id <id> --data '<json below>'
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase bootstrap --active true --allow-mode --session-id <id> --data '<json below>'
    ```
    `--data`:
    ```json
    {
+     "mode": "mr.beads",
      "feature_slug": "<slug-from-request>",
      "team_name": "oh-my-beads",
+     "current_phase_number": 1,
      "execution_mode": null,
      "beads_created": 0,
      "beads_closed": 0,
@@ -153,9 +155,12 @@ Why bad: Trivial fix. Oh-My-Beads is overkill — just fix it directly.
 | `oh-my-beads:master` | All | 7-phase state machine |
 | `oh-my-beads:scout` | 1 | Socratic requirements |
 | `oh-my-beads:fast-scout` | Mr.Fast | Rapid analysis |
-| `oh-my-beads:architect` | 2-4 | Planning, decomposition |
-| `oh-my-beads:worker` | 6 | Implementation |
-| `oh-my-beads:reviewer` | 5, 7 | Validation, code review |
+| `oh-my-beads:architect` | 2, 3 | Planning, decomposition |
+| `oh-my-beads:validating` | 4 | Pre-execution validation & Gate 3 |
+| `oh-my-beads:worker` | 5 | Implementation |
+| `oh-my-beads:swarming` | 5 | Parallel Worker orchestration |
+| `oh-my-beads:reviewer` | 4, 6, 6.5 | Validation, per-bead & full review |
+| `oh-my-beads:compounding` | 7 | Summary learnings & skill promotion |
 | `oh-my-beads:supervise` | Any | User-run Supervisor report (second terminal) |
 | `oh-my-beads:cancel` | Any | Session cancellation (also stops a running Supervisor) |
 | `oh-my-beads:doctor` | Any | Workspace diagnostics |

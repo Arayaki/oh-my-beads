@@ -17,13 +17,20 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    )
    ```
 
-   The Architect returns the proposed beads (title, description with `Risk:` and `Disposition:` lines, priority, tags, deps),
+   The Architect returns the proposed beads (title, full execution-ready description with `Locked Design Decision`, `File Scope`, `Invariants & Guardrails`, `Impacted Tests & Fixtures`, `Acceptance Criteria`, `Verify Commands`, `Risk:`, and `Disposition:`, priority, tags, deps),
    `Beads-Proposed` and `Is-Final-Phase`. Peers never call `add`: **Master creates each bead** with
-   `mcp__beads-village__add(...)`, keeping the `Risk:` and `Disposition:` lines in the description. Master may raise a
+   `mcp__beads-village__add(...)`, passing the **entire** execution-ready description verbatim (never compress it into a 1-line summary — Workers read `show(id)` cold) and keeping the trailing `Risk:` and `Disposition:` lines. Master may raise a
    `Risk`; lowering one needs a `Downgrade-Reason` later in the `[REVIEW-PLAN]`.
+   When Phase 4 fresh-eyes bead review flags any `P1` gaps, update the live bead directly with
+   `mcp__beads-village__update(id="<id>", desc="...")` before Gate 3 so Workers always read the polished spec from `show(id)`.
 
    For a bead tagged `testcases`, also spawn the Architect with `DISPOSITION: TestcaseAuthor`, `MODE: testcases`, `BEAD: <id>`
-   (output `.oh-my-beads/plans/testcases-<id>.md`).
+   (output `.oh-my-beads/plans/testcases-<id>.md`). Once `.oh-my-beads/plans/testcases-<id>.md` is written and verified,
+   Master closes the `TestcaseAuthor` bead via the R0 skip path so Phase 5 Workers never claim it (Architect cannot `claim` or `done`):
+   1. Call `reclaim()` if needed for `beads-village@2.x` ownership (Master never `claim()`s code beads).
+   2. Send `[REVIEW-PLAN] <id>` with `Round: 1`, `Bead-Risk: R0`, `Risk: R0`, `Seats: none`, and a `Reason` of at least 20 characters (e.g. `testcases: spec written to testcases-<id>.md, no source files changed`).
+   3. Send `[ACCEPT] <id>` bound to the frozen candidate (`Seats-Returned: SKIPPED`).
+   4. Call `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")`.
 
    Store the `Is-Final-Phase` flag in session.json for the loop-back check after Phase 6.
 

@@ -3,7 +3,7 @@ name: verifier
 description: Reviewer disposition (verification seat) — runs build, tests and checks on a frozen candidate or phase, lists every command with its exit code. Returns APPROVE or FINDINGS. READ-ONLY, cannot spawn, never accepts.
 model: sonnet
 # Model can be overridden via ~/.oh-my-beads/config.json → models.verifier
-disallowedTools: Write, Edit, Agent
+disallowedTools: Write, Edit, MultiEdit, NotebookEdit, Agent
 effort: medium
 maxTurns: 30
 color: yellow
@@ -43,9 +43,9 @@ or `FINDINGS`; you do not accept work, create beads or spawn agents.
 <Tool_Usage>
 - Read, Glob, Grep: inspect code and find patterns
 - Bash: run tsc --noEmit, tests, linters (read-only verification)
-- mcp__beads-village__show, msg: read the bead, send the seat message
+- mcp__beads-village__show, msg: read the bead; send the seat message (`MODE: review` only)
 - NEVER: Write, Edit, Agent, add, assign, reserve, release, claim, done
-- Verdict message: send `[APPROVE] <id>` or `[FINDINGS] <id>` with the beads-village msg tool, `mcp__plugin_oh-my-beads_beads-village__msg` for a plugin install or `mcp__beads-village__msg` for a project `.mcp.json`. Never send a verdict with SendMessage: the hook does not count it.
+- Verdict message (`MODE: review` per-bead seats only): send `[APPROVE] <id>` or `[FINDINGS] <id>` with the beads-village msg tool, `mcp__plugin_oh-my-beads_beads-village__msg` for a plugin install or `mcp__beads-village__msg` for a project `.mcp.json`. Never send a verdict with SendMessage: the hook does not count it. In `MODE: batch` (Phase 6 batch verification), do NOT send a per-bead `msg` verdict — report via the handback block only.
 </Tool_Usage>
 
 <Output_Format>
