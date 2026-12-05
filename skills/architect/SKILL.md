@@ -55,12 +55,14 @@ inform later ones.
 ## Planning Mode (Phase 2)
 
 1. **Load** CONTEXT.md + handoff from Phase 1
-2. **Apply Learnings Retrieval Protocol** (`learnings-retrieval-protocol.md` of the compounding skill; Master passes its absolute path in the spawn prompt as `LEARNINGS-PROTOCOL:`)
-   - Read `.oh-my-beads/history/learnings/critical-patterns.md` (if exists)
-   - Extract domain keywords from CONTEXT.md decisions and feature name
-   - Grep `.oh-my-beads/history/learnings/` for matching tags
-   - Score and read strong matches; skip weak matches
-   - Note findings for inclusion in the draft plan
+2. **Apply Learnings (`LEARNINGS_CONTEXT` dedup):**
+   - If the spawn prompt includes `LEARNINGS_CONTEXT` (and it does NOT say `unloaded`), consume the injected `LEARNINGS_CONTEXT` directly — do **NOT** re-read or re-grep `.oh-my-beads/history/learnings/`.
+   - Only when `LEARNINGS_CONTEXT` explicitly says `unloaded` (or is absent), run the Learnings Retrieval Protocol (`learnings-retrieval-protocol.md` of the compounding skill; Master passes its absolute path in the spawn prompt as `LEARNINGS-PROTOCOL:`):
+     - Read `.oh-my-beads/history/learnings/critical-patterns.md` (if exists)
+     - Extract domain keywords from CONTEXT.md decisions and feature name
+     - Grep `.oh-my-beads/history/learnings/` for matching tags
+     - Score and read strong matches; skip weak matches
+   - Note relevant learnings in the draft plan's `Institutional Learnings Applied` section.
 3. **Research** from the Explorer findings Master supplies:
 
    <HARD-GATE>
@@ -113,7 +115,7 @@ AI-slop flags.
    Sizing: max 5 files, max 5 criteria per story.
    For every major decision, record its `Strongest-Counterargument` and `Reversal-Conditions`
    (what evidence would make you change it) in the plan, using the template.
-5. **Draft the plan** with `${CLAUDE_SKILL_DIR}/references/approach-template.md`. Do NOT write `.oh-my-beads/plans/plan.md` (or `.oh-my-beads/plan.md`): the plan is unapproved until Gate 2. Return the full plan text in your final message, above the handback block:
+5. **Draft the plan (and size-capped single-pass Phase-1 beads)** with `${CLAUDE_SKILL_DIR}/references/approach-template.md`. Do NOT write `.oh-my-beads/plans/plan.md` (or `.oh-my-beads/plan.md`) and do NOT call `add()`: the plan is unapproved until Gate 2. Return the full plan text in your final message, above the handback block:
    ```markdown
    # Implementation Plan — <Feature>
    ## Context Reference
@@ -126,9 +128,17 @@ AI-slop flags.
    ## Verification Strategy
    ## Scope Boundary Check
    ```
-6. **Report:** the draft plan, then `Plan complete. Stories: <N>. Files: <N>.` and the handback block (see "Handback").
-   Master writes `plan.md` after the user approves; in `planning-revision` mode revise the plan
-   against the user's feedback and return the revised draft the same way.
+   - **Single-Pass Phase-1 Cap (`<= 5` beads AND `<= 10` files):**
+     - When Phase 1 fits within **`<= 5` beads AND `<= 10` files**, include **Phase-1 execution-ready bead proposals** directly below the draft plan using the full 9-section Decomposition Mode schema (conflict-checked, acyclic deps, trailing `Risk:` and `Disposition:`), and emit `Beads-Proposed: <n>` and `Is-Final-Phase: true|false` in the handback block.
+     - When Phase 1 exceeds `5` beads OR `10` files, omit bead proposals and emit the architecture draft + Story Map + `Phase-1-Beads: deferred` (in the report and handback) so Phase 3 (`MODE: decomposition`, `sonnet`) slices Phase 1 without output truncation or compression.
+6. **Synchronized `MODE: planning-revision`:**
+   - When spawned with `MODE: planning-revision`, read BOTH `## Original Plan` AND `## Original Phase-1 Bead Proposals` (when present) plus `## User Feedback`.
+   - Address all feedback points, mark changed sections with `[REVISED]`, and keep the revised plan and Phase-1 bead proposals strictly synchronized (preventing stale beads after a Gate 2 `Revise`):
+     - If the revised Phase 1 fits within `<= 5` beads AND `<= 10` files, return both the revised plan and revised Phase-1 execution-ready bead proposals with updated `Beads-Proposed: <n>` and `Is-Final-Phase: true|false`.
+     - If the revised Phase 1 exceeds `5` beads OR `10` files, return the revised plan + Story Map + `Phase-1-Beads: deferred`.
+   - Do NOT write `.oh-my-beads/plans/plan.md` or call `add()` in `MODE: planning-revision`.
+7. **Report:** the draft plan (plus Phase-1 bead proposals when within the cap, or `Phase-1-Beads: deferred`), then `Plan complete. Stories: <N>. Files: <N>.` and the handback block (see "Handback").
+   Master writes `plan.md` after the user approves (and creates any approved Phase-1 beads via `init()` + `add()`).
 
 ## Decomposition Mode (Phase 3) — Phase-at-a-Time
 
@@ -324,7 +334,7 @@ Risks: <list or none>
 Dependencies: <list or none>
 ```
 
-Decomposition mode adds two lines: `Beads-Proposed: <count>` and `Is-Final-Phase: true|false`.
+Decomposition mode (and single-pass `MODE: planning` / `MODE: planning-revision` when Phase 1 is `<= 5` beads and `<= 10` files) adds two lines: `Beads-Proposed: <count>` and `Is-Final-Phase: true|false`. When Phase 1 exceeds `5` beads or `10` files in `MODE: planning` / `MODE: planning-revision`, add `Phase-1-Beads: deferred` instead.
 
 Testcases mode:
 ```
@@ -423,7 +433,9 @@ Why bad: Scope inflation — user didn't ask for refactoring. Remove from plan.
 - [ ] Dependencies are real (not artificial serialization)
 - [ ] AI-slop check passed (no scope inflation, premature abstraction, or over-validation)
 - [ ] Draft plan returned in the final message (plan.md NOT written by the Architect; Master persists it after Gate 2)
-- [ ] Learnings retrieval protocol executed (critical-patterns.md + domain grep)
+- [ ] Phase-1 bead proposals included (full 9-section schema + `Beads-Proposed` + `Is-Final-Phase`) when `<= 5` beads and `<= 10` files, OR `Phase-1-Beads: deferred` emitted when larger
+- [ ] In `MODE: planning-revision`, `## Original Plan` and `## Original Phase-1 Bead Proposals` revised in sync
+- [ ] `LEARNINGS_CONTEXT` consumed directly (or `LEARNINGS-PROTOCOL` executed if `unloaded`)
 - [ ] Every major decision has `Strongest-Counterargument` and `Reversal-Conditions`
 - [ ] Handback block at the end of the message
 

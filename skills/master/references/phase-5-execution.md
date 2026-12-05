@@ -6,7 +6,10 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    ```
    Loop until all beads for current phase are closed:
      1. mcp__beads-village__ls(status="ready") → pick first
-     2. Write worker prompt to .oh-my-beads/plans/worker-{bead-id}.md
+     2. Write thin-delta recovery & context file `.oh-my-beads/plans/worker-{bead-id}.md` BEFORE spawning:
+        - `Bead ID`, `Title`, `Risk`, `Disposition`, `Reserved Paths`
+        - `Canonical Spec`: `Run show(<bead-id>)` — do NOT paste the full 9-section bead description verbatim into `worker-{bead-id}.md` (`show(<bead-id>)` holds the canonical persisted spec in `.beads/`).
+        - `Phase-Local Deltas / Newly Discovered Gotchas`: only invariants, interface adjustments, or pinned test findings learned from earlier beads in the same phase (or `none`).
      3. Route by the bead's `Disposition:` field and keep the spawned agent ID:
         - `Disposition: Engineer` (default) → spawn Worker:
           Agent(description="Worker: <bead-id>", subagent_type="oh-my-beads:worker",
@@ -24,7 +27,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
      8. Replacement / post-checkpoint Peer (bead is already `in_progress`, e.g., after `[CHECKPOINT] <bead-id>` + `HANDBACK: Engineer BLOCKED`, or when resuming by ID is unavailable):
         Spawn a fresh `oh-my-beads:worker` (or `oh-my-beads:test-engineer` with `DISPOSITION: TestEngineer` for `Disposition: TestEngineer` beads) with BOTH `BEAD: <bead-id>` AND `MODE: resume` (plus `.oh-my-beads/plans/worker-<bead-id>.md` and the checkpoint/findings) so it skips `claim()` and calls `show(<bead-id>)` + `reserve()` directly:
         Agent(description="Worker (resume): <bead-id>", subagent_type="oh-my-beads:worker",
-              prompt="DISPOSITION: Engineer\nFEATURE: <slug>\nBEAD: <bead-id>\nMODE: resume\n\nRead .oh-my-beads/plans/worker-<bead-id>.md. Bead is already in_progress; skip claim() and call show(<bead-id>) + reserve() directly.\n<checkpoint state or findings>",
+              prompt="DISPOSITION: Engineer\nFEATURE: <slug>\nBEAD: <bead-id>\nMODE: resume\n\nRead .oh-my-beads/plans/worker-<bead-id>.md for phase-local deltas/gotchas. Bead is already in_progress; skip claim() and call show(<bead-id>) (canonical bead spec) + reserve() directly.\n<checkpoint state or findings>",
               model="sonnet")
    ```
    A Worker `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED` is answered by Master: fix the premise, spawn the missing
@@ -38,7 +41,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    ```
    Skill: oh-my-beads:swarming
    ```
-   Even in parallel mode, write `worker-{bead-id}.md` for each bead before Workers claim them.
-   `worker-{bead-id}.md` supplements (never strips or replaces) the live bead description from `show(id)`, and carries any newly discovered invariants, pinned tests, or verify commands learned from earlier beads in the same phase.
+   Even in parallel mode, write thin-delta `worker-{bead-id}.md` for each bead before Workers claim them (`Bead ID`, `Title`, `Risk`, `Disposition`, `Reserved Paths`, `Canonical Spec: Run show(<bead-id>)`, and `Phase-Local Deltas / Newly Discovered Gotchas` or `none`).
+   Do NOT paste the full 9-section bead description verbatim into `worker-{bead-id}.md`; it supplements (never strips or replaces) the canonical live bead description from `show(id)` and carries only recovery metadata plus newly discovered invariants, interface adjustments, or pinned test findings learned from earlier beads in the same phase.
 
    See the `oh-my-beads:swarming` skill for full protocol and reference files.

@@ -344,16 +344,94 @@ test("B7: skills/agents say the Architect returns the draft and Master writes pl
   assertContains(read("skills/master/SKILL.md"), "After approval write `.oh-my-beads/plans/plan.md`", "SKILL.md persists after approval");
 });
 
-// ---------------------------------------------------------------- B5: one question per AskUserQuestion call
+test("V3-02: single-pass Architect (<=5 beads / <=10 files cap), planning-revision sync, Phase 3 sonnet & LEARNINGS_CONTEXT dedup", () => {
+  const p2 = read("skills/master/references/phase-2-planning.md");
+  assertContains(p2, "<= 5` beads", "phase-2-planning <= 5 beads cap");
+  assertContains(p2, "<= 10` files", "phase-2-planning <= 10 files cap");
+  assertContains(p2, "Phase-1-Beads: deferred", "phase-2-planning deferred fallback");
+  assertContains(p2, "<= 15`-line `AskUserQuestion`", "phase-2-planning compact GATE 2");
+  assertContains(p2, "mcp__beads-village__init", "phase-2-planning post-GATE 2 init");
+  assertContains(p2, "mcp__beads-village__add", "phase-2-planning post-GATE 2 add");
 
-test("B5: master SKILL.md and the phase-1 references forbid batching AskUserQuestion", () => {
+  const rev = read("skills/master/references/plan-revision.md");
+  assertContains(rev, "Original Phase-1 Bead Proposals", "plan-revision carries Phase-1 bead proposals");
+  assertContains(rev, "Beads-Proposed", "plan-revision synchronized Beads-Proposed");
+  assertContains(rev, "Is-Final-Phase", "plan-revision synchronized Is-Final-Phase");
+  assertContains(rev, "Phase-1-Beads: deferred", "plan-revision deferred fallback");
+
+  const p3 = read("skills/master/references/phase-3-decomposition.md");
+  assertContains(p3, 'model="sonnet"', "phase-3-decomposition uses sonnet");
+  assert(!/model="opus"/.test(p3), "phase-3-decomposition must not hardcode model=opus");
+  assertContains(p3, "Phase-1-Beads: deferred", "phase-3-decomposition deferred trigger");
+  assertContains(p3, "Phase `k >= 2`", "phase-3-decomposition Phase k >= 2 trigger");
+
+  for (const [label, doc] of [
+    ["skills/architect/SKILL.md", read("skills/architect/SKILL.md")],
+    ["agents/architect.md", read("agents/architect.md")],
+  ]) {
+    assertContains(doc, "<= 5` beads", `${label} <= 5 beads cap`);
+    assertContains(doc, "<= 10` files", `${label} <= 10 files cap`);
+    assertContains(doc, "Phase-1-Beads: deferred", `${label} deferred fallback`);
+    assertContains(doc, "Original Phase-1 Bead Proposals", `${label} planning-revision sync`);
+    assertContains(doc, "LEARNINGS_CONTEXT", `${label} LEARNINGS_CONTEXT dedup`);
+    assertContains(doc, "unloaded", `${label} unloaded fallback`);
+  }
+});
+
+test("V3-03: post-GATE 2 Phase 4 validation, conditional GATE 3 <phase>, and deterministic DAG mode", () => {
+  const val = read("skills/validating/SKILL.md");
+  const p4 = read("skills/master/references/phase-4-validation.md");
   const master = read("skills/master/SKILL.md");
-  assert(/ONE question per AskUserQuestion call, never batched/.test(master), "master SKILL.md HARD-GATE");
-  assert(/<HARD-GATE>\s*\*\*ONE question per AskUserQuestion call/.test(master), "inside a HARD-GATE block");
-  assertContains(read("skills/master/references/phase1-qa-loop.md"), "One question per AskUserQuestion call. Never batch.", "qa loop");
-  assertContains(read("skills/master/references/phase-1-requirements.md"), "One question per AskUserQuestion call", "phase-1 reference");
-  assertContains(read("skills/scout/SKILL.md"), "one question per AskUserQuestion call, never batched", "scout skill");
-  assert(!/up to 4 questions|batch(?:es)? of (?:2|3|4) questions/i.test(master), "no batching advice");
+  const swarm = read("skills/swarming/SKILL.md");
+
+  for (const [label, doc] of [
+    ["validating/SKILL.md", val],
+    ["phase-4-validation.md", p4],
+  ]) {
+    assertContains(doc, "bead-reviewer", `${label} runs bead-reviewer on Complex runs`);
+    assertContains(doc, "P1 Patterns 1–8", `${label} enforces P1 Patterns 1-8`);
+    assertContains(doc, "graph()", `${label} runs graph()`);
+    assertContains(doc, "bv_insights()", `${label} runs bv_insights()`);
+    assertContains(doc, "GATE 3 <phase>", `${label} names GATE 3 <phase>`);
+    assertContains(doc, "Auto-proceed to Phase 5", `${label} documents clean Phase-1 auto-proceed`);
+    assertContains(doc, "Phase `k >= 2`", `${label} triggers GATE 3 on Phase k >= 2`);
+    assertContains(doc, "Supervisor P1 > 0", `${label} triggers GATE 3 on Supervisor P1 > 0`);
+    assertContains(doc, "`split`/`merge`/`spike`", `${label} triggers GATE 3 on structural bead changes`);
+    assertContains(doc, "`deferred`", `${label} triggers GATE 3 on deferred Phase-1 beads`);
+    assertContains(doc, "`>= 3` total beads AND `>= 2` ready beads with `0` overlapping reserved file paths", `${label} deterministic DAG Parallel threshold`);
+  }
+
+  assertContains(swarm, "`>= 3` total beads AND `>= 2` ready beads with `0` overlapping reserved file paths", "swarming/SKILL.md aligned DAG Parallel threshold");
+  assertContains(master, "HITL Gate 3 (conditional)", "master SKILL.md conditional Gate 3");
+  assertContains(master, "`GATE 3 <phase>`", "master SKILL.md preserves GATE 3 <phase>");
+  assertContains(master, "NEVER decompose tasks", "master SKILL.md preserves NEVER decompose tasks HARD-GATE");
+  assertContains(master, "`>= 3` total beads AND `>= 2` ready disjoint", "master SKILL.md deterministic DAG mode");
+  assert(master.split("\n").length <= 365, `master SKILL.md <= 365 lines (got ${master.split("\n").length})`);
+});
+
+// ---------------------------------------------------------------- B5: Smart Batched Q&A (Depends-On)
+
+test("B5: master SKILL.md, phase-1 references, and scout SKILL.md enforce Smart Batched Q&A with Depends-On", () => {
+  const master = read("skills/master/SKILL.md");
+  const qaLoop = read("skills/master/references/phase1-qa-loop.md");
+  const phase1 = read("skills/master/references/phase-1-requirements.md");
+  const scout = read("skills/scout/SKILL.md");
+
+  assert(/<HARD-GATE>\s*\*\*Smart Batched Q&A \(`Depends-On`\):\*\*/.test(master), "master SKILL.md Smart Batched Q&A inside HARD-GATE");
+  assert(/2[–-]4`?\s+independent \(`Depends-On: none`\)/.test(master), "master SKILL.md batches 2-4 independent questions");
+  assert(/Depends-On: Q<k>/.test(master) && /sequentially/.test(master), "master SKILL.md serializes dependent questions");
+
+  for (const [label, doc] of [
+    ["phase1-qa-loop.md", qaLoop],
+    ["phase-1-requirements.md", phase1],
+    ["scout/SKILL.md", scout],
+  ]) {
+    assertContains(doc, "Depends-On: none", `${label} names Depends-On: none`);
+    assert(/Smart Batch/i.test(doc), `${label} references Smart Batching`);
+    assert(/2[–-]4/.test(doc), `${label} specifies 2-4 independent batch size`);
+    assert(!/never batch(?:ed)?/i.test(doc), `${label} has no stale never-batch rule`);
+  }
+  assert(!/never batch(?:ed)?/i.test(master), "master SKILL.md has no stale never-batch rule");
 });
 
 // ---------------------------------------------------------------- B8: doctor checks bv

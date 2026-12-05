@@ -18,7 +18,7 @@ faster path; large or critical features get deep verification with extended spik
 
 <Use_When>
 - Invoked by Master at Phase 4 (after decomposition, before execution). Every spawn below is made by Master from this skill's text, in Master's context. The plan-checker and the bead-reviewer are Reviewer Peers (`DISPOSITION: Reviewer`, `MODE: validate`); they cannot spawn or call `add()`.
-- All beads for the current phase have been created by Master from the Architect's proposal (Phase 3)
+- All beads for the current phase have been created by Master (single-pass after `GATE 2` approval for Phase 1 when `<= 5` beads and `<= 10` files, or from the Architect's Phase 3 decomposition on `deferred` / Phase `k >= 2`)
 - Plan is persisted at `.oh-my-beads/plans/plan.md`
 </Use_When>
 
@@ -28,11 +28,21 @@ faster path; large or critical features get deep verification with extended spik
 </Do_Not_Use_When>
 
 <HARD-GATE>
-**Validation is a mandatory pre-execution gate. NEVER skip it.** Every feature —
-regardless of size, complexity, or user request — must pass through this validation
-before any Worker is spawned. The approval gate (Stage 5, `GATE 3`) is blocking: no execution
-without explicit user approval. If a user asks to skip validation, explain that it
-is a non-negotiable quality gate and proceed with the appropriate depth level instead.
+**Post-`GATE 2` validation is mandatory on ALL Complex runs. NEVER skip it.** Every Complex
+feature — regardless of size, complexity, or user request — must run Phase 4 validation
+(`bead-reviewer` enforcing `P1 Patterns 1–8` in parallel with `graph()` + `bv_insights()`)
+after `GATE 2` plan persistence and bead creation, before any Worker is spawned. If a user
+asks to skip validation, explain that it is a non-negotiable quality gate and proceed with
+the appropriate depth level instead.
+
+**Stage 5 (`GATE 3 <phase>`) is conditional and blocking whenever triggered:**
+- **Auto-proceed to Phase 5** on Phase 1 when ALL 4 hold: (a) Phase-1 beads were already
+  approved at `GATE 2`, (b) `bead-reviewer` passed with `0` structural bead changes
+  (`split`/`merge`/`spike`), (c) `graph()` has `0` cycles, and (d) `0` prior-round Supervisor `P1`.
+- **Trigger `GATE 3 <phase>`** (blocking — no execution without explicit user approval) whenever
+  ANY of these 4 holds: (a) entering Phase `k >= 2` of a multi-phase plan, OR (b) prior round
+  had `Supervisor P1 > 0`, OR (c) Phase 4 `bead-reviewer` required structural bead changes
+  (`split`/`merge`/`spike`), OR (d) Phase-1 beads were `deferred` to Phase 3 (`> 5` beads / `> 10` files).
 </HARD-GATE>
 
 ## Depth Configuration
@@ -301,14 +311,40 @@ If any answer is "no" or "not sure", route back:
 - Risk gaps → add spikes or descope
 - Bead clarity → update bead descriptions
 
-## Stage 5: Final Approval Gate
+## Stage 5: Deterministic DAG Mode & Conditional Approval Gate (`GATE 3 <phase>`)
 
 <HARD-GATE>
-**This gate is mandatory and blocking (HITL Gate 3).** No execution begins without
-explicit user approval at this gate. Present the structured summary and wait for
-the user's decision. Do NOT auto-approve, do NOT skip this gate, do NOT proceed
-on timeout.
+**`GATE 3 <phase>` is conditional and blocking whenever triggered.**
+- **Trigger `GATE 3 <phase>`** whenever ANY of the following 4 conditions holds:
+  1. Entering **Phase `k >= 2`** of a multi-phase plan, OR
+  2. Prior round had **`Supervisor P1 > 0`**, OR
+  3. Phase 4 `bead-reviewer` required **structural bead changes** (`split`/`merge`/`spike`), OR
+  4. Phase-1 beads were **`deferred`** to Phase 3 (`> 5` beads / `> 10` files).
+  When triggered, present the structured summary and wait for the user's explicit decision.
+  Do NOT auto-approve, do NOT skip, do NOT proceed on timeout.
+- **Auto-proceed to Phase 5** on Phase 1 ONLY when ALL 4 hold: (a) Phase-1 beads were already
+  approved at `GATE 2` (single-pass), (b) `bead-reviewer` passed with `0` structural bead
+  changes (`split`/`merge`/`spike`), (c) `graph()` has `0` cycles, and (d) `0` prior-round
+  Supervisor `P1`.
 </HARD-GATE>
+
+### Deterministic DAG Execution Mode Selection
+
+Compute the recommended execution mode deterministically from the validated bead graph:
+- Auto-recommend **`Parallel (Swarming)`** ONLY when **`>= 3` total beads AND `>= 2` ready beads with `0` overlapping reserved file paths** (aligned with `oh-my-beads:swarming`).
+- Otherwise, auto-recommend **`Sequential`**.
+- The recommended mode is pre-selected at `GATE 2` (for clean Phase-1 auto-proceed) or at `GATE 3 <phase>` (when triggered), always with a user override option.
+
+### Clean Phase-1 Auto-Proceed Path (when none of the 4 `GATE 3 <phase>` triggers fired)
+
+1. Emit the concise validation summary in assistant markdown (depth, `bead-reviewer` `P1=0` with `0` structural changes, `graph()` `0` cycles, and the selected execution mode).
+2. Transition `session.json` directly to `phase_5_execution` via `state-bridge.cjs`:
+   ```
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_5_execution --session-id <id> --data '{"validation_passed":true,"validation_depth":"<light|standard|deep>","execution_mode":"<sequential|parallel>","gate_3_skipped":true,"stories_count":N,"beads_count":N}'
+   ```
+3. Handoff: `Validation complete (depth: <level>; clean Phase-1 auto-proceed). Proceed to Master Phase 5 execution (<sequential|parallel>).`
+
+### Triggered `GATE 3 <phase>` Path (when any of the 4 trigger conditions holds)
 
 Present structured summary to user:
 
@@ -317,6 +353,8 @@ VALIDATION COMPLETE — APPROVAL REQUIRED BEFORE EXECUTION
 
 Validation Depth: <light|standard|deep>
 Bead Count: <N> (threshold: < 5 beads → light path)
+Gate 3 Trigger: <Phase k >= 2 | Supervisor P1 > 0 | structural bead changes (split/merge/spike) | deferred Phase-1 beads>
+Recommended Execution Mode: <Parallel (Swarming) (>= 3 total beads & >= 2 ready disjoint) | Sequential>
 
 Plan Summary:
 - Feature: <name>
@@ -332,7 +370,7 @@ Spike Results: <skipped (light) | N items checked | no HIGH-risk items>
 Polishing Results:
 - Graph issues fixed: <N> (`graph()` + `bv_insights()`)
 - Duplicates removed: <N>
-- Fresh-eyes review (`bead-reviewer`, P1 Patterns 1–8): <N P1 fixed>
+- Fresh-eyes review (`bead-reviewer`, P1 Patterns 1–8): <N P1 fixed; structural changes: none | split/merge/spike>
 
 Exit-State Readiness:
 - Key questions verified: <2 or 4>
@@ -340,7 +378,7 @@ Exit-State Readiness:
 Unresolved concerns:
 - <none | list>
 
-Choose execution mode:
+Execution mode (pre-selected from DAG; override allowed):
 ```
 
 Before presenting Gate 3, transition session.json to `gate_3_pending`:
@@ -349,8 +387,8 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase 
 ```
 
 ```
-AskUserQuestion: "GATE 3 <phase>\nAll beads validated. Choose execution mode."
-Options: [Sequential (safer, one at a time), Parallel (faster, concurrent workers)]
+AskUserQuestion: "GATE 3 <phase>\nAll beads validated. Recommended mode: <Sequential|Parallel>. Approve or override mode?"
+Options: [<Recommended mode> (Recommended), <Other mode> (Override), Reject / revise]
 ```
 
 The first line of the question is exactly `GATE 3 <phase>` (`<phase>` is the phase number, so each phase gets its own
@@ -415,7 +453,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase 
 - **mcp__beads-village__update** — Refine bead descriptions, priorities, or metadata during polishing (via Master)
 - **mcp__beads-village__reclaim, done** — Close duplicate, spike, or superseded Phase 3 beads (via Master). Under `beads-village@2.x`, call `reclaim()` if needed for ownership on a Master-closed R0 non-code bead; then record an R0 plan (`[REVIEW-PLAN] <id>` with `Seats: none` and a `Reason` of at least 20 characters), `[ACCEPT] <id>` (`Seats-Returned: SKIPPED`), and `done(id="<id>", msg="ACCEPT <candidate>")`
 - **Read, Glob, Grep** — Read plan, CONTEXT.md, bead content
-- **AskUserQuestion** — Gate 3 approval (HARD-GATE: mandatory)
+- **AskUserQuestion** — Conditional `GATE 3 <phase>` approval (HARD-GATE: mandatory & blocking when triggered)
 - **NEVER:** Write/Edit source code, reserve, release, or `claim()` implementation/code beads (use `reclaim()` only when needed for Master-closed R0 non-code beads)
 </Tool_Usage>
 
@@ -427,7 +465,7 @@ Stop and self-correct if you catch yourself doing any of these:
 - **Skipping validation** — even for small features, run the light path (HARD-GATE)
 - **Ignoring depth level** — running all 8 dimensions for a 3-bead feature wastes context
 - **Exceeding 65% context** — stop and handoff, do not try to finish
-- **Auto-approving Gate 3** — the approval gate is blocking; wait for user
+- **Auto-approving a triggered Gate 3** — whenever any of the 4 `GATE 3 <phase>` trigger conditions holds, the gate is blocking; wait for user
 - **Running spikes on light depth** — light skips spikes entirely
 - **Skipping fresh-eyes on standard** — standard requires all 6 polishing rounds
 - **Continuing after max iterations** — if structural verification fails at the limit, escalate
@@ -436,10 +474,11 @@ Stop and self-correct if you catch yourself doing any of these:
 
 <Examples>
 <Good>
-Feature has 3 beads and passed Gate 2 with 0 revision cycles. Master uses streamlined light depth:
+Feature has 3 beads approved at Gate 2 with 0 revision cycles. Master uses streamlined light depth:
 skips redundant plan-checker, skips spikes, and runs single-pass bead-reviewer (P1 Patterns 1–8)
-in parallel with graph() + bv_insights() plus dedup. All P1=0. Presents approval gate.
-Why good: Appropriate depth for small, unrevised feature. Fast validation without wasting a redundant plan-checker spawn.
+in parallel with graph() + bv_insights() plus dedup. All P1=0, 0 structural changes, 0 cycles,
+0 prior-round Supervisor P1. Auto-proceeds to Phase 5 using deterministic DAG mode.
+Why good: Appropriate depth for small, unrevised feature. Fast validation without wasting a redundant plan-checker spawn or an unnecessary Gate 3 prompt.
 </Good>
 
 <Good>
@@ -483,7 +522,8 @@ Why bad: 65% is the hard ceiling. Stop and handoff immediately.
 - [ ] Polishing completed at appropriate depth (`bead-reviewer` P1 Patterns 1–8 in parallel with `graph()`/`bv_insights()` on light)
 - [ ] Fresh-eyes review (`bead-reviewer`) completed with 0 P1 flags remaining
 - [ ] Exit-state readiness confirmed
-- [ ] User approval obtained at Gate 3 (HARD-GATE: mandatory, blocking)
+- [ ] Deterministic DAG execution mode computed (`>= 3` total beads AND `>= 2` ready beads with `0` overlapping reserved file paths → Parallel; else Sequential)
+- [ ] Stage 5 `GATE 3 <phase>` either auto-proceeded (clean `GATE 2`-approved Phase 1 with `0` structural changes, `0` cycles, `0` Supervisor P1) or explicitly approved by user when triggered
 - [ ] Session state updated with execution mode and validation depth
 - [ ] Context budget never exceeded 65% (or handoff written if it did)
 </Final_Checklist>

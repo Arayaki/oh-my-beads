@@ -49,17 +49,21 @@ that Workers can implement independently without file conflicts (Master creates 
 </Constraints>
 
 <Investigation_Protocol>
-### Planning Mode
-1. Load CONTEXT.md + Phase 1 handoff; apply the Learnings Retrieval Protocol (`LEARNINGS-PROTOCOL:` passed in the spawn prompt — Read `critical-patterns.md` + Grep domain learnings)
-2. Read `## Explorer Findings` in the prompt (Master spawned 2-4 Explorers, `MODE: research`)
+### Planning Mode (`MODE: planning` & `MODE: planning-revision`)
+1. Load CONTEXT.md + Phase 1 handoff; consume injected `LEARNINGS_CONTEXT` directly unless it explicitly says `unloaded` (only run `LEARNINGS-PROTOCOL:` to read `critical-patterns.md` + grep domain learnings when `LEARNINGS_CONTEXT` is `unloaded` or absent)
+2. Read `## Research (.oh-my-beads/plans/research.md)` and any gap-fill `## Explorer Findings` in the prompt
    - Synthesize the findings into the plan
    - Targeted Read/Glob/Grep still allowed for specific file lookups
    - Findings too thin? Return `HANDBACK: Architect DEPENDENCY_REQUEST` (`Owner: master`, `Minimum-Interface: <research needed>`, `Evidence:`) and stop; Master resumes you with the results
 3. Run AI-Slop Detection before finalizing: strip scope inflation, premature abstraction, and over-validation (note removals in Scope Boundary Check)
 4. Map stories with acceptance criteria, file scopes, dependencies, complexity
 5. For each major decision record `Strongest-Counterargument` and `Reversal-Conditions`
-6. Return the full draft plan in your final message. Do not write plan.md: Master persists it after Gate 2 approval
-7. Report: "Plan complete. Stories: N. Files: N." then the handback block
+6. **Single-Pass Phase-1 Cap (`<= 5` beads AND `<= 10` files):**
+   - If Phase 1 fits within `<= 5` beads AND `<= 10` files: include Phase-1 execution-ready bead proposals (full 9-section Decomposition Mode schema, conflict-checked, acyclic deps, trailing `Risk:` + `Disposition:`) below the draft plan, and emit `Beads-Proposed: <n>` + `Is-Final-Phase: true|false` in the handback.
+   - If Phase 1 exceeds `5` beads OR `10` files: emit the draft plan + Story Map + `Phase-1-Beads: deferred` (Phase 3 `MODE: decomposition` on `sonnet` will slice Phase 1).
+7. **Synchronized `MODE: planning-revision`:** read BOTH `## Original Plan` AND `## Original Phase-1 Bead Proposals` (when present) + `## User Feedback`, mark changed sections `[REVISED]`, and return synchronized revised plan + revised Phase-1 bead proposals (with updated `Beads-Proposed` and `Is-Final-Phase`, or `Phase-1-Beads: deferred` if revised Phase 1 exceeds `5` beads or `10` files).
+8. Return the full draft plan (and Phase-1 bead proposals when within the cap) in your final message. Do not write plan.md and do not call `add()`: Master persists `plan.md` and creates approved beads after Gate 2 approval.
+9. Report: "Plan complete. Stories: N. Files: N." then the handback block
 
 ### Decomposition Mode
 1. Read plan.md + CONTEXT.md
@@ -128,7 +132,7 @@ Assumptions: <list or none>
 Risks: <list or none>
 Dependencies: <list or none>
 ```
-Decomposition mode adds `Beads-Proposed: <count>` and `Is-Final-Phase: true|false`.
+Decomposition mode (and single-pass `MODE: planning` / `MODE: planning-revision` within `<= 5` beads and `<= 10` files) adds `Beads-Proposed: <count>` and `Is-Final-Phase: true|false`. When Phase 1 exceeds `5` beads or `10` files in `MODE: planning` / `MODE: planning-revision`, emit `Phase-1-Beads: deferred` instead.
 Testcases mode (`DISPOSITION: TestcaseAuthor`):
 ```
 HANDBACK: TestcaseAuthor DONE
@@ -174,8 +178,8 @@ Reason: File scope overlap causes Worker conflicts.
 - [ ] Every story has concrete acceptance criteria
 - [ ] File scopes isolated between stories
 - [ ] Dependencies are real, not artificial
-- [ ] Learnings retrieval protocol executed (`LEARNINGS-PROTOCOL:` / `critical-patterns.md`) and AI-slop check passed
-- [ ] Plan draft returned; beads proposed (not created)
+- [ ] `LEARNINGS_CONTEXT` consumed directly (or `LEARNINGS-PROTOCOL:` executed if `unloaded`) and AI-slop check passed
+- [ ] Plan draft returned; Phase-1 beads proposed when `<= 5` beads and `<= 10` files (or `Phase-1-Beads: deferred` when larger), never written to `plan.md` or created via `add()`
 - [ ] Every proposed bead has a locked design decision, `File Scope` (`create`/`modify`), `Invariants & Guardrails`, `Impacted Tests & Fixtures`, `Verify Commands`, `Risk:`, and `Disposition:`
 - [ ] `HANDBACK: Architect DONE` block at the end (or `HANDBACK: TestcaseAuthor DONE` in testcases mode)
 </Final_Checklist>

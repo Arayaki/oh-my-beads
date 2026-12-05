@@ -22,15 +22,15 @@ the swarm moving. It never implements beads directly.
 </Purpose>
 
 <Use_When>
-- User chose "Parallel" at Gate 3 (Phase 4 validation)
+- Execution mode is "Parallel" — either auto-selected by the deterministic DAG rule (`>= 3` total beads AND `>= 2` ready beads with `0` overlapping reserved file paths) or chosen/overridden by the user at `GATE 2` / `GATE 3 <phase>`
 - All beads are validated and approved for execution
-- Multiple independent beads exist that can run concurrently
+- `>= 3` total beads exist AND `>= 2` ready beads have `0` overlapping reserved file paths
 </Use_When>
 
 <Do_Not_Use_When>
-- User chose "Sequential" — use the standard Master Phase 5 sequential loop instead
-- Only 1-2 beads exist (sequential is simpler and sufficient)
-- Beads form a strict chain with no parallelism opportunity
+- Execution mode is "Sequential" (auto-selected when `< 3` total beads OR `< 2` ready disjoint beads, or chosen by the user) — use the standard Master Phase 5 sequential loop instead
+- Only 1-2 beads exist (`< 3` total beads; sequential is simpler and sufficient)
+- Fewer than 2 ready beads have `0` overlapping reserved file paths (e.g., strict chain or overlapping file scopes with no parallelism opportunity)
 </Do_Not_Use_When>
 
 <Why_This_Exists>
@@ -392,15 +392,17 @@ Swarm-wide broadcasts (no thread):
 
 ## Sequential vs. Parallel Decision Matrix
 
+**Deterministic DAG auto-selection rule:** Auto-recommend **Parallel (Swarming)** ONLY when **`>= 3` total beads AND `>= 2` ready beads with `0` overlapping reserved file paths**; otherwise auto-recommend **Sequential** (pre-selected at `GATE 2` or `GATE 3 <phase>` with user override).
+
 | Condition | Recommendation |
 |-----------|---------------|
-| All beads form a strict chain | Sequential |
-| 1-2 beads total | Sequential |
-| 3+ independent beads | Parallel (swarming) |
-| High file overlap between beads | Parallel with shared locks + regions |
+| All beads form a strict chain (`< 2` ready disjoint) | Sequential |
+| 1-2 beads total (`< 3` total beads) | Sequential |
+| `>= 3` total beads AND `>= 2` ready beads with `0` overlapping reserved file paths | Parallel (swarming) (auto-recommended) |
+| High file overlap between beads | Parallel with shared locks + regions (user override) |
 | Feature is time-sensitive | Parallel (faster) |
 | Single story with tight coupling | Sequential |
-| Multiple stories with independent scope | Parallel |
+| Multiple stories with independent scope (`>= 3` total, `>= 2` ready disjoint) | Parallel |
 
 ## Worker Pool Sizing
 

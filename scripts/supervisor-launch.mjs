@@ -207,7 +207,7 @@ export function classifyReport(cwd, rel, n) {
 // --- Facts file (2.1 mechanism 2, 4.4) ---
 
 const RISK_RANK = { R0: 0, R1: 1, R2: 2, R3: 3 };
-const SEAT_MIN = { R0: [], R1: ["reviewer"], R2: ["reviewer", "verifier"], R3: ["reviewer", "verifier", "security-reviewer"] };
+const SEAT_MIN = { R0: [], R1: ["reviewer"], R2: ["reviewer"], R3: ["reviewer", "verifier", "security-reviewer"] };
 
 /** Advisory facts of 4.4: computed, never denied. */
 export function riskFacts(rec, skipMaxFiles) {

@@ -3,7 +3,7 @@ name: compounding
 description: >-
   Capture learnings from completed features to make future work faster.
   Invoke after Phase 6 review completes and all beads are closed. Uses a 2-tier fast-path:
-  Clean Fast Wrap-Up (0 analysts) for small clean runs, or 1 consolidated read-only analyst
+  Clean Fast Wrap-Up (0 analysts) for clean runs (any bead count), or 1 consolidated read-only analyst
   (patterns/decisions/failures/exit-audit), synthesizes into
   .oh-my-beads/history/learnings/YYYYMMDD-[slug].md, promotes critical items to
   critical-patterns.md. Trigger: Phase 7 of Master workflow, or manual invocation.
@@ -38,7 +38,7 @@ every cycle.
 
 <Execution_Policy>
 - Complete all phases in order
-- Phase 2 uses a 2-tier fast-path: Clean Fast Wrap-Up (0 analyst subagents on clean runs with `<= 3` beads) or 1 consolidated read-only analyst (`oh-my-beads:explorer`, haiku-class and read-only, run with `model="sonnet"`, `MODE: analysis`; optional 2-analyst split only if `>= 3` phases AND `>= 10` beads). `executor` is a Mr.Fast Engineer with write tools and is not used here.
+- Phase 2 uses a 2-tier fast-path: Clean Fast Wrap-Up (0 analyst subagents on clean runs with `P1=0`, `retries=0`, `debug_notes=0`, regardless of bead count) or 1 consolidated read-only analyst (`oh-my-beads:explorer`, haiku-class and read-only, run with `model="sonnet"`, `MODE: analysis`; optional 2-analyst split only if `>= 3` phases AND `>= 10` beads). `executor` is a Mr.Fast Engineer with write tools and is not used here.
 - Only the orchestrator (Master) writes the final learnings file — analysts are read-only and return their tables in the handback
 - Be specific — "test more carefully" is worthless; name the file, the function, the scenario
 - Do NOT fabricate findings — if the feature ran smoothly, write that
@@ -94,23 +94,23 @@ If ANY gate fails, do NOT create the skill file. Log the skip reason and move on
    Choose the analysis tier from Phase 1 session metrics (never spawn 4 separate analysts):
 
    **Tier 1 — Clean Fast Wrap-Up (0 analyst subagents):**
-   Use when ALL of the following hold:
+   Use whenever ALL of the following hold — **regardless of bead count** (no bead-count cap):
    - `0` P1 findings across the session
    - `0` Worker `CHANGES_REQUESTED` retries
    - `0` debug notes (no entries for this feature in `.oh-my-beads/history/debug-notes.md` and no `learnings-candidate` beads)
-   - `<= 3` beads completed
+   - No multi-phase (`>= 2` phases) architectural pivots occurred
 
    When Tier 1 applies:
    - Spawn **0** analyst subagents.
-   - Master writes `.oh-my-beads/history/learnings/YYYYMMDD-<slug>.md` (noting the clean run + key decisions from `CONTEXT.md` / `plan.md`) and `WRAP-UP.md` directly.
+   - Master writes `.oh-my-beads/history/learnings/YYYYMMDD-<slug>.md` (recording the clean run + key locked decisions from `CONTEXT.md` / `plan.md`) and `WRAP-UP.md` directly.
    - Proceed directly to Phase 3 (triage/frontmatter), Phase 4 (critical promotion check), Phase 5 (skill promotion check), and Phase 6 (session state update). Both `<HARD-GATE>` blocks still apply — the learnings file is ALWAYS written.
 
    **Tier 2 — Consolidated Single Analyst (1 subagent):**
-   Use when ANY of the following hold:
+   Use whenever ANY of the following hold:
    - `>= 1` P1 finding
    - `>= 1` Worker `CHANGES_REQUESTED` retry
    - `>= 1` debug note or `learnings-candidate` bead
-   - `> 3` beads completed
+   - Multi-phase run (`>= 2` phases) where architectural pivots occurred
 
    Master spawns **1** `oh-my-beads:explorer` (`model="sonnet"`, `MODE: analysis`) covering all four categories (**Patterns**, **Decisions**, **Failures**, **Exit-State Audit**) in a single structured `HANDBACK: Scout DONE` pass. The analyst is read-only (no temp files; do NOT have the analyst write the final learnings file). Pass `DISPOSITION: Scout`, `FEATURE: <slug>`, `MODE: analysis`, `STATE_DIR: <S>` (where `<S>` is the resolved `~/.oh-my-beads/projects/{hash}/sessions/{session_id}` path), any `learnings-candidate` bead summaries from Phase 1, and point to `.oh-my-beads/history/debug-notes.md` (if present).
 

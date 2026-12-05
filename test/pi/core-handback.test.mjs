@@ -838,3 +838,63 @@ test("OPT-08: subagent-stop records duration_ms from injected host.now() on CC a
   const trackedPi = readJsonFile(join(dirPi, "subagent-tracking.json"));
   assert.equal(trackedPi.agents[0].duration_ms, 12500);
 });
+
+test("V3-04: pure validateHandback() enforces Commands: on R2 reviewer (MODE: review), not on R1", () => {
+  const hbNoCmd = HB_REVIEW_OK;
+  const hbWithCmd = `${HB_REVIEW_OK}\nCommands:\n- npm test => exit 0`;
+
+  const r2Missing = validateHandback(hbNoCmd, "reviewer", "review", { ...BINDING, risk: "R2" });
+  assert.equal(r2Missing.valid, false);
+  assert.ok(
+    r2Missing.problems.some((p) => p.includes('HANDBACK: R2 reviewer needs at least one "Commands:" line "<cmd> => exit <n>".')),
+    `expected R2 reviewer Commands problem, got ${JSON.stringify(r2Missing.problems)}`,
+  );
+
+  const r2Ok = validateHandback(hbWithCmd, "reviewer", "review", { ...BINDING, risk: "R2" });
+  assert.equal(r2Ok.valid, true, JSON.stringify(r2Ok.problems));
+
+  const r1NoCmd = validateHandback(hbNoCmd, "reviewer", "review", { ...BINDING, risk: "R1" });
+  assert.equal(r1NoCmd.valid, true, JSON.stringify(r1NoCmd.problems));
+});
+
+test("V3-04: pi handle() reads reviews/<bead>.json risk for R2 reviewer and records verifier (MODE: batch) into hook-health.json", async () => {
+  const ws = workspace();
+  const stopMs = Date.parse("2026-12-05T01:00:00.000Z");
+  const host = piHostFor(ws, { now: () => stopMs });
+  const dir = piStateDir(ws, host);
+  writeJson(dir, "session.json", { active: true, mode: "mr.beads", feature_slug: "feat-v3" });
+  writeJson(join(dir, "reviews"), "bd-1.json", { bead: "bd-1", risk: "R2", seats: ["reviewer"] });
+
+  const r2Blocked = await handle(piEvent(ws, {
+    agent_id: "rv-r2-1",
+    agent_type: "oh-my-beads:reviewer",
+    last_assistant_message: HB_REVIEW_OK,
+    binding: BINDING,
+    workflow: PI_PEER(ws, { role: "reviewer", peerId: "peer-r2", generation: 1, spawnMode: "review" }),
+  }), host);
+  assert.equal(r2Blocked.account, "pending-correction");
+  assert.ok(r2Blocked.handback.problems.some((p) => p.includes('R2 reviewer needs at least one "Commands:"')));
+
+  const hbBatch = [
+    "Batch verified.",
+    "HANDBACK: Reviewer APPROVE",
+    "Phase-Review: feat-v3 2",
+    "Counts: P1=0 P2=0 P3=0",
+    "Commands:",
+    "- npm test => exit 0",
+  ].join("\n");
+  const bvRes = await handle(piEvent(ws, {
+    agent_id: "ver-batch-2",
+    agent_type: "oh-my-beads:verifier",
+    last_assistant_message: hbBatch,
+    workflow: PI_PEER(ws, { role: "verifier", peerId: "peer-bv-2", generation: 1, spawnMode: "batch" }),
+  }), host);
+  assert.equal(bvRes.account, "stopped");
+  const health = readJsonFile(join(dir, "hook-health.json"));
+  assert.deepEqual(health.batch_verifiers["2"], {
+    result: "APPROVE",
+    commands_ok: true,
+    phase_review: "feat-v3 2",
+    ts: new Date(stopMs).toISOString(),
+  });
+});

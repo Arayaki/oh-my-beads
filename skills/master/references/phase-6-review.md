@@ -12,12 +12,13 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
       `Round` is `1` the first time and `previous + 1` after every `CHANGES_REQUESTED`. The hash arrives as `Candidate frozen: <id> round <n> sha256:...`
       and is stored in `reviews/<id>.json` under the session state dir; `Read` it if the context line is missing.
       For R0 skip the seats: the next step is `[ACCEPT]` with that hash.
-   2. **Spawn the seats** (parallel) with a neutral brief: outcome, candidate, mandate, facts, falsifiable questions.
+   2. **Spawn the seats** (parallel) with a neutral brief. For **prompt-cache prefix stability**, keep the required label header in the first lines, followed immediately by the immutable `## Shared Context` block (identical across parallel seats) **before** seat-specific `## Mandate` and `## Questions`:
       ```
       Agent(description="Review <id>: <seat>", subagent_type="oh-my-beads:<reviewer|verifier|security-reviewer>",
-            prompt="DISPOSITION: Reviewer\nFEATURE: <slug>\nBEAD: <id>\nMODE: review\nCANDIDATE: sha256:<hex>\nROUND: <n>\n\n## Mandate\n<lens>\n\n## Acceptance Criteria\n<bead criteria>\n\n## Facts\n<paths, decisions D#>\n\n## Questions\n<falsifiable questions>",
+            prompt="DISPOSITION: Reviewer\nFEATURE: <slug>\nBEAD: <id>\nMODE: review\nCANDIDATE: sha256:<hex>\nROUND: <n>\n\n## Shared Context\n### Acceptance Criteria\n<bead criteria>\n\n### Facts\n<paths, decisions D#, targeted Verify Commands>\n\n## Mandate\n<lens>\n\n## Questions\n<falsifiable questions>",
             model="sonnet")
       ```
+      For `R2` beads, the sole minimum seat is `reviewer`, which MUST execute the bead's targeted `Verify Commands` and include `<cmd> => exit <n>` in `Commands:`.
       Never name the Worker, never state a verdict you expect, never paste earlier findings into a first-review brief
       (the hook denies `expected verdict`, `should pass`, `should approve`, `prior findings:`).
    3. **Collect** each seat's `[APPROVE] <id>` or `[FINDINGS] <id>` (`inbox(thread="<id>", all=true)`) and its handback.
@@ -55,38 +56,38 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
       Prior approval never carries to a new candidate. After 2 failed retries invoke the debugging skill, then escalate to the user.
       Three consecutive findings of the same class mean investigate the mechanism, not a fourth point fix.
 
-   **Batch verification (after all per-bead rulings of the phase):** read project memory for build commands, then spawn a
-   `verifier` (`MODE: batch`, `PHASE-REVIEW: <slug> <k>`) on the phase candidate (union of the phase's exclusive paths):
+   **Batch verification + Phase 6.5 (after all per-bead rulings of the phase; round risk = highest bead risk of the phase):**
+
+   Read project memory for build commands first:
    ```
    Read ~/.oh-my-beads/projects/{hash}/project-memory.json   # build.test, build.build, build.lint if present
    ```
-   Result is `APPROVE` or `FINDINGS` plus `Commands` (`<cmd> => exit <n>`). On failure, do **not** send `CHANGES_REQUESTED`
-   on already-closed beads: Master creates a P1 fix bead via `add()` (same as Phase 6.5, citing the failing command and
-   responsible closed bead(s)), runs the normal Worker → per-bead review → `done()` cycle, and re-runs `verifier` (`MODE: batch`);
-   max 2 iterations, then escalate to the user. Skip batch verification only if every bead of the phase was R0 and no source changed.
-
-   **Phase 6.5: Conditional Feature-Level Full Review (Master spawns the seats; round risk = highest bead risk of the phase)**
-
-   Phase 6.5 is **conditional** so low-risk phases that already passed per-bead review and Batch Verifier do not pay for redundant specialist spawns:
-
-   - **Skip Phase 6.5 specialist spawns** when ALL beads in the phase are `Risk: R0` or `Risk: R1` AND `< 4` beads touch shared interfaces AND all passed per-bead review + Batch Verifier (no Batch Verifier failure). Master MUST still send `[ROUND-REVIEW] <slug> <k>` so `state-bridge.cjs` and Supervisor facts stay complete:
+   - **On `R0`/`R1` phases (where Phase 6.5 is skipped):** run `Batch Verifier` (`verifier`, `MODE: batch`, `PHASE-REVIEW: <slug> <k>`) alone on the phase candidate (union of the phase's exclusive paths; skip only if every bead of the phase was `R0` and no source changed). If all beads are `R0`/`R1`, `< 4` beads touch shared interfaces, and Batch Verifier passes, skip Phase 6.5 specialist spawns and send `[ROUND-REVIEW] <slug> <k>`:
      ```
      mcp__beads-village__msg(subj="[ROUND-REVIEW] <slug> <k>", to="all",
        body="Seats: none\nMode: skipped-r0-r1\nReason: <non-empty reason, e.g. all R0/R1 passed per-bead review and batch verifier>")
      ```
-   - **Run Phase 6.5** whenever `>= 1` bead is `R2`/`R3` OR `>= 4` beads touch shared interfaces OR Batch Verifier failed (requiring a fix bead). Update session.json to `phase_6_5_full_review` before spawning Phase 6.5 seats (`session-end.mjs` treats this as a critical resumable phase):
+     If `>= 4` beads touch shared interfaces OR Batch Verifier fails, run Phase 6.5 `code-reviewer` (`sonnet`) as shown below.
+   - **On `R2`/`R3` phases (where Phase 6.5 always runs):** immediately after the last bead's `[ACCEPT]`, update `session.json` to `phase_6_5_full_review` (`session-end.mjs` treats this as a critical resumable phase):
      ```
      node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_6_5_full_review --session-id <id>
      ```
+     Then launch **`Batch Verifier` (`verifier`, `MODE: batch`, `PHASE-REVIEW: <slug> <k>`) AND Phase 6.5 `code-reviewer` (`MODE: specialist`, `sonnet` on `R2`, `opus` on `R3`) — plus scoped `security-reviewer` when applicable — in parallel.**
+   - **Batch Verifier failure handling:** `verifier` (`MODE: batch`) returns `APPROVE` or `FINDINGS` plus `Commands` (`<cmd> => exit <n>`). On failure, do **not** send `CHANGES_REQUESTED` on already-closed beads: Master creates a P1 fix bead via `add()` (citing the failing command and responsible closed bead(s)), runs the normal Worker → per-bead review → `done()` cycle, and re-runs `verifier` (`MODE: batch`); max 2 iterations, then escalate to the user.
 
-   | Phase condition | Seats | `code-reviewer` model | `[ROUND-REVIEW]` body |
-   |-----------------|-------|-----------------------|-----------------------|
-   | All `R0` or `R1`, `< 4` beads share interfaces, all passed per-bead + Batch Verifier | none (skip specialist spawns) | — | `Seats: none\nMode: skipped-r0-r1\nReason: <non-empty text>` |
-   | All `R0`/`R1`, but `>= 4` beads share interfaces OR Batch Verifier failed | `code-reviewer` (cross-bead integration + shared contracts), `reviewer` with `MODE: learnings` | `sonnet` | `Seats: code-reviewer,reviewer\nReason: <text>` |
-   | `>= 1` `R2` bead (no `R3`) | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer`, `reviewer` with `MODE: learnings` | `sonnet` | `Seats: code-reviewer,security-reviewer,reviewer\nReason: <text>` |
-   | `>= 1` `R3` bead | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer`, `reviewer` with `MODE: learnings` | `opus` | `Seats: code-reviewer,security-reviewer,reviewer\nReason: <text>` |
+   **Scoped Phase 6.5 `security-reviewer` + `Test & Verification Adequacy` retention:**
+   - Run Phase 6.5 `security-reviewer` (`MODE: specialist`, `Security+Tests`) **when** any `R2` bead touches external boundaries (auth, I/O, network, permissions, user input parsing) OR `>= 2` beads cross an `R3` boundary.
+   - When Phase 6.5 `security-reviewer` is skipped (isolated single-bead `R3` already verified by per-bead `security-reviewer`, or internal-only `R2`), explicitly **fold `Test & Verification Adequacy`** (from `review-agent-prompts.md`) into Phase 6.5 `code-reviewer` so zero test-adequacy coverage is lost.
+   - Do **not** spawn a sequential Phase 6.5 learnings seat — learnings capture belongs solely in Phase 7 compounding.
 
-   When Phase 6.5 runs, scope `code-reviewer` strictly to **cross-bead integration and shared contracts** (`sonnet` on `R2` / `< R3`; `opus` only when `>= 1` `R3` bead is present). Spawn seats with `PHASE-REVIEW: <slug> <k>`, `MODE: specialist` (or `learnings`), the build commands, CONTEXT.md, plan.md and the phase git diff. Specialist prompts live in `review-agent-prompts.md` of the reviewer skill; put `SEAT-INSTRUCTIONS: <absolute path>` in each seat's spawn prompt (path rule in the Spawn Table of SKILL.md).
+   | Phase condition | Parallel launch / Seats | `code-reviewer` model | `[ROUND-REVIEW]` body |
+   |-----------------|-------------------------|-----------------------|-----------------------|
+   | All `R0`/`R1`, `< 4` beads share interfaces, all passed per-bead + Batch Verifier | `Batch Verifier` alone (skip if all `R0` with no source changed); skip Phase 6.5 specialists | — | `Seats: none\nMode: skipped-r0-r1\nReason: <non-empty text>` |
+   | All `R0`/`R1`, `>= 4` beads share interfaces OR Batch Verifier failed | `code-reviewer` (cross-bead integration + shared contracts + folded `Test & Verification Adequacy`) | `sonnet` | `Seats: code-reviewer\nReason: <text>` |
+   | `>= 1` internal-only `R2` bead (no external boundaries) OR single isolated `R3` bead (already per-bead `security-reviewer` verified) | **Parallel:** `Batch Verifier` + `code-reviewer` (cross-bead integration + shared contracts + folded `Test & Verification Adequacy`) | `sonnet` (`R2`) / `opus` (`R3`) | `Seats: code-reviewer\nReason: <text>` |
+   | `>= 1` `R2` bead touching external boundaries (auth, I/O, network, permissions, user input parsing) OR `>= 2` beads crossing an `R3` boundary | **Parallel:** `Batch Verifier` + `code-reviewer` (cross-bead integration + shared contracts) + `security-reviewer` (`Security+Tests`) | `sonnet` (`R2`) / `opus` (`R3`) | `Seats: code-reviewer,security-reviewer\nReason: <text>` |
+
+   When Phase 6.5 runs, scope `code-reviewer` strictly to **cross-bead integration and shared contracts** (`sonnet` on `R2` / `< R3`; `opus` only when `>= 1` `R3` bead is present). Spawn seats with the 5-line label header (`DISPOSITION: Reviewer`, `FEATURE: <slug>`, `MODE: specialist`, `PHASE-REVIEW: <slug> <k>`, `SEAT-INSTRUCTIONS: <absolute path>` — path rule in the Spawn Table of SKILL.md), followed immediately by the **identical `## Shared Context` block** (`CONTEXT.md`, `plan.md`, build commands, phase git diff, completed beads) **before** seat-specific `## Mandate` / checklist for prompt-cache prefix stability. Specialist prompts live in `review-agent-prompts.md` of the reviewer skill.
    Send `[ROUND-REVIEW] <slug> <k>` (`Seats: <list>`, `Reason: <text>`) when done.
 
    **Findings become beads created by Master** (`add`, template `review-bead-template.md` of the reviewer skill):

@@ -41,7 +41,7 @@ party that wrote, and `done()` needs a verdict bound to an exact candidate.
 
 <Execution_Policy>
 - Classify intent FIRST. Route trivial tasks to Mr.Fast, compress simple tasks, run full flow for complex.
-- Follow the 7 phases in strict order. No skipping, no reordering.
+- Follow the 7 phases in strict order (adaptive gates: `GATE 2` mandatory; `GATE 1` and `GATE 3 <phase>` conditional).
 - HITL gates are blocking: pipeline halts until user approves.
 - beads_village is the source of truth for all task state.
 - Sub-agents get isolated context: only what they need.
@@ -98,12 +98,11 @@ Pass the model alias from `getModelForRole(role, { mode, risk })`; the column be
 | 6 | per-bead seats | `reviewer`, `verifier`, `security-reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: review`, `BEAD` |
 | 6 | batch verification | `verifier` | sonnet | `DISPOSITION: Reviewer`, `MODE: batch`, `PHASE-REVIEW` |
 | 6.5 | Code+Architecture | `code-reviewer` | sonnet (R3: opus) | `DISPOSITION: Reviewer`, `MODE: specialist`, `PHASE-REVIEW` |
-| 6.5 | Security+Tests | `security-reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: specialist`, `PHASE-REVIEW` |
-| 6.5 | Learnings Synthesizer | `reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: learnings`, `PHASE-REVIEW` |
+| 6.5 | Security+Tests (scoped) | `security-reviewer` | sonnet | `DISPOSITION: Reviewer`, `MODE: specialist`, `PHASE-REVIEW` |
 | 7 | 1 consolidated compounding analyst | `explorer` | sonnet | `DISPOSITION: Scout`, `MODE: analysis` |
 
 Cross-skill files: a Peer's agent or skill file may name a file of another skill, and a relative path does not resolve in a user project. Master passes the absolute path as a prompt line, built from this skill's directory:
-`SEAT-INSTRUCTIONS: ${CLAUDE_SKILL_DIR}/../reviewer/references/review-agent-prompts.md` in every Phase 6.5 seat prompt (`code-reviewer`, `security-reviewer`, `reviewer` with `MODE: learnings`);
+`SEAT-INSTRUCTIONS: ${CLAUDE_SKILL_DIR}/../reviewer/references/review-agent-prompts.md` in every Phase 6.5 seat prompt (`code-reviewer`, `security-reviewer`);
 `LEARNINGS-PROTOCOL: ${CLAUDE_SKILL_DIR}/../compounding/references/learnings-retrieval-protocol.md` in the Phase 1 `scout` (Exploration Mode) and Phase 2 `architect` prompts.
 
 Every Peer ends with `HANDBACK: <Disposition> <RESULT>` followed by its fields. Peers may also return
@@ -174,17 +173,16 @@ Before starting, read `${CLAUDE_SKILL_DIR}/references/lite-path.md`. Run Lite Ph
    You MUST spawn Peers via the Agent tool. If you find yourself reading source code, STOP and spawn one instead.
    </HARD-GATE>
 
-   Before Phase 1 read `${CLAUDE_SKILL_DIR}/references/phase-1-requirements.md` (Explorers map, Scout explores, Master persists `research.md`,
-   runs Q&A, writes `CONTEXT.md` for `<= 6` decisions or spawns Scout Synthesis for `> 6`). Q&A: `${CLAUDE_SKILL_DIR}/references/phase1-qa-loop.md`.
+   Before Phase 1 read `${CLAUDE_SKILL_DIR}/references/phase-1-requirements.md` (repo-size check `< 100` files skips Explorers; Scout explores, Master persists `research.md`, runs Smart Batched Q&A, writes `CONTEXT.md` for `<= 6` decisions or spawns Scout Synthesis for `> 6`). Q&A: `${CLAUDE_SKILL_DIR}/references/phase1-qa-loop.md`.
 
    <HARD-GATE>
-   **ONE question per AskUserQuestion call, never batched.** The `questions` array holds exactly one entry. Ask the
-   next question only after the user answered the previous one (it may change or drop the rest). This is the Scout's rule
-   ("one question at a time, never batched") and it binds you while you run the Q&A loop.
+   **Smart Batched Q&A (`Depends-On`):** Batch `2–4` independent (`Depends-On: none`) questions into one `AskUserQuestion`
+   call (native multi-entry `questions` array). Ask dependent (`Depends-On: Q<k>`) questions sequentially (1 per call, after
+   `Q<k>` is answered). Skip Q&A completely when Scout returns `0` questions.
    </HARD-GATE>
-   **HITL Gate 1:** first line `GATE 1`; see Gates. Approve to proceed to planning.
+   **HITL Gate 1 (conditional):** Skip standalone `GATE 1` on happy path (`<= 6` user-answered decisions). Fire `GATE 1` (first line `GATE 1`; see Gates) only when `> 6` decisions triggered Scout Synthesis or any `HIGH`-impact decision was `Scout-defaulted`.
 
-   Update session.json via `state-bridge.cjs`: `phase_1_exploration` (on entry) → `gate_1_pending` (before Gate 1) → `phase_2_planning` (after approval).
+   Update session.json via `state-bridge.cjs`: `phase_1_exploration` (on entry) → `gate_1_pending` (only if Gate 1 fires) → `phase_2_planning`.
 
 2. **Phase 2: Planning, Feedback & Plan Persistence**
 
@@ -194,11 +192,11 @@ Before starting, read `${CLAUDE_SKILL_DIR}/references/lite-path.md`. Run Lite Ph
    You MUST spawn an Architect subagent via the Agent tool for complex path planning.
    </HARD-GATE>
 
-   Before Phase 2 read `${CLAUDE_SKILL_DIR}/references/phase-2-planning.md` (Architect spawn, simple-path inline plan, plan persistence).
-   **HITL Gate 2:** first line `GATE 2` (a revision writes `GATE 2 <revision>`, max 3; protocol in
-   `${CLAUDE_SKILL_DIR}/references/plan-revision.md`). After approval write `.oh-my-beads/plans/plan.md` and `.oh-my-beads/plan.md`.
+   Before Phase 2 read `${CLAUDE_SKILL_DIR}/references/phase-2-planning.md` (Architect single-pass plan + Phase-1 beads `<= 5` beads / `<= 10` files, simple-path inline plan, persistence).
+   **HITL Gate 2 (mandatory):** render full architecture plan + Phase-1 bead table in assistant markdown first, then call
+   a compact `<= 15`-line `AskUserQuestion` (first line `GATE 2`, revision `GATE 2 <revision>`, max 3; see `${CLAUDE_SKILL_DIR}/references/plan-revision.md`). After approval write `.oh-my-beads/plans/plan.md` and `.oh-my-beads/plan.md`; if single-pass Phase-1 beads were proposed, `init()` + `add()` them and skip Phase 3 spawn straight to Phase 4.
 
-   Update session.json via `state-bridge.cjs`: `phase_2_planning` → `gate_2_pending` (before Gate 2) → `phase_3_decomposition` (after approval).
+   Update session.json via `state-bridge.cjs`: `phase_2_planning` → `gate_2_pending` (before Gate 2) → `phase_4_validation` (single-pass) or `phase_3_decomposition` (`deferred`).
 
 3. **Phase 3: Team Init & Task Decomposition (Phase-at-a-Time)**
 
@@ -208,17 +206,16 @@ Before starting, read `${CLAUDE_SKILL_DIR}/references/lite-path.md`. Run Lite Ph
    You MUST spawn an Architect subagent via the Agent tool to propose beads.
    </HARD-GATE>
 
-   Before Phase 3 read `${CLAUDE_SKILL_DIR}/references/phase-3-decomposition.md` (`init`, Architect proposes, Master `add()`s each bead
-   with `Risk:` and `Disposition:` lines, `Is-Final-Phase`, graph check).
+   Before Phase 3 read `${CLAUDE_SKILL_DIR}/references/phase-3-decomposition.md` (runs on `Phase-1-Beads: deferred` or Phase `k >= 2`; `init`, Architect `sonnet` proposes, Master `add()`s each bead with `Risk:` and `Disposition:` lines, `Is-Final-Phase`, graph check).
 
    Update session.json: `current_phase: "phase_3_decomposition"` → `current_phase: "phase_4_validation"`
 
 4. **Phase 4: Validation & Approval**
 
-   Before Phase 4 read `${CLAUDE_SKILL_DIR}/references/phase-4-validation.md`. Invoke `oh-my-beads:validating`.
-   **HITL Gate 3:** first line `GATE 3 <phase>`; the user chooses Sequential or Parallel.
+   Before Phase 4 read `${CLAUDE_SKILL_DIR}/references/phase-4-validation.md`. Invoke `oh-my-beads:validating` (always runs `bead-reviewer` P1 Patterns 1–8 in parallel with `graph()` + `bv_insights()` post-`GATE 2`).
+   **HITL Gate 3 (conditional):** auto-proceed to Phase 5 on clean `GATE 2`-approved Phase 1 (`0` structural changes, `0` cycles, `0` Supervisor P1); fire `GATE 3 <phase>` on Phase `k >= 2`, Supervisor `P1 > 0`, structural changes (`split`/`merge`/`spike`), or `deferred` Phase-1 beads. DAG mode: Parallel iff `>= 3` total beads AND `>= 2` ready disjoint, else Sequential (user override).
 
-   Update session.json via `state-bridge.cjs`: `phase_4_validation` → `gate_3_pending` (before Gate 3) → `phase_5_execution` (after approval).
+   Update session.json via `state-bridge.cjs`: `phase_4_validation` → `gate_3_pending` (only if Gate 3 fires) → `phase_5_execution`.
 
 5. **Phase 5: Execution**
 
@@ -266,7 +263,7 @@ Before starting, read `${CLAUDE_SKILL_DIR}/references/lite-path.md`. Run Lite Ph
    |------|--------------|-----------------|------|------------------|
    | R0 | docs, comments, config text, container or epic bead; at most 1 reserved file (`review.skipMaxFiles`); no code behavior | none | yes, with a `Reason` of at least 20 characters (a rule for Master: the hook checks only that `Reason` is not empty, the Supervisor lists a short one) | `[ACCEPT]` with `Seats-Returned: SKIPPED` |
    | R1 | single code bead, no shared interface | `reviewer` | no | `reviewer` returned `APPROVE`, or `FINDINGS` with `P1=0` and each finding ruled |
-   | R2 | 3+ files, shared interface, shared-mode reservation, data format or migration | `reviewer`, `verifier` | no | both seats returned this round, `P1=0`; `verifier` lists at least one `<cmd> => exit <n>` |
+   | R2 | 3+ files, shared interface, shared-mode reservation, data format or migration | `reviewer` | no | `reviewer` returned this round, `P1=0`, and lists targeted `Verify Commands` as `<cmd> => exit <n>` |
    | R3 | auth, secrets, crypto, permissions, external effects, hook or enforcement code | `reviewer`, `verifier`, `security-reviewer` | no | all three returned this round, `P1=0` |
 
    More seats than the minimum need a `Reason`. Lowering the architect's `Risk` needs a `Downgrade-Reason`. The
@@ -297,9 +294,9 @@ Before starting, read `${CLAUDE_SKILL_DIR}/references/lite-path.md`. Run Lite Ph
 <Tool_Usage>
 - **beads_village:** init, ls, show, add, done, assign, update, reclaim, graph, bv_plan, bv_insights, reservations, doctor, msg, inbox
 - **Agent:** Spawn Peers (never the Supervisor), always with `subagent_type="oh-my-beads:<role>"`
-- **AskUserQuestion:** HITL gates (3 mandatory gates), first line `GATE <n>`
+- **AskUserQuestion:** Smart Batched Q&A and adaptive HITL gates (`GATE 2` mandatory; `GATE 1` and `GATE 3 <phase>` conditional), first line `GATE <n>`
 - **Read/Write:** State files you may touch, handoffs, plan files and worker prompt files ONLY (never source code, never `~/.oh-my-beads/projects/`)
-- **Bash:** `state-bridge.cjs` for session.json, `sleep 20` for a gate retry, `br list --json` for closure. Never `br close`.
+- **Bash:** `state-bridge.cjs` for session.json, `git ls-files | wc -l` for metadata-only repo size check, `sleep 20` for a gate retry, `br list --json` for closure. Never `br close`.
 - **SendMessage:** Resume a Worker or a review seat by agent ID
 
 <HARD-GATE>
@@ -333,10 +330,10 @@ See `${CLAUDE_SKILL_DIR}/references/examples.md` for Good/Bad orchestration exam
 - [ ] Phase 0: critical-patterns.md loaded + domain keywords grepped (complex path)
 - [ ] Phase 0: LEARNINGS_CONTEXT built and injected into Scout and Architect prompts
 - [ ] Phase 0: `protocol.md` read if present; `feature_slug` and `slp` written through `state-bridge.cjs`
-- [ ] Phase 1: Explorers spawned by Master; Scout spawned in Exploration Mode (returned questions, no AskUserQuestion)
-- [ ] Phase 1: Master Q&A loop completed (decisions locked as D1, D2...)
+- [ ] Phase 1: Repo-size check (`< 100` skips Explorers, else 1–2 Explorers); Scout spawned in Exploration Mode (tagged `Depends-On`, no AskUserQuestion)
+- [ ] Phase 1: Master Smart Batched Q&A completed (or skipped on `0` questions; decisions locked as D1, D2...)
 - [ ] Phase 1: `research.md` persisted; `CONTEXT.md` written by Master (`<= 6` decisions) or Scout Synthesis `sonnet` (`> 6`)
-- [ ] All 3 HITL gates were presented with first line `GATE <n>` and approved; Supervisor P1 items answered
+- [ ] Adaptive HITL gates (`GATE 2` mandatory; `GATE 1` and `GATE 3 <phase>` when triggered) presented with first line `GATE <n>` and approved; Supervisor P1 items answered
 - [ ] Phase 2: revision_count tracked in session.json (max 3 revisions enforced)
 - [ ] Phase 2: plan persisted to .oh-my-beads/plans/plan.md after Gate 2 approval
 - [ ] Phase 3: Master created beads (with `Risk:` and `Disposition:`) for the current phase only

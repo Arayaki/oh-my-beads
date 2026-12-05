@@ -16,17 +16,14 @@ On every phase transition, update session.json with `node "${CLAUDE_PLUGIN_ROOT}
 ```
 
 Phase state values (session.json `current_phase`):
-- `bootstrap` → `phase_1_exploration` → `gate_1_pending` → `phase_2_planning`
-- → `gate_2_pending` → `phase_3_decomposition` → `phase_4_validation`
-- → `gate_3_pending` → `phase_5_execution` → `phase_6_review`
-- → `phase_6_5_full_review` → (loop back to `phase_3_decomposition` OR `phase_7_summary`)
-- → `complete`
+- **v3 single-phase happy path (1-gate):** `bootstrap` → `phase_1_exploration` → `phase_2_planning` → `gate_2_pending` → `phase_4_validation` → `phase_5_execution` → `phase_6_review` → `phase_6_5_full_review` → `phase_7_summary` → `complete` (standalone `gate_1_pending` fires only when `> 6` decisions trigger Scout Synthesis or a `HIGH`-impact decision is `Scout-defaulted`)
+- **Multi-phase / conditional-gate path:** `bootstrap` → `phase_1_exploration` → (`gate_1_pending` if triggered) → `phase_2_planning` → `gate_2_pending` → `phase_3_decomposition` → `phase_4_validation` → `gate_3_pending` → `phase_5_execution` → `phase_6_review` → `phase_6_5_full_review` → (loop back to `phase_3_decomposition` → `phase_4_validation` → `gate_3_pending` OR `phase_7_summary`) → `complete`
 
 ## Sub-Agent Context Isolation
 
 | Phase | Agent | Context Given |
 |-------|-------|--------------|
-| 1 (map) | Explorer (1-2, spawned by Master) | User request + area to map |
+| 1 (map) | Explorer (1–2, spawned by Master when `>= 100` files or `>= 3` domains) | User request + area to map |
 | 1 (Step 1) | Scout (Exploration) | User request + slug + `## Explorer Findings` + LEARNINGS_CONTEXT |
 | 1 (Step 3) | Scout (Synthesis) | Exploration findings + locked decisions + slug |
 | 2 (research) | Explorer (spawned by Master) | One research area from CONTEXT.md decisions |

@@ -7,10 +7,12 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_1_exploration --session-id <id>
    ```
 
-   Phase 1 pattern: Explorers map → Scout explores → Master persists `research.md` & runs Q&A → Master writes `CONTEXT.md` directly (`<= 6` decisions) or Scout synthesizes (`> 6` decisions). The Scout cannot spawn;
-   Master spawns the Explorers and passes their findings.
+   Phase 1 pattern: Repo-size check (`< 100` skips Explorers, else Explorers map) → Scout explores → Master persists `research.md` & runs Smart Batched Q&A → Master writes `CONTEXT.md` directly (`<= 6` decisions) or Scout synthesizes (`> 6` decisions) → conditional `GATE 1`. The Scout cannot spawn; Master spawns Explorers when needed and passes their findings.
 
-   **Step 0 — Spawn Explorers (1-2, in parallel, haiku):**
+   **Step 0 — Adaptive Discovery Check & Optional Explorers (1–2, in parallel, haiku):**
+   Run a metadata-only repo size check via Bash (`git ls-files | wc -l`) or read the cached count from `project-memory.json`:
+   - **`< 100` source files and single-package repo:** Skip the `Explorer (haiku)` pre-step and spawn `1 Scout (sonnet)` directly in Step 1 (pass `## Explorer Findings\nSkipped (< 100 files, single-package); use targeted Glob/Grep/Read directly.`).
+   - **`>= 100` source files OR `>= 3` distinct domains:** Spawn `1–2 Explorer (haiku)` subagents in parallel to map the codebase:
    ```
    Agent(description="Explorer: map <area>", subagent_type="oh-my-beads:explorer",
          prompt="DISPOSITION: Scout\nFEATURE: <slug>\nMODE: map\n\n## Request\n<request>\n\n## Area\n<area to map>",
@@ -33,7 +35,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    ```
 
    Scout returns: exploration findings (codebase patterns, architecture notes, domain classification)
-   + a prioritized questions list (max 8 questions, each with impact level, context, and options), ending with `HANDBACK: Scout DONE`.
+   + a prioritized questions list (max 8 questions, each with impact level, `Depends-On: none | Q<n>`, context, and options), ending with `HANDBACK: Scout DONE`.
 
    **Parallel Scouts (complex, multi-domain requests):**
    For requests that span multiple distinct domains or areas (e.g., backend API + frontend UI + infrastructure),
@@ -47,9 +49,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    only persists the Peer findings returned in Steps 0–1. Phase 2 passes `.oh-my-beads/plans/research.md` directly to the Architect
    so the codebase is not scanned twice.
 
-   **Step 2 — Master-Managed Q&A Loop:** Master asks Scout's questions one at a time via AskUserQuestion
-   (highest impact first), recording each answer as a permanent locked decision `D{N}`. One question per AskUserQuestion call (the `questions` array has one entry); never batch several questions into one call. Follow the full protocol
-   (decision format, "just decide", contradiction handling) in `phase1-qa-loop.md` (the same folder as this file).
+   **Step 2 — Master-Managed Smart Batched Q&A Loop:** If Scout returns `0` questions (clear prompt), skip Q&A completely. Otherwise, Master batches `2–4` independent (`Depends-On: none`) questions into one `AskUserQuestion` call (using its native multi-entry `questions` array, highest impact first) and asks dependent (`Depends-On: Q<k>`) questions sequentially (1 per call, after `Q<k>` is answered), recording each answer as a permanent locked decision `D{N}`. Follow the full protocol (Smart Batching, decision format, "just decide", contradiction handling) in `phase1-qa-loop.md` (the same folder as this file).
 
    **Step 3 — Write `CONTEXT.md` (Master-Written for `<= 6` Decisions / Scout Synthesis Fallback for `> 6`):**
 
@@ -70,8 +70,9 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
 
    Scout writes `.oh-my-beads/history/<slug>/CONTEXT.md` and returns `HANDBACK: Scout DONE`.
 
-   **HITL Gate 1:** Update session.json to `gate_1_pending` (`state-bridge.cjs write --phase gate_1_pending --session-id <id>`), then present locked decisions to user. User approves or revises. First line is `GATE 1`;
-   follow the Gates rules (show the newest Supervisor report path if one exists).
+   **HITL Gate 1 (Conditional):**
+   - **Happy path (`<= 6` user-answered decisions and no `HIGH`-impact decision was `Scout-defaulted`):** Skip standalone `GATE 1` and transition directly to `phase_2_planning` (`D1..DN` are summarized in the compact `GATE 2` prompt).
+   - **Conditional trigger (`> 6` decisions triggered Scout Synthesis OR any `HIGH`-impact decision was `Scout-defaulted`):** Update session.json to `gate_1_pending` (`state-bridge.cjs write --phase gate_1_pending --session-id <id>`), then present locked decisions to user. User approves or revises. First line is `GATE 1`; follow the Gates rules (show the newest Supervisor report path if one exists).
    ```
    AskUserQuestion: "GATE 1\nReview decisions D1-DN in CONTEXT.md. Approve to proceed to planning?"
    Options: [Approve, Revise (re-run Scout with feedback)]

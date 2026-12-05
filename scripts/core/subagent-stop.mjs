@@ -38,7 +38,7 @@ import { readFileSync, existsSync, readdirSync } from "fs";
 import { join } from "path";
 import { resolveStateDir, getArtifactsDir, getProjectStateRoot } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, buildStopBlockOutput, stripAgentPrefix, isRegularFile } from "../helpers.mjs";
-import { readReview, updateReview, withLock } from "../review-state.mjs";
+import { readReview, updateReview, updateHealth, withLock } from "../review-state.mjs";
 import { withLeaseSync } from "../workflow-lease.mjs";
 import { readTranscript } from "./host.mjs";
 import { workflowSelection, workflowIdentityOf } from "./workflow.mjs";
@@ -264,7 +264,7 @@ export function parseHandback(text) {
 }
 
 /** Handback rules of W1. Returns a list of problems (empty = ok). */
-function handbackProblems(role, hb, mode) {
+function handbackProblems(role, hb, mode, beadRisk = "") {
   const header = 'HANDBACK: header missing or invalid. End your final message with a line "HANDBACK: <Disposition> <RESULT>" (see W1).';
   if (!hb) return [header];
   const allowedDisps = ROLE_ALLOWED_DISPOSITIONS[role];
@@ -293,6 +293,11 @@ function handbackProblems(role, hb, mode) {
   if (role === "verifier" && reviewerDisp && (hb.result === "APPROVE" || hb.result === "FINDINGS")) {
     if (!CMD_LINE_RE.test(hb.block("Commands") || "")) {
       problems.push('HANDBACK: verifier needs at least one "Commands:" line "<cmd> => exit <n>".');
+    }
+  }
+  if (role === "reviewer" && reviewerDisp && mode === "review" && beadRisk === "R2" && (hb.result === "APPROVE" || hb.result === "FINDINGS")) {
+    if (!CMD_LINE_RE.test(hb.block("Commands") || "")) {
+      problems.push('HANDBACK: R2 reviewer needs at least one "Commands:" line "<cmd> => exit <n>".');
     }
   }
   if (hb.disposition === "Engineer" && hb.result === "DONE") {
@@ -406,7 +411,8 @@ const HB_FIELDS = ["Bead", "Phase-Review", "Round", "Seat", "Candidate", "Digest
  */
 export function validateHandback(text, assignedRole, verifiedMode, binding = null) {
   const hb = parseHandback(text);
-  const problems = handbackProblems(assignedRole, hb, verifiedMode);
+  const beadRisk = typeof binding?.risk === "string" ? binding.risk.trim().toUpperCase() : "";
+  const problems = handbackProblems(assignedRole, hb, verifiedMode, beadRisk);
   const facts = hb ? bindingProblems(hb, binding, assignedRole) : [];
   for (const f of facts) problems.push(f.detail);
   const fields = {};
@@ -627,6 +633,23 @@ function missingSeatVerdict(stateDir, role, hb) {
   ];
 }
 
+/** Record round-keyed verifier (MODE: batch) completion into hook-health.json (V3-04). */
+function recordBatchVerifier(stateDir, role, mode, hb, host) {
+  if (role !== "verifier" || mode !== "batch" || !hb) return;
+  const phaseReview = hb.field("Phase-Review") || "";
+  const m = /(\d+)\s*$/.exec(phaseReview);
+  const k = m ? m[1] : "1";
+  updateHealth(stateDir, (h) => {
+    h.batch_verifiers = h.batch_verifiers || {};
+    h.batch_verifiers[k] = {
+      result: hb.result,
+      commands_ok: CMD_LINE_RE.test(hb.block("Commands") || ""),
+      phase_review: phaseReview,
+      ts: new Date(host.now()).toISOString(),
+    };
+  }, host);
+}
+
 /** Elapsed duration in ms between an ISO `started_at` and `nowMs`, or null if unavailable. */
 function computeDurationMs(startedAt, nowMs) {
   const startMs = typeof startedAt === "string" ? Date.parse(startedAt) : NaN;
@@ -705,9 +728,13 @@ async function handleCc(input, host) {
     const mode = hb ? spawnMode() : null;
     // No binding here: on CC the candidate/Counts comparison is recorded as facts
     // (recordHandbackFacts), never a block — unchanged behavior.
-    warnings.push(...validateHandback(input.last_assistant_message, role, mode, null).problems);
+    const bead = role === "reviewer" ? hb?.field("Bead") : null;
+    const risk = bead ? (readReview(stateDir, bead)?.risk || "") : "";
+    const riskBinding = risk ? { risk } : null;
+    warnings.push(...validateHandback(input.last_assistant_message, role, mode, riskBinding).problems);
     if (hb) {
       try { recordHandbackFacts(stateDir, role, hb, host); } catch { /* facts are best effort */ }
+      try { recordBatchVerifier(stateDir, role, mode, hb, host); } catch { /* best effort */ }
       try { warnings.push(...missingSeatVerdict(stateDir, role, hb)); } catch { /* best effort */ }
     }
   }
@@ -837,8 +864,18 @@ async function handlePi(input, host) {
   const generation = generationOf(identity);
 
   const mode = spawnModeOf(input, identity, host);
-  const binding = bindingOf(input, identity);
+  const rawBinding = bindingOf(input, identity);
+  const hb = parseHandback(input.last_assistant_message);
+  let binding = rawBinding;
+  if (role === "reviewer" && !binding?.risk) {
+    const bead = binding?.bead ?? hb?.field("Bead") ?? null;
+    const risk = bead ? (readReview(stateDir, bead)?.risk || "") : "";
+    if (risk) binding = binding ? { ...binding, risk } : { risk };
+  }
   const verdict = validateHandback(input.last_assistant_message, role, mode, binding);
+  if (session.mode === "mr.beads" && hb) {
+    try { recordBatchVerifier(stateDir, role, mode, hb, host); } catch { /* best effort */ }
+  }
 
   const warnings = deliverableWarnings({
     directory,

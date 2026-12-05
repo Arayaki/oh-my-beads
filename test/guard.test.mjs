@@ -2223,4 +2223,61 @@ test("OPT-04: [ROUND-REVIEW] without Mode line defaults mode to empty string", (
   assert(rev.reason === "R2 cross-bead review", `expected reason recorded, got ${JSON.stringify(rev.reason)}`);
 });
 
+console.log("\n=== V3-04: Hybrid Option C CC subagent-stop (R2 reviewer Commands & batch verifier health) ===\n");
+
+test("V3-04: CC subagent-stop blocks R2 reviewer missing Commands: and allows when present", () => {
+  slpStopSetup();
+  doReserve("bd-r2", ["src/r2.txt"]);
+  doWrite("src/r2.txt", "ok\n");
+  sendMsg("[REVIEW-PLAN] bd-r2", "Round: 1\nBead-Risk: R2\nRisk: R2\nSeats: reviewer\nReason: targeted R2");
+  const cand = rec("bd-r2").candidate;
+  sendMsg("[APPROVE] bd-r2", verdictBody("reviewer", 1, cand, "P1=0 P2=0 P3=0"), SEAT("reviewer"));
+
+  const tp = join(TEMP_DIR, "agent-r2-review.jsonl");
+  writeFileSync(tp, JSON.stringify({ type: "user", message: { role: "user", content: "DISPOSITION: Reviewer\nMODE: review\n" } }) + "\n");
+
+  const hbNoCmd = [
+    "HANDBACK: Reviewer APPROVE",
+    "Bead: bd-r2",
+    "Feature: feat-x",
+    `Candidate: ${cand}`,
+    "Counts: P1=0 P2=0 P3=0",
+  ].join("\n");
+  assertContains(
+    stopBlocked(stop("reviewer", hbNoCmd, { agent_transcript_path: tp })),
+    'R2 reviewer needs at least one "Commands:"',
+    "R2 reviewer without Commands: blocked",
+  );
+
+  const hbWithCmd = `${hbNoCmd}\nCommands:\n- npm test => exit 0`;
+  assert(
+    stopBlocked(stop("reviewer", hbWithCmd, { agent_transcript_path: tp })) === "",
+    "R2 reviewer with Commands: allowed",
+  );
+});
+
+test("V3-04: CC subagent-stop records verifier (MODE: batch) into hook-health.json batch_verifiers[k]", () => {
+  slpStopSetup();
+  const tp = join(TEMP_DIR, "agent-batch-verifier.jsonl");
+  writeFileSync(tp, JSON.stringify({ type: "user", message: { role: "user", content: "DISPOSITION: Reviewer\nMODE: batch\n" } }) + "\n");
+
+  const hbBatch = [
+    "HANDBACK: Reviewer APPROVE",
+    "Phase-Review: feat 2",
+    "Counts: P1=0 P2=0 P3=0",
+    "Commands:",
+    "- npm test => exit 0",
+  ].join("\n");
+  assert(stopBlocked(stop("verifier", hbBatch, { agent_transcript_path: tp })) === "", "batch verifier allowed");
+  const health = JSON.parse(readFileSync(join(STATE_DIR, "hook-health.json"), "utf8"));
+  assert(health.batch_verifiers && health.batch_verifiers["2"], `batch_verifiers['2'] recorded: ${JSON.stringify(health)}`);
+  assert(
+    health.batch_verifiers["2"].result === "APPROVE"
+      && health.batch_verifiers["2"].commands_ok === true
+      && health.batch_verifiers["2"].phase_review === "feat 2"
+      && typeof health.batch_verifiers["2"].ts === "string",
+    JSON.stringify(health.batch_verifiers["2"]),
+  );
+});
+
 finish();

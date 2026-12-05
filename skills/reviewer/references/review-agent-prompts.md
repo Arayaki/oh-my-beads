@@ -1,13 +1,17 @@
 # Review Seat Instructions
 
-3 consolidated specialist seats for the Phase 6.5 feature-level review. **Master spawns them**
-(Master is the only spawner; a Reviewer never spawns). Seats 1-2 run in parallel, Seat 3 runs after
-they complete and receives their findings in its prompt. Each receives isolated context:
-git diff + CONTEXT.md + plan.md. No session history, no expected outcome.
+2 consolidated specialist seats for the Phase 6.5 feature-level review (`code-reviewer` and scoped
+`security-reviewer`; learnings capture belongs solely in Phase 7 compounding). **Master spawns them**
+(Master is the only spawner; a Reviewer never spawns). On `R2`/`R3` phases, Master launches `Batch Verifier`
+(`verifier`, `MODE: batch`) + `code-reviewer` + scoped `security-reviewer` **in parallel** immediately after
+the last bead's `[ACCEPT]`. Each receives isolated context: `CONTEXT.md` + `plan.md` + build commands + phase
+git diff + completed beads. No session history, no expected outcome.
 
-Master pastes the Shared Context Block and the seat's lens prompt into the spawn prompt, with the
-labels `DISPOSITION: Reviewer`, `FEATURE: <slug>`, `MODE: specialist` (seats 1-2) or `MODE: learnings` (seat 3),
-`PHASE-REVIEW: <slug> <k>`, and `SEAT-INSTRUCTIONS: <absolute path>`.
+**Prompt-Cache Prefix Stability (mandatory ordering):**
+1. **First 5 lines:** required label header (`DISPOSITION: Reviewer`, `FEATURE: <slug>`, `MODE: specialist`, `PHASE-REVIEW: <slug> <k>`, `SEAT-INSTRUCTIONS: <absolute path>`).
+2. **Immediately next:** the **immutable `## Shared Context` block** below (byte-for-byte identical across parallel seats so prompt caches hit).
+3. **Last:** seat-specific `## Mandate` and checklist (`Agent 1` or `Agent 2`).
+
 A seat returns its findings in the handback block (`HANDBACK: Reviewer APPROVE|FINDINGS`, see
 the reviewer skill's SKILL.md) and MUST include `Phase-Review: <slug> <k>`. Seats never call `add()`
 and never send per-bead `msg` verdicts; Master creates the review beads from the findings
@@ -19,19 +23,24 @@ Referenced by: the reviewer skill's SKILL.md (Specialist Seats, Phase 6.5)
 
 ## Shared Context Block
 
-Prepended to every seat prompt. Master fills in the placeholders.
+Placed immediately after the 5-line label header and **before** any seat-specific `## Mandate` or checklist. Master fills in the placeholders identically across parallel seats.
 
 ```markdown
-## Feature Context
+## Shared Context
+
+### Feature Context
 <CONTEXT.md content — locked decisions D1, D2, etc.>
 
-## Implementation Plan
+### Implementation Plan
 <plan.md content — stories, acceptance criteria>
 
-## Changes Under Review
+### Build Commands
+<build.test, build.build, build.lint from project-memory.json, or none>
+
+### Changes Under Review
 <git diff output or file-by-file summary of all changes>
 
-## Completed Beads
+### Completed Beads
 <list of closed beads, pasted by Master>
 ```
 
@@ -57,8 +66,9 @@ Every finding must be tagged with exactly one severity:
 ## Agent 1: Code + Architecture
 
 ```markdown
-You are a combined code quality and architecture reviewer. You verify both
-implementation quality and structural integrity in a single pass.
+## Mandate
+You are a combined code quality and architecture reviewer scoped to cross-bead integration and
+shared contracts. You verify implementation quality and structural integrity in a single pass.
 
 ## Code Quality Dimensions
 
@@ -82,23 +92,47 @@ implementation quality and structural integrity in a single pass.
 | **Patterns** | Follows existing codebase patterns? Introduces conflicting patterns? |
 | **Scalability** | O(n^2) where O(n) is possible? Unbounded collections? Missing pagination? |
 
+## Test & Verification Adequacy (Active When security-reviewer Is Skipped)
+
+Include and evaluate this checklist whenever Master skips Phase 6.5 `security-reviewer` (internal-only `R2`,
+isolated single-bead `R3` already verified by per-bead `security-reviewer`, or `R0`/`R1` escalation) so zero
+test-adequacy coverage is lost:
+
+| Dimension | What to Check |
+|-----------|--------------|
+| **Unit Tests** | Are core functions/methods tested? Happy path + error path? |
+| **Edge Cases** | Boundary values, empty inputs, null/undefined, overflow? |
+| **Integration Gaps** | New integration points without integration tests? |
+| **Test Quality** | Tests actually assert meaningful behavior (not just "doesn't throw")? |
+| **AC Verification** | Every acceptance criterion from the bead description has a corresponding verification? |
+
+Do NOT mandate test files for every change. Focus on: "Is this change adequately verified?"
+Verification can be manual steps, existing tests that cover the path, or new tests.
+
 ## Output
 
 Do NOT create beads. List each finding in the handback `Findings:` field, one per line:
 
 - P<severity> <concise problem title>: trigger -> consequence -> evidence (file:line + code snippet) -> counterevidence or unknown. Add a proposed fix with file:line.
 
+For test coverage findings (when `Test & Verification Adequacy` is active):
+- P<severity> <concise problem title>: gap (what is not tested) -> risk (what could break undetected) -> evidence -> counterevidence or unknown. Add the proposed test with file location.
+
 Set `Feature: <slug>`, `Phase-Review: <slug> <k>`, `Candidate: <hash from the prompt, or unreported>`,
-`Mandate: Code+Architecture`, `Counts: P1=<n> P2=<n> P3=<n>`, and end with `HANDBACK: Reviewer APPROVE` (P1=0)
+`Mandate: Code+Architecture` (or `Code+Architecture+Tests` when `Test & Verification Adequacy` is folded in), `Counts: P1=<n> P2=<n> P3=<n>`, and end with `HANDBACK: Reviewer APPROVE` (P1=0)
 or `HANDBACK: Reviewer FINDINGS`. If no findings: `APPROVE` with `Counts: P1=0 P2=0 P3=0`.
 Also verify every deliverable at 3 levels (EXISTS, SUBSTANTIVE, WIRED) and list the table in the message body.
 ```
 
 ---
 
-## Agent 2: Security + Tests
+## Agent 2: Security + Tests (Scoped)
+
+Run when any `R2` bead touches external boundaries (auth, I/O, network, permissions, user input parsing)
+OR `>= 2` beads cross an `R3` boundary. When skipped, `Test & Verification Adequacy` folds into Agent 1 above.
 
 ```markdown
+## Mandate
 You are a combined security and test coverage reviewer. You check for
 vulnerabilities AND verify testing quality in a single pass.
 
@@ -147,49 +181,16 @@ or `HANDBACK: Reviewer FINDINGS`. If no findings: `APPROVE` with `Counts: P1=0 P
 
 ---
 
-## Agent 3: Learnings Synthesizer
-
-```markdown
-You are a learnings synthesizer. You run LAST, after the other review seats.
-Your job: cross-reference their findings (pasted in your prompt) with
-.oh-my-beads/history/learnings/ to identify patterns.
-
-## Your Tasks
-
-1. **Check known patterns**: Read .oh-my-beads/history/learnings/critical-patterns.md
-   - Are any current findings instances of known patterns? Tag them.
-   - Are any known patterns NOT represented in current findings? (They may have been prevented — good sign.)
-
-2. **Identify new patterns**: Look across the findings pasted in your prompt:
-   - Multiple findings in the same file/module → systemic issue
-   - Findings that match failure patterns from other features → emerging pattern
-   - P1 findings that could have been caught earlier → process improvement
-
-3. **Flag compounding candidates**: Do NOT create beads. For each new pattern list one P3 candidate in the
-   handback `Findings:` field:
-   - P3 Learning candidate: <pattern name>: pattern (what keeps happening) -> evidence (the findings that demonstrate it) -> prevention rule (how to catch it earlier) -> compounding action (what to add to critical-patterns.md)
-
-4. **Report**: set `Feature: <slug>`, `Phase-Review: <slug> <k>`, `Candidate: <hash from the prompt, or unreported>`,
-   `Mandate: Learnings`, `Counts: P1=0 P2=0 P3=<number of candidates>`, and end with
-   `HANDBACK: Reviewer APPROVE` (or `FINDINGS` when you list candidates). Put in `Checked:` the known patterns matched
-   and in `Findings:` the new patterns, plus one sentence of key insight. Master creates the
-   `learnings-candidate` beads from your list.
-```
-
----
-
 ## Spawn Pattern (Master)
 
-Master spawns the seats; no Reviewer spawns another agent. Labels go on the first lines of the prompt.
+Master spawns the seats; no Reviewer spawns another agent. Labels go in the first 5 lines of the prompt, followed immediately by the identical `## Shared Context` block, then seat-specific `## Mandate` / checklist.
 
 ```
-# Step 1: parallel specialist seats (Master, one call each, in background)
-subagent_type="oh-my-beads:code-reviewer"      model=opus    labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: specialist, PHASE-REVIEW: <slug> <k>, SEAT-INSTRUCTIONS: <absolute path>
-subagent_type="oh-my-beads:security-reviewer"  model=sonnet  labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: specialist, PHASE-REVIEW: <slug> <k>, SEAT-INSTRUCTIONS: <absolute path>
-
-# Step 2: learnings synthesis (after the two seats return; their findings are pasted in the prompt)
-subagent_type="oh-my-beads:reviewer"           model=sonnet  labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: learnings,  PHASE-REVIEW: <slug> <k>, SEAT-INSTRUCTIONS: <absolute path>
+# Parallel launch on R2/R3 phases immediately after the last bead's [ACCEPT]:
+subagent_type="oh-my-beads:verifier"           model=sonnet              labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: batch,      PHASE-REVIEW: <slug> <k>
+subagent_type="oh-my-beads:code-reviewer"      model=sonnet (R3: opus)   labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: specialist, PHASE-REVIEW: <slug> <k>, SEAT-INSTRUCTIONS: <absolute path>
+# Conditional (R2 touching external boundaries OR >= 2 beads crossing R3 boundary):
+subagent_type="oh-my-beads:security-reviewer"  model=sonnet              labels: DISPOSITION: Reviewer, FEATURE: <slug>, MODE: specialist, PHASE-REVIEW: <slug> <k>, SEAT-INSTRUCTIONS: <absolute path>
 ```
 
-Which seats run depends on the round risk: all R0 skips the phase seats (Master records `[ROUND-REVIEW] <slug> <k>`),
-max R1 runs `code-reviewer` and the learnings seat, R2 or R3 runs all three. Full table: the reviewer skill's SKILL.md.
+Which seats run depends on the phase risk and boundaries: all `R0`/`R1` with `< 4` shared-interface beads runs `Batch Verifier` alone and skips Phase 6.5 specialists (Master records `[ROUND-REVIEW] <slug> <k>` with `Seats: none`, `Mode: skipped-r0-r1`). When `security-reviewer` is skipped on a Phase 6.5 run, fold `Test & Verification Adequacy` into `code-reviewer`. Learnings capture runs in Phase 7 compounding. Full table: the reviewer skill's SKILL.md.

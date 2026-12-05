@@ -2,18 +2,22 @@
 
 Moved from the master skill's SKILL.md. Read it before you start this phase. The HARD-GATE lines and the pointer stay in SKILL.md.
 
+   **When Phase 3 runs:**
+   - Run Phase 3 (`MODE: decomposition`, `model="sonnet"`) when Phase 2 emitted `Phase-1-Beads: deferred` (Phase 1 exceeded `5` beads or `10` files) **OR** on Phase `k >= 2` of a multi-phase plan (loop-back after Phase 6).
+   - If Phase 2 single-pass planning (`<= 5` beads AND `<= 10` files) already proposed Phase-1 beads and Master created them via `init()` + `add()` after `GATE 2` approval, **skip** the Phase 3 Architect spawn for Phase 1 and proceed directly to Phase 4 validation.
+
    ```
    mcp__beads-village__init(team="oh-my-beads", leader=true)
    ```
 
 
-   Spawn Architect (decomposition mode) to propose beads for the **current phase only**:
+   Spawn Architect (decomposition mode, `sonnet` — aligned with `balanced` profile) to propose beads for the **current phase only**:
    ```
    Agent(
      description="Architect decomposition (phase <N>)",
      subagent_type="oh-my-beads:architect",
      prompt="DISPOSITION: Architect\nFEATURE: <slug>\nMODE: decomposition\n\n## plan.md\n<content>\n\n## CONTEXT.md\n<content>\n\n## Phase Scope\nDecompose ONLY the current execution phase (<phase_name>).\nPropose beads for this phase's stories only. Each bead description carries the lines `Risk: R0|R1|R2|R3` and `Disposition: Engineer|TestEngineer|TestcaseAuthor`.\nSet Is-Final-Phase: true if this is the last phase, false otherwise.",
-     model="opus"
+     model="sonnet"
    )
    ```
 

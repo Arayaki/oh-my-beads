@@ -1,8 +1,11 @@
 # Worker Spawn Template
 
 Use this template when Master spawns Worker subagents in swarming (parallel) mode. **HARD-GATE:** Master persists
-`.oh-my-beads/plans/worker-{bead-id}.md` for each ready bead BEFORE spawning Workers (`worker-{bead-id}.md` supplements,
-never strips or replaces, the live bead description from `show(id)`). The self-routing steps, tool rules and
+a thin-delta `.oh-my-beads/plans/worker-{bead-id}.md` for each ready bead BEFORE spawning Workers containing `Bead ID`,
+`Title`, `Risk`, `Disposition`, `Reserved Paths`, `Canonical Spec: Run show(<bead-id>)` (do **NOT** paste the full
+9-section bead body verbatim), and `Phase-Local Deltas / Newly Discovered Gotchas` (or `none`). `worker-{bead-id}.md`
+serves as a compact recovery and phase-local delta file that supplements (never strips or replaces) the canonical live
+bead description from `show(id)`. The self-routing steps, tool rules and
 report formats live in `agents/worker.md` (the agent body is the Worker's system prompt), so the prompt below only
 carries the per-spawn context. Region and reporting notes are kept here as a reference for Master. Each Worker handles
 one bead and stops after `[DONE] <id>` (candidate pause); Master spawns the next Worker for the next ready bead.
@@ -62,7 +65,7 @@ No one assigns you specific beads. You claim what's ready.
    mcp__beads-village__claim()
    ```
 
-4. Read bead details (`## Locked Design Decision`, `## File Scope`, `## Invariants & Guardrails`, `## Impacted Tests & Fixtures`, `## Verify Commands`) and `.oh-my-beads/plans/worker-<bead-id>.md` (if present):
+4. Read canonical bead details (`## Locked Design Decision`, `## File Scope`, `## Invariants & Guardrails`, `## Impacted Tests & Fixtures`, `## Verify Commands`) via `show(<bead-id>)`, and read thin-delta `.oh-my-beads/plans/worker-<bead-id>.md` (if present) for recovery metadata and phase-local deltas/gotchas:
    ```
    mcp__beads-village__show(id=<bead-id>)
    ```
@@ -218,7 +221,7 @@ You are a replacement Worker continuing an already-in_progress bead.
 Do NOT call ls(status="ready") or claim() — the bead is already in_progress.
 
 1. Call mcp__beads-village__init(team="oh-my-beads")
-2. Call mcp__beads-village__show(id="<BEAD_ID>") and read .oh-my-beads/plans/worker-<BEAD_ID>.md
+2. Call mcp__beads-village__show(id="<BEAD_ID>") for the canonical bead spec and read thin-delta .oh-my-beads/plans/worker-<BEAD_ID>.md for phase-local deltas/gotchas
 3. Reserve the bead's files via mcp__beads-village__reserve(..., reason="bead:<BEAD_ID>")
 4. Apply the remaining work / review findings below, run scoped changed-file checks, send [DONE] <BEAD_ID> with HANDBACK: Engineer DONE, release(), and stop.
 

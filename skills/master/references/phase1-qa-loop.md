@@ -1,27 +1,33 @@
-# Phase 1 Step 2 — Master-Managed Q&A Loop
+# Phase 1 Step 2 — Master-Managed Smart Batched Q&A Loop
 
-**Step 2 — Master-Managed Q&A Loop:**
+**Step 2 — Master-Managed Smart Batched Q&A Loop:**
 
-Master parses the questions from Scout's exploration output, then asks them one at a time
-at the top level (where interactive dialogue with the user works).
+Master parses the questions from Scout's exploration output (each tagged `Depends-On: none | Q<n>`), then asks them
+at the top level (where interactive dialogue with the user works). If Scout returned `0` questions, skip Q&A completely.
 
-**One question per AskUserQuestion call. Never batch.** The `questions` array holds exactly one entry; wait for the answer before
-asking the next. Several questions in one call (for example 4 at once) break the Scout's "one question at a time" rule.
+**Smart Batching (`Depends-On`):**
+- **Independent questions (`Depends-On: none`):** Batch `2–4` questions into a single `AskUserQuestion` call using its native multi-entry `questions` array (highest impact first).
+- **Dependent questions (`Depends-On: Q<k>`):** Serialize — ask sequentially (1 question per `AskUserQuestion` call) ONLY after `Q<k>` is answered, dropping or adjusting the follow-up if `Q<k>`'s answer makes it moot.
 
 ```
 DECISIONS = []
 decision_counter = 1
 
-For each question in Scout's output (highest impact first):
-  Present to user via AskUserQuestion:
-    "<Question title>\n<Context>\nOptions:\n<options list>"
-  
+If Scout returned 0 questions:
+  → Skip Q&A completely (proceed to Step 3)
+
+Partition questions (highest impact first):
+  1. Independent batch(es) (`Depends-On: none`): group 2–4 questions per AskUserQuestion call
+     (native multi-entry `questions` array; each entry has "<Question title>\n<Context>" + options).
+  2. Dependent follow-ups (`Depends-On: Q<k>`): ask 1 per AskUserQuestion call after Q<k> is answered.
+
+For each answer received:
   Record answer as locked decision:
     D{N}: <decision>. Rejected: <other options>.
-  
-  If user says "proceed", "skip", "that's enough":
-    → Stop asking remaining questions
-    → Note skipped questions as "Deferred to planning"
+
+If user says "proceed", "skip", "that's enough":
+  → Stop asking remaining questions
+  → Note skipped questions as "Deferred to planning"
 ```
 
 **Decision format:** `D1: Auth uses JWT (stateless). Rejected: sessions, OAuth2.`

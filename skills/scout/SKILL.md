@@ -46,16 +46,13 @@ Route to the corresponding mode below.
 
 1. Read user request from spawn prompt
 2. Check `.oh-my-beads/history/<feature>/CONTEXT.md` (resume case)
-3. **Apply Learnings Retrieval Protocol:**
-   - Read `.oh-my-beads/history/learnings/critical-patterns.md` (if exists)
-   - Extract 3-5 domain keywords from the user's request
-   - Grep `.oh-my-beads/history/learnings/` for matching tags
-   - Score: strong match → read full file; weak → skip
+3. **Use Injected `LEARNINGS_CONTEXT` Directly (Dedup):**
+   - Phase 0 already loaded critical patterns and relevant domain learnings into `LEARNINGS_CONTEXT` in your spawn prompt — consume it directly without re-grepping `.oh-my-beads/history/learnings/`
+   - Only read `.oh-my-beads/history/learnings/critical-patterns.md` and grep `.oh-my-beads/history/learnings/` (extract 3–5 domain keywords, read strong matches) if `LEARNINGS_CONTEXT` is missing or explicitly says `unloaded`
    - Use found learnings to inform question generation (known pitfalls, proven patterns)
 4. **Read the Explorer findings from your prompt:**
-   - Master spawned 1-2 Explorers (`MODE: map`) and pasted their reports under `## Explorer Findings`
-   - They hold file maps, existing patterns and architecture notes. Build on them; do not redo them
-   - Quick Glob/Grep/Read is allowed for small targeted lookups
+   - On `>= 100`-file or multi-domain repos, Master spawned 1–2 Explorers (`MODE: map`) and pasted their reports under `## Explorer Findings`; build on them and do not redo them
+   - On `< 100`-file single-package repos, Master may skip Explorers and spawn Scout directly — use quick targeted Glob/Grep/Read directly in that case
    - You cannot spawn agents. If the findings are too thin to rank gray areas, finish with
      `HANDBACK: Scout DEPENDENCY_REQUEST` (`Owner: master`, `Minimum-Interface: <the research needed>`,
      `Evidence: <what is missing>`); Master spawns it and resumes you
@@ -95,9 +92,10 @@ Filter OUT: implementation details, performance tuning, scope expansion.
 <HARD-GATE>
 **Do NOT ask questions via AskUserQuestion.** You are in Exploration Mode.
 Return the questions as structured text in your output. The Master will handle
-the interactive Q&A at the top level where dialogue is possible.
-Master asks them one at a time, one question per AskUserQuestion call, never batched: order them by impact
-and write each so it makes sense on its own.
+the interactive Q&A at the top level using Smart Batching: independent (`Depends-On: none`)
+questions are batched `2–4` per `AskUserQuestion` call, and dependent (`Depends-On: Q<k>`)
+questions are serialized 1 per call. Order them by impact, tag every question with
+`Depends-On: none | Q<n>`, and write each so it makes sense on its own.
 </HARD-GATE>
 
 <HARD-GATE>
@@ -131,6 +129,7 @@ Primary: <domain(s)>
 
 ### Q1: [Title]
 Impact: HIGH
+Depends-On: none
 Context: [Why this matters — 1-2 sentences explaining rework cost if wrong]
 Options:
 1. [Option A] — [brief explanation]
@@ -139,6 +138,7 @@ Options:
 
 ### Q2: [Title]
 Impact: HIGH
+Depends-On: none
 Context: [Why this matters]
 Options:
 1. [Option A] — [brief explanation]
@@ -146,6 +146,7 @@ Options:
 
 ### Q3: [Title]
 Impact: MEDIUM
+Depends-On: Q1
 Context: [Why this matters]
 Options:
 1. [Option A] — [brief explanation]
@@ -162,7 +163,7 @@ Options:
 Then end the message with the Scout handback block (see "Handback" below).
 
 **Question guidelines:**
-- Each question must have a clear title, impact level, context, and 2-4 concrete options
+- Each question must have a clear title, impact level, `Depends-On: none | Q<n>` tag, context, and 2-4 concrete options (`Depends-On: none` when independent so Master can batch 2–4 per call; `Depends-On: Q<n>` when the question depends on an earlier answer)
 - Options must be specific and actionable — not vague or overlapping
 - Context explains WHY this matters (rework cost, architectural impact)
 - Order: HIGH impact first, then MEDIUM
@@ -315,7 +316,7 @@ Stop and self-correct if you catch yourself doing any of these:
 - [ ] critical-patterns.md read (if exists)
 - [ ] Explorer Findings from the prompt read and used
 - [ ] Gray areas identified and ranked by impact
-- [ ] Questions structured with title, impact, context, and options
+- [ ] Questions structured with title, impact, `Depends-On`, context, and options
 - [ ] Maximum 8 questions, HIGH impact first
 - [ ] Low-impact items listed under "Deferred to Planning"
 - [ ] Codebase patterns and architecture notes included

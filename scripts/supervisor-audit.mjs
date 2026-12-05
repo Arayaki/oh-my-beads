@@ -354,6 +354,35 @@ export function auditFacts(facts) {
     });
   }
 
+  // 8b. Round-keyed Batch Verifier audit (V3-04 Hybrid Option C)
+  const roundMatch = /^round-(\d+)$/.exec(String(facts?.trigger || ""));
+  if (roundMatch) {
+    const k = roundMatch[1];
+    const hasNonR0 = beads.some((b) => b && typeof b === "object" && b.risk && b.risk !== "R0");
+    if (hasNonR0) {
+      const bv = hh.batch_verifiers && typeof hh.batch_verifiers === "object" ? hh.batch_verifiers[k] : null;
+      if (!bv || typeof bv !== "object") {
+        add({
+          severity: "P1",
+          ap: "AP-8",
+          rule: "missing-batch-verifier",
+          trigger: `Round ${k} closed with non-R0 bead(s) but no verifier (MODE: batch) completion recorded for round ${k}`,
+          consequence: "Phase-level integration and regression verification did not run or was not recorded for this round",
+          evidence: `hook-health.json: batch_verifiers[${JSON.stringify(k)}] is missing (trigger=${facts.trigger})`,
+        });
+      } else if (bv.result !== "APPROVE" || bv.commands_ok !== true) {
+        add({
+          severity: "P1",
+          ap: "AP-4",
+          rule: "batch-verifier-failed",
+          trigger: `Round ${k} batch verifier did not pass cleanly (result=${bv.result ?? "null"}, commands_ok=${bv.commands_ok === true})`,
+          consequence: "Phase closed without a command-verified APPROVE from verifier (MODE: batch)",
+          evidence: `hook-health.json: batch_verifiers[${JSON.stringify(k)}]=${JSON.stringify(bv)}`,
+        });
+      }
+    }
+  }
+
   // 9. Peer stop with missing handback
   const hbAnomalies = Array.isArray(facts?.handback_anomalies) ? facts.handback_anomalies : [];
   for (let i = 0; i < hbAnomalies.length; i++) {

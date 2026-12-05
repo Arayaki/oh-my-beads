@@ -3,7 +3,7 @@ name: reviewer
 description: >-
   Reviewer seat instructions. Per-bead review (Phase 6, MODE: review), batch verification
   (the verifier seat, MODE: batch), plan and bead validation (Phase 4, MODE: validate) and the
-  feature-level specialist seats (Phase 6.5: Code+Architecture, Security+Tests, Learnings).
+  feature-level specialist seats (Phase 6.5: Code+Architecture, scoped Security+Tests).
   Seats return APPROVE or FINDINGS with P1/P2/P3 counts in a handback block. Master spawns every
   seat and rules on the result; a Reviewer never spawns, accepts, or creates beads.
   Includes 3-level artifact verification (EXISTS/SUBSTANTIVE/WIRED).
@@ -31,8 +31,7 @@ Master spawns a seat with labels at the top of the prompt (`DISPOSITION: Reviewe
 - **`MODE: validate`** (Phase 4): plan-checker and bead-reviewer seats (agent `reviewer`)
 - **`MODE: review`** (Phase 6): per-bead seats (agents `reviewer`, `verifier`, `security-reviewer`)
 - **`MODE: batch`** (Phase 6): batch verification of the phase (agent `verifier`)
-- **`MODE: specialist`** (Phase 6.5): Code+Architecture (`code-reviewer`) and Security+Tests (`security-reviewer`)
-- **`MODE: learnings`** (Phase 6.5): Learnings Synthesizer (agent `reviewer`)
+- **`MODE: specialist`** (Phase 6.5): Code+Architecture (`code-reviewer`) and scoped Security+Tests (`security-reviewer`). Learnings capture belongs solely in Phase 7 compounding.
 </Use_When>
 
 <Do_Not_Use_When>
@@ -72,7 +71,7 @@ lists returned in the current round with `P1=0`.
 |------|--------------|-----------------|------|
 | R0 | docs, comments, config text, container or epic bead; at most 1 reserved file; no code behavior | none | yes, with a recorded reason |
 | R1 | single code bead, no shared interface | `reviewer` | no |
-| R2 | 3 or more files, shared interface, shared-mode reservation, data format or migration | `reviewer`, `verifier` | no |
+| R2 | 3 or more files, shared interface, shared-mode reservation, data format or migration | `reviewer` (runs targeted `Verify Commands`, emits `<cmd> => exit <n>`) | no |
 | R3 | auth, secrets, crypto, permissions, external effects, hook or enforcement code | `reviewer`, `verifier`, `security-reviewer` | no |
 
 ## Review Mode (Phase 6) — Per-Bead
@@ -148,9 +147,10 @@ D1 honored: YES | NO — <evidence>
 
 <HARD-GATE>
 **After ALL per-bead reviews are done, Master spawns the `verifier` on the phase candidate
-(`PHASE-REVIEW:`) before the phase seats.** Workers only do best-effort verification on their
-changed files. The verifier is responsible for the comprehensive project-wide verification
-(build, test, lint, type-check). Do NOT proceed to the phase seats with a broken build.
+(`PHASE-REVIEW:`) — alone on `R0`/`R1` phases, or in parallel with Phase 6.5 specialist seats on
+`R2`/`R3` phases.** Workers only do best-effort verification on their changed files. The verifier
+is responsible for the comprehensive project-wide verification (build, test, lint, type-check).
+Do NOT proceed to Phase 7 with a broken build.
 </HARD-GATE>
 
 **Note:** If project memory is available in the spawn prompt (via `## Build Commands` section),
@@ -171,18 +171,19 @@ No separate batch message subject exists. The handback is the report.
 
 ## Specialist Seats (Phase 6.5) — Conditional Feature-Level
 
-After all per-bead reviews and batch verification are done, Master evaluates the **Conditional Phase 6.5** matrix below. 4 steps.
+After all per-bead reviews are done, Master evaluates the **Conditional Phase 6.5** matrix below. 4 steps.
 **Round risk** is the maximum bead risk of the phase.
 
-- **Skip specialist spawns** when ALL beads in the phase are `R0` or `R1` AND `< 4` beads touch shared interfaces AND all passed per-bead review + Batch Verifier. Master still records `[ROUND-REVIEW] <slug> <k>` with `Seats: none`, `Mode: skipped-r0-r1`, and a non-empty `Reason:`.
-- **Run Phase 6.5** whenever `>= 1` bead is `R2`/`R3` OR `>= 4` beads touch shared interfaces OR Batch Verifier failed. Scope `code-reviewer` strictly to **cross-bead integration and shared contracts** (`sonnet` on `R2` / `< R3`; `opus` only when `>= 1` `R3` bead is present).
+- **Skip specialist spawns** when ALL beads in the phase are `R0` or `R1` AND `< 4` beads touch shared interfaces AND all passed per-bead review + Batch Verifier (run `Batch Verifier` alone first on `R0`/`R1`). Master still records `[ROUND-REVIEW] <slug> <k>` with `Seats: none`, `Mode: skipped-r0-r1`, and a non-empty `Reason:`.
+- **Run Phase 6.5** whenever `>= 1` bead is `R2`/`R3` OR `>= 4` beads touch shared interfaces OR Batch Verifier failed. On `R2`/`R3` phases, launch `Batch Verifier` (`MODE: batch`) **in parallel** with `code-reviewer` (`sonnet` on `R2`, `opus` on `R3`) and scoped `security-reviewer` immediately after the last bead's `[ACCEPT]`.
+- **Scoped `security-reviewer` + `Test & Verification Adequacy` retention:** run `security-reviewer` (`Security+Tests`) when any `R2` bead touches external boundaries (auth, I/O, network, permissions, user input parsing) OR `>= 2` beads cross an `R3` boundary. When `security-reviewer` is skipped (internal-only `R2` or isolated single-bead `R3` already verified by per-bead `security-reviewer`), explicitly fold `Test & Verification Adequacy` into `code-reviewer`. Learnings capture belongs solely in Phase 7 compounding (no sequential Phase 6.5 learnings seat).
 
-| Phase condition | Seats | `code-reviewer` model | Batch verification |
-|-----------------|-------|-----------------------|--------------------|
-| All `R0`/`R1`, `< 4` beads share interfaces, all passed per-bead + Batch Verifier | skipped; Master records `[ROUND-REVIEW] <slug> <k>` with `Seats: none`, `Mode: skipped-r0-r1`, `Reason:` | — | not required if all R0 with no source changed, else `verifier` |
-| All `R0`/`R1`, `>= 4` beads share interfaces OR Batch Verifier failed | `code-reviewer` (cross-bead integration + shared contracts) and `reviewer` `MODE: learnings` | `sonnet` | `verifier` on the phase candidate |
-| `>= 1` `R2` bead (no `R3`) | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer`, `reviewer` `MODE: learnings` | `sonnet` | `verifier` on the phase candidate |
-| `>= 1` `R3` bead | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer`, `reviewer` `MODE: learnings` | `opus` | `verifier` on the phase candidate |
+| Phase condition | Seats (2 specialist seats max) | `code-reviewer` model | Batch verification |
+|-----------------|--------------------------------|-----------------------|--------------------|
+| All `R0`/`R1`, `< 4` beads share interfaces, all passed per-bead + Batch Verifier | skipped; Master records `[ROUND-REVIEW] <slug> <k>` with `Seats: none`, `Mode: skipped-r0-r1`, `Reason:` | — | not required if all R0 with no source changed, else `verifier` alone |
+| All `R0`/`R1`, `>= 4` beads share interfaces OR Batch Verifier failed | `code-reviewer` (cross-bead integration + shared contracts + folded `Test & Verification Adequacy`) | `sonnet` | `verifier` on the phase candidate |
+| `>= 1` internal-only `R2` bead (no external boundaries) OR single isolated `R3` bead | `code-reviewer` (cross-bead integration + shared contracts + folded `Test & Verification Adequacy`) | `sonnet` (`R2`) / `opus` (`R3`) | `verifier` **in parallel** with `code-reviewer` |
+| `>= 1` `R2` bead touching external boundaries OR `>= 2` beads crossing an `R3` boundary | `code-reviewer` (cross-bead integration + shared contracts), `security-reviewer` (`Security+Tests`) | `sonnet` (`R2`) / `opus` (`R3`) | `verifier` **in parallel** with `code-reviewer` + `security-reviewer` |
 
 ### Tie-Breaking Protocol
 
@@ -191,7 +192,6 @@ When seats disagree on severity for the same finding, Master aggregates using a 
 **Priority hierarchy (highest to lowest):**
 1. **Security+Tests** — Security and correctness findings take precedence
 2. **Code+Architecture** — Quality and structural concerns
-3. **Learnings Synthesizer** — Pattern identification (lowest priority)
 
 **Aggregation rules:**
 - If ANY seat returns a P1 finding, the aggregate result is FINDINGS and Phase 7 is blocked until the P1 is fixed
@@ -201,18 +201,18 @@ When seats disagree on severity for the same finding, Master aggregates using a 
 
 ### Step 1: Preparation
 
-Master puts in the prompt: CONTEXT.md decisions, plan.md, the working-tree phase diff
+Master puts in the prompt: CONTEXT.md decisions, plan.md, build commands, the working-tree phase diff
 (`git status --short`, `git diff HEAD`, and the list of untracked files — since Workers do not commit;
 include `git diff <base-commit>..HEAD` as well if any commits were made),
 and the list of closed beads. Seats read these; they do not call `ls` or `add`.
 
 ### Step 2: Seat prompts
 
-Seat instructions: `${CLAUDE_SKILL_DIR}/references/review-agent-prompts.md` (Code+Architecture, Security+Tests,
-Learnings Synthesizer). Master pastes the shared context block and the lens prompt into each spawn.
-Scope `code-reviewer` strictly to cross-bead integration and shared contracts (per-bead details were already checked in Phase 6), using `sonnet` on `R2` / `< R3` and `opus` only when `>= 1` `R3` bead is present.
-Code+Architecture and Security+Tests run in parallel. The Learnings Synthesizer runs after them and
-receives their findings in its prompt.
+Seat instructions: `${CLAUDE_SKILL_DIR}/references/review-agent-prompts.md` (Code+Architecture and conditional Security+Tests).
+For **prompt-cache prefix stability**, Master places the 5-line label header first, then the **identical `## Shared Context` block**
+(`CONTEXT.md`, `plan.md`, build commands, phase diff, completed beads) **before** seat-specific `## Mandate` / checklist.
+Scope `code-reviewer` strictly to cross-bead integration and shared contracts (per-bead details were already checked in Phase 6), using `sonnet` on `R2` / `< R3` and `opus` only when `>= 1` `R3` bead is present. When `security-reviewer` is skipped, include the `Test & Verification Adequacy` checklist in `code-reviewer`.
+Code+Architecture, conditional Security+Tests, and Batch Verifier run in parallel on `R2`/`R3` phases.
 
 ### Step 3: Artifact Verification
 
@@ -255,9 +255,6 @@ Seats do not call `add()`.
 ### Artifact Verification
 <deliverable verification table with EXISTS/SUBSTANTIVE/WIRED results>
 
-### Learnings Synthesis
-<summary from the Learnings Synthesizer>
-
 ### Gate Decision
 - P1 count: <N>
 - If P1 > 0: **BLOCKED** — resolve P1 beads before proceeding
@@ -293,7 +290,7 @@ result `APPROVE` or `FINDINGS`. The handback has no `Bead:` or `Phase-Review:` l
 <HARD-GATE>
 **The last message of every Reviewer seat ends with this block.** A message without the header
 line is blocked once by the stop hook. `APPROVE` requires `Counts` with `P1=0`; `FINDINGS` requires
-`Counts`. A `verifier` seat requires at least one `<cmd> => exit <n>` line under `Commands`.
+`Counts`. A `verifier` seat — and a `reviewer` seat on a `Risk: R2` bead — requires at least one `<cmd> => exit <n>` line under `Commands`.
 </HARD-GATE>
 
 ```
@@ -350,11 +347,10 @@ Why good: Evidence-based, actionable feedback with citations; leaves the ruling 
 </Good>
 
 <Good>
-Master spawns two specialist seats in parallel for a R2 phase. The Security+Tests seat finds an
+Master launches Batch Verifier, Code+Architecture, and scoped Security+Tests in parallel for an R2 phase touching external boundaries. The Security+Tests seat finds an
 SQL injection and returns `P1=1`. The Code+Architecture seat finds an unused import (`P3=1`).
-The Learnings Synthesizer notes the injection matches a known pattern from critical-patterns.md.
 Master creates a P1 fix bead and a P3 follow-up bead, the Worker fixes the P1, the per-bead review
-runs again, and the gate becomes CLEAR.
+runs again, and the gate becomes CLEAR (learnings are captured in Phase 7 compounding).
 Why good: Cross-cutting analysis catches issues per-bead review missed; seats only report, Master creates beads.
 </Good>
 
@@ -401,11 +397,10 @@ Why bad: Reviewers cannot spawn or create beads. Findings go in the handback; Ma
 - [ ] All failures traced to responsible bead(s)
 
 ### Specialist Seats (feature-level)
-- [ ] Seats for the round risk completed (Code+Architecture, Security+Tests, Learnings Synthesizer as required)
-- [ ] Tie-breaking protocol applied by Master (most-severe-wins, Security+Tests > Code+Architecture > Learnings)
+- [ ] Seats for the round risk completed (Code+Architecture, plus scoped Security+Tests when triggered; `Test & Verification Adequacy` folded into Code+Architecture when Security+Tests is skipped)
+- [ ] Tie-breaking protocol applied by Master (most-severe-wins, Security+Tests > Code+Architecture)
 - [ ] Artifact verification (EXISTS / SUBSTANTIVE / WIRED) for all deliverables
 - [ ] Master created review beads from the findings; all P1 resolved (or escalated)
-- [ ] Learnings synthesizer flagged compounding candidates
 - [ ] Master sent `[ROUND-REVIEW] <slug> <k>` before `[ROUND-CLOSE]` and phase completion
 - [ ] Gate decision made by Master (CLEAR or BLOCKED)
 </Final_Checklist>
@@ -425,7 +420,6 @@ Tags: `review`, `review-p<N>`, `<source-agent>`, optional: `known-pattern`, `bre
 Source agent tags (consolidated):
 - `code-architecture` — from Code+Architecture seat
 - `security-tests` — from Security+Tests seat
-- `learnings-candidate` — from Learnings Synthesizer
 
 ## Seat Isolation
 
@@ -433,30 +427,31 @@ Each specialist seat receives ONLY:
 - Git diff of all changes
 - CONTEXT.md (locked decisions)
 - plan.md (stories and acceptance criteria)
+- Build commands (from project memory if available)
 
 They do NOT receive:
 - Scout or Architect conversation history
 - Session state or tracking files
-- Other seats' findings (except the Learnings Synthesizer, which gets the findings of the other two)
+- Other seats' findings
 - The Worker's claims or an expected outcome (neutral brief: outcome, candidate, mandate, facts, falsifiable questions)
 
 ## Relationship to Per-Bead Review
 
 | Aspect | Review Mode (per-bead) | Specialist Seats (feature-level) |
 |--------|----------------------|-------------------------------|
-| When | After each Worker completes, on a frozen candidate | After ALL per-bead reviews + batch verification |
+| When | After each Worker completes, on a frozen candidate | After ALL per-bead reviews (in parallel with Batch Verifier on `R2`/`R3` phases) |
 | Scope | Single bead | Entire phase (all beads) |
-| Seats | Chosen by risk (R1 `reviewer`; R2 + `verifier`; R3 + `security-reviewer`) | `code-reviewer`, `security-reviewer`, `reviewer` `MODE: learnings` |
+| Seats | Chosen by risk (`R1` `reviewer`; `R2` `reviewer` with targeted `Verify Commands`; `R3` `reviewer` + `verifier` + `security-reviewer`) | `code-reviewer` + scoped `security-reviewer` (learnings belong in Phase 7 compounding) |
 | Output | `APPROVE`/`FINDINGS` handback | `APPROVE`/`FINDINGS` handbacks; Master creates beads (P1/P2/P3) |
 | Gating | Bead-level (blocks `done()`) | Phase-level (blocks Phase 7, checked by the Phase 7 checklist) |
 | Code writing | Never | Never (Workers fix P1s) |
 
 ## Integration with Compounding
 
-The Learnings Synthesizer lists `learnings-candidate` items in its handback; Master creates the beads.
-The compounding skill (Phase 7) reads these candidates and promotes valuable findings to
+Phase 6.5 review beads and handback findings feed directly into the compounding skill (Phase 7),
+which analyzes session findings and promotes valuable patterns to
 `.oh-my-beads/history/learnings/critical-patterns.md`.
 
-This closes the flywheel: past learnings inform reviews → reviews create new
-learnings → promoted to critical-patterns.md → inform future reviews.
+This closes the flywheel: past learnings inform reviews → reviews surface findings → Phase 7
+compounding promotes patterns to critical-patterns.md → inform future reviews.
 </Advanced>

@@ -649,9 +649,17 @@ test("AUD-15 #8: killRuns() cancels a just-started run via wrapper_pid and runWr
 
 console.log("\n=== OPT-05: Hybrid deterministic Supervisor ($0 rule-engine + conditional LLM escalation) ===\n");
 
+const setBatchVerifier = (k = "1", entry = { result: "APPROVE", commands_ok: true }) => {
+  const hp = join(STATE_DIR, "hook-health.json");
+  const h = existsSync(hp) ? JSON.parse(readFileSync(hp, "utf8")) : { msg_seen: 0 };
+  h.batch_verifiers = { ...(h.batch_verifiers || {}), [String(k)]: entry };
+  writeFileSync(hp, JSON.stringify(h));
+};
+
 test("OPT-05 #1: clean [ROUND-CLOSE] in hybrid mode with missing claude binary writes facts + W5 COMPLETE report at $0 with zero LLM spawn", () => {
   slpReset(GATE_CFG({ bin: "/nonexistent/claude", mode: "hybrid" }));
   acceptedBead("bd-clean");
+  setBatchVerifier("1");
   sendMsg("[ROUND-CLOSE] feat-x 1", "Phase: 1\nIs-Final-Phase: true");
   const sj = supJson();
   assert(sj.runs.length === 1, JSON.stringify(sj));
@@ -686,6 +694,7 @@ test("OPT-05 #2: [ROUND-CLOSE] with review_voided or missing-downgrade-reason in
 test("OPT-05 #3: [ROUND-CLOSE] in deterministic mode with P1 (forged-verdict) writes W5 report with P1-Count: 1 & S1-F1 and gateCheck enforces SUPERVISOR-P1-RESPONSE", () => {
   slpReset(GATE_CFG({ bin: "/nonexistent/claude", mode: "deterministic" }));
   frozenBead("bd-forge");
+  setBatchVerifier("1");
   // Main thread (no agent_id) attempts to forge a reviewer APPROVE verdict.
   sendMsg("[APPROVE] bd-forge", verdictBody(1, "reviewer", FIXED_FIXTURE_CANDIDATE));
   assert((rec("bd-forge").facts || []).some((f) => f.fact === "forged-verdict"), "forged-verdict recorded");
@@ -717,7 +726,7 @@ test("OPT-05 #5: auditFacts() detects all exact emitted anomaly facts, AP-1..AP-
   const t0 = Date.now();
   const clean = auditMod.auditFacts({
     n: 1, trigger: "round-1", feature: "feat-x",
-    hook_health: { msg_seen: 4, facts: [] },
+    hook_health: { msg_seen: 4, facts: [], batch_verifiers: { "1": { result: "APPROVE", commands_ok: true } } },
     ap_totals: {},
     beads: [{
       bead: "bd-ok", status: "accepted", round: 1, bead_risk: "R1", risk: "R1",
@@ -760,6 +769,82 @@ test("OPT-05 #5: auditFacts() detects all exact emitted anomaly facts, AP-1..AP-
     assert(rules.has(want), `missing expected rule ${want} in ${JSON.stringify([...rules])}`);
   }
   assert(dirty.p1Count > 0 && dirty.p2Count > 0 && dirty.p3Count > 0, JSON.stringify({ p1: dirty.p1Count, p2: dirty.p2Count, p3: dirty.p3Count }));
+});
+
+// ---- V3-04: Hybrid Option C SEAT_MIN & Round-Keyed Batch Verifier Audit ----
+
+console.log("\n=== V3-04: Hybrid Option C SEAT_MIN & Round-Keyed Batch Verifier Audit ===\n");
+
+test("V3-04 #1: SEAT_MIN.R2 requires only reviewer; R3 still requires reviewer + verifier + security-reviewer", () => {
+  const r2Facts = supMod.riskFacts({ bead: "bd-r2", bead_risk: "R2", risk: "R2", seats: ["reviewer"] }, 1);
+  assert(!r2Facts.some((f) => f.startsWith("seats-below-minimum")), `R2 with reviewer only must have zero seats-below-minimum: ${JSON.stringify(r2Facts)}`);
+  const r3Facts = supMod.riskFacts({ bead: "bd-r3", bead_risk: "R3", risk: "R3", seats: ["reviewer", "security-reviewer"] }, 1);
+  assert(r3Facts.includes("seats-below-minimum:verifier"), `R3 missing verifier must emit seats-below-minimum:verifier: ${JSON.stringify(r3Facts)}`);
+});
+
+test("V3-04 #2: non-R0 round-1 with missing batch_verifiers['1'] emits P1 missing-batch-verifier and escalates hybrid Supervisor", () => {
+  slpReset(GATE_CFG({ mode: "hybrid" }));
+  writeStub();
+  acceptedBead("bd-no-bv");
+  sendMsg("[ROUND-CLOSE] feat-x 1", "Phase: 1\nIs-Final-Phase: false");
+  assert(waitFor(() => existsSync(STUB_ARGV_OUT) && runStatus(1) === "COMPLETE"), "missing batch verifier escalated to LLM");
+  const run = supJson().runs[0];
+  assert(run.engine === "llm", JSON.stringify(run));
+  const facts = JSON.parse(readFileSync(join(STATE_DIR, "supervisor", "1.facts.json"), "utf8"));
+  assert(
+    Array.isArray(facts.deterministic_findings)
+      && facts.deterministic_findings.some((f) => f.rule === "missing-batch-verifier" && f.severity === "P1" && f.ap === "AP-8"),
+    JSON.stringify(facts.deterministic_findings),
+  );
+});
+
+test("V3-04 #3: non-R0 round-2 with ONLY batch_verifiers['1'] STILL emits P1 missing-batch-verifier (no stale Phase 1 carry-over)", () => {
+  const res = auditMod.auditFacts({
+    n: 2, trigger: "round-2", feature: "feat-x",
+    hook_health: { msg_seen: 6, facts: [], batch_verifiers: { "1": { result: "APPROVE", commands_ok: true } } },
+    ap_totals: {},
+    beads: [{
+      bead: "bd-p2", status: "accepted", round: 1, bead_risk: "R2", risk: "R2",
+      seats: ["reviewer"], seats_returned: { reviewer: { round: 1, verdict: "APPROVE", p1: 0, p2: 0, p3: 0 } },
+      decision: "ACCEPT", review_voided: false, ignored: [], ap: [], facts: [], risk_facts: [],
+    }],
+  });
+  assert(res.clean === false && res.p1Count === 1, JSON.stringify(res));
+  assert(res.findings.some((f) => f.rule === "missing-batch-verifier" && f.severity === "P1" && f.ap === "AP-8"), JSON.stringify(res.findings));
+});
+
+test("V3-04 #4: non-R0 round-1 with batch_verifiers['1'] FINDINGS or commands_ok=false emits P1 batch-verifier-failed", () => {
+  const mk = (bv) => auditMod.auditFacts({
+    n: 1, trigger: "round-1", feature: "feat-x",
+    hook_health: { msg_seen: 4, facts: [], batch_verifiers: { "1": bv } },
+    ap_totals: {},
+    beads: [{
+      bead: "bd-bv-fail", status: "accepted", round: 1, bead_risk: "R1", risk: "R1",
+      seats: ["reviewer"], seats_returned: { reviewer: { round: 1, verdict: "APPROVE", p1: 0, p2: 0, p3: 0 } },
+      decision: "ACCEPT", review_voided: false, ignored: [], ap: [], facts: [], risk_facts: [],
+    }],
+  });
+  const rFindings = mk({ result: "FINDINGS", commands_ok: true });
+  assert(rFindings.clean === false && rFindings.p1Count === 1, JSON.stringify(rFindings));
+  assert(rFindings.findings.some((f) => f.rule === "batch-verifier-failed" && f.severity === "P1" && f.ap === "AP-4"), JSON.stringify(rFindings.findings));
+
+  const rNoCmds = mk({ result: "APPROVE", commands_ok: false });
+  assert(rNoCmds.clean === false && rNoCmds.p1Count === 1, JSON.stringify(rNoCmds));
+  assert(rNoCmds.findings.some((f) => f.rule === "batch-verifier-failed" && f.severity === "P1" && f.ap === "AP-4"), JSON.stringify(rNoCmds.findings));
+});
+
+test("V3-04 #5: R0-only round with no batch_verifiers stays clean: true (0 P1s)", () => {
+  const res = auditMod.auditFacts({
+    n: 1, trigger: "round-1", feature: "feat-x",
+    hook_health: { msg_seen: 2, facts: [] },
+    ap_totals: {},
+    beads: [{
+      bead: "bd-r0", status: "accepted", round: 1, bead_risk: "R0", risk: "R0",
+      seats: [], seats_returned: {}, plan_reason: "Documentation-only single-file change with zero runtime impact",
+      decision: "ACCEPT", review_voided: false, ignored: [], ap: [], facts: [], risk_facts: [],
+    }],
+  });
+  assert(res.clean === true && res.p1Count === 0 && res.findings.length === 0, JSON.stringify(res));
 });
 
 finish();
