@@ -113,6 +113,36 @@ const REVIEW_FACT_META = Object.freeze({
     trigger: "Seat verdict had missing or malformed Counts (P1/P2/P3)",
     consequence: "Verdict failed closed because P1 count could not be verified",
   }),
+  "candidate-pause-write": Object.freeze({
+    severity: "P1",
+    ap: "AP-2",
+    trigger: "Write occurred during candidate pause between [DONE] and [REVIEW-PLAN]",
+    consequence: "Code mutated after Worker declared completion and before candidate freeze",
+  }),
+  "verdict-overwrite-blocked": Object.freeze({
+    severity: "P1",
+    ap: "AP-4",
+    trigger: "Duplicate or overwriting seat verdict was blocked",
+    consequence: "A seat attempted to overwrite an already-recorded verdict for the same round",
+  }),
+  "partial-grant": Object.freeze({
+    severity: "P2",
+    ap: "none",
+    trigger: "File reservation grant was partial (some paths denied)",
+    consequence: "Worker proceeded without full exclusive coverage over requested paths",
+  }),
+  "unverified-grant": Object.freeze({
+    severity: "P2",
+    ap: "none",
+    trigger: "File reservation response could not be verified as structured grant",
+    consequence: "Lock coverage could not be confirmed deterministically",
+  }),
+  "glob-reservation": Object.freeze({
+    severity: "P2",
+    ap: "none",
+    trigger: "Broad glob pattern used in file reservation",
+    consequence: "Non-directory-rooted glob reservation weakens candidate scope isolation",
+  }),
 });
 
 const SEVERITY_ORDER = Object.freeze({ P1: 1, P2: 2, P3: 3 });
@@ -355,10 +385,16 @@ export function auditFacts(facts) {
   }
 
   // 8b. Round-keyed Batch Verifier audit (V3-04 Hybrid Option C)
-  const roundMatch = /^round-(\d+)$/.exec(String(facts?.trigger || ""));
+    const roundMatch = /^round-(\d+)$/.exec(String(facts?.trigger || ""));
   if (roundMatch) {
     const k = roundMatch[1];
-    const hasNonR0 = beads.some((b) => b && typeof b === "object" && b.risk && b.risk !== "R0");
+    const kNum = parseInt(k, 10);
+    const roundBeads = beads.filter((b) => {
+      if (!b || typeof b !== "object") return false;
+      if (b.phase === undefined || b.phase === null) return true;
+      return Number(b.phase) === kNum;
+    });
+    const hasNonR0 = roundBeads.some((b) => b.risk && b.risk !== "R0");
     if (hasNonR0) {
       const bv = hh.batch_verifiers && typeof hh.batch_verifiers === "object" ? hh.batch_verifiers[k] : null;
       if (!bv || typeof bv !== "object") {
@@ -431,6 +467,7 @@ export function auditFacts(facts) {
 
   return {
     clean: findings.length === 0,
+    escalate: p1Count > 0 || p2Count > 0,
     findings,
     p1Count,
     p2Count,

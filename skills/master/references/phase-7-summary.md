@@ -9,6 +9,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    and confirm every `P1` finding has a closed fix bead and a `[ROUND-REVIEW]` or phase review exists for each phase.
 
    **Step 7.1 — Write WRAP-UP.md:**
+   (Optional `$0` helper: `node "${CLAUDE_PLUGIN_ROOT}/scripts/workflow/wrapup-digest.mjs" --slug <feature>` prints deterministic closure counts, review rounds, Supervisor report statuses, and R0 skips from `.beads/` and state files.)
    Generate execution report: beads completed, files modified, review rounds and retries, phases executed.
    List each `supervisor-<n>.md` (report path, `Status`, your answer to each P1; a run still `running` is listed as running)
    and every R0 skip with its reason. Write `.oh-my-beads/history/<feature>/WRAP-UP.md`

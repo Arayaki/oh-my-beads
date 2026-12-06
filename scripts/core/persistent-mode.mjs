@@ -50,9 +50,10 @@
 import { existsSync, mkdirSync, writeFileSync, openSync, fstatSync, readSync, closeSync } from "fs";
 import { join } from "path";
 
-import { readJson, writeJsonAtomic, buildStopBlockOutput } from "../helpers.mjs";
+import { readJson, writeJsonAtomic, buildStopBlockOutput, isRegularFile } from "../helpers.mjs";
 import { resolveStateDir, resolveHandoffsDir } from "../state-tools/resolve-state-dir.mjs";
 import { workflowSelection } from "./workflow.mjs";
+import { processMemoryAndFeedbackTags } from "./post-tool-verifier.mjs";
 
 // --- Constants ---
 const MAX_REINFORCEMENTS = 50;
@@ -128,23 +129,49 @@ export function hasOmbBackgroundWork(data) {
  * @param {string|null} transcriptPath
  * @returns {number|null} input_tokens / context_window, or null
  */
-function detectContextPressure(transcriptPath) {
-  if (!transcriptPath || !existsSync(transcriptPath)) return null;
+export function detectContextPressure(transcriptPath) {
+  if (!transcriptPath || !isRegularFile(transcriptPath)) return null;
+  let fd = null;
   try {
-    const fd = openSync(transcriptPath, "r");
+    fd = openSync(transcriptPath, "r");
     const stats = fstatSync(fd);
-    const readSize = Math.min(stats.size, TRANSCRIPT_TAIL_BYTES);
+    const maxBytes = 65_536;
+    const readSize = Math.min(stats.size, maxBytes);
     const buffer = Buffer.alloc(readSize);
     readSync(fd, buffer, 0, readSize, stats.size - readSize);
-    closeSync(fd);
     const tail = buffer.toString("utf8");
+    const lines = tail.split("\n");
+    // Walk backwards to find the most recent assistant usage entry (including prompt-cached tokens)
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (!line || !line.includes("input_tokens")) continue;
+      try {
+        const entry = JSON.parse(line);
+        const msg = entry?.message && typeof entry.message === "object" ? entry.message : entry;
+        const u = msg?.usage;
+        if (u && typeof u.input_tokens === "number") {
+          const totalIn = (Number(u.input_tokens) || 0)
+            + (Number(u.cache_read_input_tokens) || 0)
+            + (Number(u.cache_creation_input_tokens) || 0);
+          const model = String(msg?.model || entry?.model || "");
+          const explicitWin = Number(entry?.context_window) || Number(msg?.context_window) || 0;
+          const contextWindow = explicitWin > 0 ? explicitWin : (/\[1m\]|1m\b/i.test(model) ? 1_000_000 : 200_000);
+          if (contextWindow > 0 && totalIn > 0) return totalIn / contextWindow;
+        }
+      } catch { /* partial line at chunk boundary */ }
+    }
+    // Legacy regex fallback for synthetic fixtures with scalar context_window
     const contextMatch = tail.match(/"context_window"\s*:\s*(\d+)/);
     const inputMatch = tail.match(/"input_tokens"\s*:\s*(\d+)/);
     if (contextMatch && inputMatch) {
       const contextWindow = parseInt(contextMatch[1], 10);
       if (contextWindow > 0) return parseInt(inputMatch[1], 10) / contextWindow;
     }
-  } catch { /* best effort */ }
+  } catch { /* best effort */ } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
   return null;
 }
 
@@ -370,6 +397,14 @@ function applyDecision(decision, host) {
 export async function handle(input, host) {
   // A headless Supervisor child never answers a Stop (W13).
   if (host?.env?.OMB_SUPERVISOR_RUN === "1") return null;
+
+  // Capture <remember> and <skill-feedback> tags from the assistant's final message (best effort).
+  if (input && typeof input.last_assistant_message === "string" && input.last_assistant_message) {
+    try {
+      const dir = input.cwd || host?.projectDir || "";
+      if (dir) processMemoryAndFeedbackTags(input.last_assistant_message, dir, host);
+    } catch { /* best effort */ }
+  }
 
   const decision = stopDecision(input, host);
   applyDecision(decision, host);

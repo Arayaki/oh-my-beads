@@ -7,7 +7,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    **Step 0.0 — Pre-flight & Bootstrap (both paths):**
    Because `keyword-detector` routes `omb` / `oh-my-beads` / `mr.beads` directly to `oh-my-beads:master` (without running `/oh-my-beads:using-oh-my-beads` first), run the minimal pre-flight here:
    1. Validate `beads_village` MCP: call `mcp__beads-village__status()`. If it fails, STOP and tell the user to install or start `beads_village`.
-   2. Ensure runtime directories exist (create silently if missing): `.oh-my-beads/plans/`, `.oh-my-beads/handoffs/`, `.oh-my-beads/history/`.
+   2. Ensure runtime directories exist (create silently if missing): `.oh-my-beads/plans/`, `.oh-my-beads/handoffs/`, `.oh-my-beads/history/`. (Optional `$0` helper: `node "${CLAUDE_PLUGIN_ROOT}/scripts/workflow/phase0-init.mjs" --slug <slug> --keywords "<k1,k2>"` creates directories, checks `.oh-my-beads/protocol.md`, and builds `LEARNINGS_CONTEXT` JSON in one call.)
    3. Initialize `beads_village` if not already initialized in this session: `mcp__beads-village__init(team="oh-my-beads", leader=true)`.
 
    Before starting Phase 1 (Complex path), build a LEARNINGS_CONTEXT string from accumulated learnings:

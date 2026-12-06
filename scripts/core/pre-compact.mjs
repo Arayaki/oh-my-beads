@@ -94,18 +94,26 @@ export async function handle(input, host) {
     reason: "pre_compaction",
   };
 
-  // Include worker prompt file path during execution phase for Worker recovery
+  // Include worker prompt file path(s) during execution phase for Worker/TestEngineer recovery
   if ((session.mode || "mr.beads") === "mr.beads" && phase === "phase_5_execution") {
     const plansDir = join(directory, ".oh-my-beads", "plans");
-    const activeWorker = (subagents.agents || []).find(a => a.status === "running" && a.role === "worker");
-    if (activeWorker) {
-      const candidateIds = [activeWorker.beadId, activeWorker.bead_id, activeWorker.id].filter(Boolean);
+    const activeWorkers = (subagents.agents || []).filter(
+      (a) => a.status === "running" && (a.role === "worker" || a.role === "test-engineer")
+    );
+    const matchedFiles = [];
+    for (const w of activeWorkers) {
+      const candidateIds = [w.bead, w.beadId, w.bead_id, w.id].filter(Boolean);
       for (const candidateId of candidateIds) {
-        if (existsSync(join(plansDir, `worker-${candidateId}.md`))) {
-          checkpoint.worker_prompt_file = `.oh-my-beads/plans/worker-${candidateId}.md`;
+        const rel = `.oh-my-beads/plans/worker-${candidateId}.md`;
+        if (existsSync(join(plansDir, `worker-${candidateId}.md`)) && !matchedFiles.includes(rel)) {
+          matchedFiles.push(rel);
           break;
         }
       }
+    }
+    if (matchedFiles.length > 0) {
+      checkpoint.worker_prompt_file = matchedFiles[0];
+      checkpoint.worker_prompt_files = matchedFiles;
     }
     // Fallback: scan plans directory for the most recently modified worker prompt file
     if (!checkpoint.worker_prompt_file) {
@@ -121,6 +129,7 @@ export async function handle(input, host) {
             .sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name));
           if (workerFiles.length > 0) {
             checkpoint.worker_prompt_file = `.oh-my-beads/plans/${workerFiles[0].name}`;
+            checkpoint.worker_prompt_files = [checkpoint.worker_prompt_file];
           }
         }
       } catch { /* best effort */ }

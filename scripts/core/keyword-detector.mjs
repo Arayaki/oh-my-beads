@@ -51,7 +51,7 @@ const KEYWORDS = [
   // Learn pattern
   { pattern: /\b(?:learn\s+this|save\s+this|remember\s+this\s+pattern)\b/i, action: "learn" },
   // Invoke patterns (mr.fast before omb to avoid omb catching everything)
-  { pattern: /\b(?:mr\.?\s*fast|mrfast)\b/i, action: "invoke-fast" },
+  { pattern: /\b(?:mr[.\s-]*fast|mrfast)\b/i, action: "invoke-fast" },
   { pattern: /\b(?:mr\.?\s*beads|mrbeads)\b/i, action: "invoke" },
   { pattern: /\b(?:oh-my-beads|omb)\b/i, action: "invoke" },
 ];
@@ -111,6 +111,10 @@ function buildModelConfigSection(host) {
     if (overrides.length > 0) {
       lines.push(`Custom model overrides active:\n${overrides.join("\n")}`);
     }
+    const roleTable = Object.entries(config.models)
+      .map(([r, m]) => `${r}=${m}`)
+      .join(", ");
+    lines.push(`Resolved models (${profile}): ${roleTable}`);
     lines.push(`All other roles use ${profile} profile defaults.`);
     return lines.join("\n");
   } catch {
@@ -134,7 +138,7 @@ function sanitizeForIntent(text) {
   return text
     .replace(/<[^>]+>/g, "")
     .replace(/```[\s\S]*?```/g, "")
-    .replace(/`[^`]+`/g, "")
+    .replace(/`([^`\n]+)`/g, "$1")
     .replace(/https?:\/\/\S+/gi, "")
     .replace(/\bat\s+(?:async\s+)?(?:[\w.$<>[\]]+\s+)?\([^)\n]*:\d+(?::\d+)?\)/gi, "")
     .replace(/^\s*at\s+\S+:\d+(?::\d+)?\s*$/gm, "")
@@ -306,33 +310,35 @@ function touchSessionState(ctx, currentSession) {
 // Turbo: requires BOTH an explicit file path (with extension) AND a specific location
 // (line number, function name, or very specific change like "remove a debug log")
 const TURBO_PATTERNS = [
-  // file.ext:linenum — explicit file with line number (not host.com:port/path)
-  /[\w./\\-]+\.\w{1,5}\s*:\s*\d+(?!\s*\/)/i,
+  // file.ext:linenum — explicit file with extension and line number (rejects v1.2:3, mr.fast:1, host.com:port/path)
+  /(?:^|[\s([{"'])([\w./\\-]+\.[a-zA-Z][a-zA-Z0-9]{0,4})\s*:\s*\d+(?!\s*\/)/,
   // line N of/in file.ext — line number referencing a file
-  /\bline\s+\d+\s+(?:of|in)\s+[\w./\\-]+\.\w{1,5}\b/i,
+  /\bline\s+\d+\s+(?:of|in)\s+[\w./\\-]+\.[a-zA-Z]\w{0,4}\b/i,
   // on line N of/in file.ext
-  /\bon\s+line\s+\d+\s+(?:of|in)\s+[\w./\\-]+\.\w{1,5}\b/i,
+  /\bon\s+line\s+\d+\s+(?:of|in)\s+[\w./\\-]+\.[a-zA-Z]\w{0,4}\b/i,
   // at line N in file.ext
-  /\bat\s+line\s+\d+\s+(?:in|of)\s+[\w./\\-]+\.\w{1,5}\b/i,
-  // action + specific target (well-known code element) + in file.ext
-  /\b(?:fix|change|replace|update|remove|add|rename)\s+(?:the\s+)?(?:return\s+type|type\s+annotation|import|export|console\.log|debugger)\b.{0,40}\b(?:in|at|on|of)\s+[\w./\\-]+\.\w{1,5}\b/i,
+  /\bat\s+line\s+\d+\s+(?:in|of)\s+[\w./\\-]+\.[a-zA-Z]\w{0,4}\b/i,
+  // action + specific target (well-known code element or typo) + in file.ext
+  /\b(?:fix|change|replace|update|remove|add|rename)\s+(?:the\s+|a\s+)?(?:typo|return\s+type|type\s+annotation|import|export|console\.log|debugger)\b.{0,40}\b(?:in|at|on|of)\s+[\w./\\-]+\.[a-zA-Z]\w{0,4}\b/i,
   // action + "function/method/variable/class NAME" + in file.ext
-  /\b(?:fix|change|replace|update|remove|add|rename)\s+(?:the\s+)?(?:function|method|variable|class|const|let|var)\s+\w+\b.{0,40}\b(?:in|at|on|of)\s+[\w./\\-]+\.\w{1,5}\b/i,
-  // action + camelCase/snake_case identifier + in file.ext — named target
-  /\b(?:change|replace|update|rename)\s+(?:the\s+)?\w+(?:[A-Z]\w*|_\w+)\b.{0,40}\b(?:in|at|on|of)\s+[\w./\\-]+\.\w{1,5}\b/i,
+  /\b(?:fix|change|replace|update|remove|add|rename)\s+(?:the\s+)?(?:function|method|variable|class|const|let|var)\s+\w+\b.{0,40}\b(?:in|at|on|of)\s+[\w./\\-]+\.[a-zA-Z]\w{0,4}\b/i,
+  // action + case-sensitive camelCase/snake_case identifier + in file.ext
+  /\b(?:[Ff]ix|[Cc]hange|[Rr]eplace|[Uu]pdate|[Rr]ename)\s+(?:the\s+)?(?:[a-z]+[A-Z][A-Za-z0-9]*|[a-zA-Z0-9]+_[a-zA-Z0-9_]+)\b.{0,40}\b(?:in|at|on|of)\s+[\w./\\-]+\.[a-zA-Z]\w{0,4}\b/,
 ];
 
 // Complex: large-scope work → suggest Mr.Beads instead
 const COMPLEX_PATTERNS = [
   /\brefactor\s+(?:the\s+)?entire\b/i,
   /\bredesign\b/i,
-  /\brebuild\b/i,
+  /\brebuild\s+(?:the\s+)?(?:entire|whole|all|system|app|architecture|auth)\b/i,
   /\bnew\s+system\b/i,
   /\bmultiple\s+modules\b/i,
   /\brewrite\s+(?:the\s+)?(?:entire|all|whole)\b/i,
   /\boverhaul\b/i,
   /\bfrom\s+scratch\b/i,
 ];
+
+const FILE_EXT_RE = /\b(?:[\w-]+\/)*[\w-]+\.(?:[tj]sx?|mjs|cjs|py|go|rs|java|rb|php|css|scss|html|json|ya?ml|md|sql|sh)\b/gi;
 
 /**
  * Classify the user's Mr.Fast prompt into an intent tier.
@@ -347,9 +353,19 @@ function classifyFastIntent(rawPrompt) {
     if (firstEffectiveIndex(intentText, pattern) >= 0) return "complex";
   }
 
-  // Check turbo patterns (explicit file + approach)
+  // Count distinct file paths (excluding mr.fast itself)
+  const files = new Set(
+    (intentText.match(FILE_EXT_RE) || [])
+      .map((f) => f.toLowerCase())
+      .filter((f) => f !== "mr.fast")
+  );
+  if (files.size >= 5) return "complex";
+  if (files.size >= 2) return "standard";
+
+  // Check turbo patterns (explicit single file + specific location/target)
   for (const pattern of TURBO_PATTERNS) {
-    if (pattern.test(intentText)) return "turbo";
+    const m = pattern.exec(intentText);
+    if (m && !/^mr\.fast$/i.test((m[1] || "").trim())) return "turbo";
   }
 
   // Default to standard (safest path for ambiguous prompts)
@@ -381,14 +397,20 @@ const DIRECTIVE_QUICK_CHECK = /\b(?:always|never|prefer|don'?t|make\s+sure)\b/i;
  * @returns {string[]}
  */
 export function extractDirectives(rawPrompt) {
-  // Fast path: skip all pattern matching if no directive keywords present
-  if (!DIRECTIVE_QUICK_CHECK.test(rawPrompt)) return [];
+  if (typeof rawPrompt !== "string") return [];
+  const cleaned = rawPrompt
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`\n]+`/g, " ")
+    .trim();
+  // Fast path: skip questions and prompts without directive keywords
+  if (!cleaned || /\?\s*$/.test(cleaned) || !DIRECTIVE_QUICK_CHECK.test(cleaned)) return [];
 
   const directives = [];
   for (const pattern of DIRECTIVE_PATTERNS) {
-    const match = rawPrompt.match(pattern);
+    const match = cleaned.match(pattern);
     if (match) {
-      // Use the full matched phrase as the directive (trim trailing punctuation)
+      const before = cleaned.slice(Math.max(0, match.index - 24), match.index);
+      if (/\b(?:cannot|can't|won't|doesn't|why|how|what|when|if|whether)\s+$/i.test(before)) continue;
       const directive = match[0].replace(/\.\s*$/, "").trim();
       if (directive.length >= 5 && directive.length <= 200) {
         directives.push(directive);

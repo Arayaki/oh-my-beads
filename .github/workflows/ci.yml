@@ -29,8 +29,8 @@ jobs:
         run: npm run eval:validate-corpora
       - name: Run adversarial trajectory hook-replay
         run: node scripts/eval/eval-behavioral.mjs --mode hook-replay
-      - name: Run Doc-Code Drift report
-        run: npm run eval:drift -- --report
+      - name: Run Doc-Code Drift gate (strict)
+        run: npm run eval:drift -- --strict
       - name: Run Hook Cold-Start Latency micro-benchmark
         run: npm run eval:bench-hooks
 

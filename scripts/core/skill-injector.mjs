@@ -188,8 +188,12 @@ export function scoreSkill(skill, prompt) {
     const lowerTrigger = trigger.toLowerCase();
     const isMultiWord = lowerTrigger.includes(" ");
     try {
-      // Word-boundary matching: \b ensures trigger matches whole words
-      const pattern = new RegExp(`\\b${escapeRegex(lowerTrigger)}\\b`, "i");
+      // Punctuation-safe word boundary matching: supports .env, c++, @scope, --flag, .mcp.json
+      const startsWord = /^\w/.test(lowerTrigger);
+      const endsWord = /\w$/.test(lowerTrigger);
+      const pre = startsWord ? "(?<![\\w])" : "(?:^|[\\s(\\[{\"',;:])";
+      const post = endsWord ? "(?![\\w])" : "(?=$|[\\s)\\]}\"',;:])";
+      const pattern = new RegExp(`${pre}${escapeRegex(lowerTrigger)}${post}`, "i");
       if (pattern.test(lowerPrompt)) {
         score += isMultiWord ? SCORE_PER_MULTI_WORD_TRIGGER : SCORE_PER_TRIGGER;
       }
@@ -320,9 +324,9 @@ export async function handle(input, host) {
   const data = payloadOf(input);
   const pi = host.kind === "pi";
 
-  // C1: only the workflow root may inject on pi. A peer's prompt is its spawn
-  // brief; the skill hook had no such gate (review P2-2).
+  // C1: only the workflow root may inject on pi. Also skip CC subagents.
   if (pi && !isWorkflowRoot(data, host)) return buildHookOutput(HOOK_EVENT, null);
+  if (!pi && (data?.agent_id || data?.agent_type)) return buildHookOutput(HOOK_EVENT, null);
 
   // P1-1: one selector. An incomplete or contradictory identity selects nothing.
   // AUD-01: when CC supplies session_id, scope injected-skills.json & session.json under
@@ -408,6 +412,12 @@ export async function handle(input, host) {
   // Cap at MAX_SKILLS
   const toInject = unsuppressed.slice(0, MAX_SKILLS);
 
+  // OMB_QUIET support: suppress at level 2 BEFORE mutating injected-skills.json
+  const quiet = getQuietLevel(host);
+  if (quiet >= 2) {
+    return buildHookOutput(HOOK_EVENT, null);
+  }
+
   // Track injected skills
   const updatedInjected = [...injected, ...toInject.map(s => s.name)];
   try {
@@ -417,12 +427,6 @@ export async function handle(input, host) {
   // Format and inject
   const injection = formatInjection(toInject);
   const skillNames = toInject.map(s => s.name).join(", ");
-
-  // OMB_QUIET support: suppress at level 2
-  const quiet = getQuietLevel(host);
-  if (quiet >= 2) {
-    return buildHookOutput(HOOK_EVENT, null);
-  }
 
   return buildHookOutput(
     HOOK_EVENT,

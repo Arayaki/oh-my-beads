@@ -398,9 +398,11 @@ export async function handle(input, host) {
       }
     }
     if (profile !== DEFAULT_PROFILE && overrides.length > 0) {
-      parts.push(`[Model Config] Profile: ${profile} | Custom model overrides active: ${overrides.join(", ")}`);
+      const resolved = Object.entries(config.models).map(([r, m]) => `${r}=${m}`).join(", ");
+      parts.push(`[Model Config] Profile: ${profile} | Custom model overrides active: ${overrides.join(", ")} | Resolved: ${resolved}`);
     } else if (profile !== DEFAULT_PROFILE) {
-      parts.push(`[Model Config] Profile: ${profile}`);
+      const resolved = Object.entries(config.models).map(([r, m]) => `${r}=${m}`).join(", ");
+      parts.push(`[Model Config] Profile: ${profile} | Resolved: ${resolved}`);
     } else if (overrides.length > 0) {
       parts.push(`[Model Config] Custom model overrides active: ${overrides.join(", ")}`);
     }

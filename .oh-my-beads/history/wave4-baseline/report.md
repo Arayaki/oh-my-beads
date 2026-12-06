@@ -75,3 +75,12 @@
 - **Binary:** `claude 2.1.332 (Claude Code)` — available.
 - **MCP (`beads-village@2.1.0`):** Configured in `claude mcp list`, currently `⏸ Pending approval (run claude to approve)`.
 - **Note:** When running live `--mode live` suites (`eval:reviewer`, `eval:behavioral`), ensure native Claude authentication (not a proxy that strips `mcp__beads-village__*` or collapses model IDs — `telemetry-harvest.mjs` and `eval-reviewer.mjs` will automatically flag `proxy_mismatch: true` if non-Claude models execute).
+
+---
+
+## 7. Live Reviewer Gold Smoke Attempt (`--mode live --subset smoke`)
+
+- **Command:** `npm run eval:reviewer -- --mode live --subset smoke`
+- **Observed Result:** Local `claude` OAuth token expired (`Failed to authenticate: this login reached its time limit and cannot be renewed. Run 'claude auth login' to sign in again, or use 'claude setup-token' and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs`). All 10 cases returned auth error (`models_observed: {}`, `total_cost_usd: 0`).
+- **Action:** Run `claude auth login` (or export `CLAUDE_CODE_OAUTH_TOKEN`) and re-run `npm run eval:reviewer -- --mode live --subset smoke --finder-verifier` to capture live Recall/Precision/κ metrics.
+

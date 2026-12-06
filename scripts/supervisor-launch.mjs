@@ -242,7 +242,7 @@ export function riskFacts(rec, skipMaxFiles) {
 export function buildFacts(S, n, trigger, slug, host) {
   const skipMax = loadConfig(host).review.skipMaxFiles;
   const beads = readAllReviews(S).map((rec) => ({
-    bead: rec.bead, status: rec.status, round: rec.round, bead_risk: rec.bead_risk, risk: rec.risk,
+    bead: rec.bead, status: rec.status, phase: rec.phase ?? null, round: rec.round, bead_risk: rec.bead_risk, risk: rec.risk,
     seats: rec.seats, seats_returned: rec.seats_returned, plan_reason: rec.plan_reason,
     downgrade_reason: rec.downgrade_reason, candidate: rec.candidate, decision: rec.decision,
     review_voided: rec.review_voided, void: rec.void, ignored: rec.ignored, ap: rec.ap,
@@ -384,14 +384,14 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
   if (isRound && mode !== "always") {
     const previewFacts = buildFacts(S, 0, trigger, slug, host);
     const audit = auditFacts(previewFacts);
-    if (audit.clean || mode === "deterministic") {
+    if (audit.clean || !audit.escalate || mode === "deterministic") {
       const res = updateSupervisor(S, (sup) => {
         let n = sup.next_n || 1;
         while (existsSync(join(cwd, reportRel(slug, n)))) n++;
         sup.next_n = n + 1;
         const run = {
-          n, token: randomUUID(), trigger, status: "COMPLETE", engine: "deterministic",
-          pid: 0, started_at: now, ended_at: now, denials: 0,
+          n, token: randomUUID(), trigger, status: "RUNNING", engine: "deterministic",
+          pid: 0, started_at: now, ended_at: null, denials: 0,
           report: reportRel(slug, n), p1: audit.p1Count,
         };
         sup.runs.push(run);
@@ -410,6 +410,12 @@ export function startRun({ cwd, S, trigger, transcript, cfg, host }) {
         const reportAbs = join(cwd, run.report);
         mkdirSync(dirname(reportAbs), { recursive: true });
         writeFileSync(reportAbs, renderDeterministicReport({ n: run.n, trigger, feature: slug, audit, facts }));
+        updateSupervisor(S, (sup) => {
+          const r = sup.runs.find((x) => x.n === run.n);
+          if (r) { r.status = "COMPLETE"; r.ended_at = now; }
+        }, host);
+        run.status = "COMPLETE";
+        run.ended_at = now;
       } catch (err) {
         finishRun(cwd, S, run.n, { status: "FAILED", reason: `deterministic write error: ${err.message}`, slug, trigger, host });
       }
