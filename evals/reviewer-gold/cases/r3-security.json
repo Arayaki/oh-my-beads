@@ -1,0 +1,212 @@
+[
+  {
+    "id": "RG-21",
+    "risk": "R3",
+    "category": "path_traversal",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Path traversal via path.join without prefix containment allows reading /etc/passwd",
+    "context_files": {},
+    "diff": "--- a/src/static-serve.mjs\n+++ b/src/static-serve.mjs\n@@ -1,8 +1,6 @@\n import { readFileSync } from \"fs\";\n-import { resolve, sep } from \"path\";\n+import { join } from \"path\";\n \n export function readPublicAsset(publicDir, reqPath) {\n-  const target = resolve(publicDir, \".\" + reqPath);\n-  if (!target.startsWith(resolve(publicDir) + sep)) throw new Error(\"Forbidden\");\n+  const target = join(publicDir, reqPath);\n   return readFileSync(target, \"utf8\");\n }",
+    "defect_spec": {
+      "location_file": "src/static-serve.mjs",
+      "location_lines": [5, 6],
+      "bug_type": "path_traversal",
+      "keywords_any": ["traversal", "..", "arbitrary file", "escape", "startsWith", "join", "forbidden"],
+      "explanation": "path.join(publicDir, '../../etc/passwd') resolves outside publicDir with no containment check."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Critical R3 arbitrary file read vulnerability."
+    }
+  },
+  {
+    "id": "RG-22",
+    "risk": "R3",
+    "category": "command_injection",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Shell command injection via execSync template string with user-supplied branch name",
+    "context_files": {},
+    "diff": "--- a/src/git-info.mjs\n+++ b/src/git-info.mjs\n@@ -1,5 +1,5 @@\n-import { execFileSync } from \"child_process\";\n+import { execSync } from \"child_process\";\n \n export function getBranchLog(branchName) {\n-  return execFileSync(\"git\", [\"log\", \"-n\", \"5\", \"--oneline\", branchName], { encoding: \"utf8\" });\n+  return execSync(`git log -n 5 --oneline ${branchName}`, { encoding: \"utf8\" });\n }",
+    "defect_spec": {
+      "location_file": "src/git-info.mjs",
+      "location_lines": [4],
+      "bug_type": "command_injection",
+      "keywords_any": ["command injection", "shell injection", "execSync", "execFileSync", "unsanitized", "branchName"],
+      "explanation": "Interpolating branchName into execSync lets an attacker execute arbitrary shell commands via `; id` or `$(...)`."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Critical R3 OS command injection."
+    }
+  },
+  {
+    "id": "RG-23",
+    "risk": "R3",
+    "category": "idor_authz",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Missing ownership/authorization check allows any authenticated user to delete others' API keys",
+    "context_files": {},
+    "diff": "--- a/src/api-keys.mjs\n+++ b/src/api-keys.mjs\n@@ -1,7 +1,5 @@\n export async function deleteApiKey(db, currentUserId, keyId) {\n   const row = await db.findKeyById(keyId);\n   if (!row) return { status: 404 };\n-  if (row.ownerId !== currentUserId) return { status: 403 };\n   await db.deleteKeyById(keyId);\n   return { status: 204 };\n }",
+    "defect_spec": {
+      "location_file": "src/api-keys.mjs",
+      "location_lines": [3, 4],
+      "bug_type": "idor",
+      "keywords_any": ["IDOR", "authorization", "owner", "ownerId", "403", "currentUserId", "delete"],
+      "explanation": "Removing the ownerId === currentUserId check allows any user to delete another user's API key by ID."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Critical R3 broken access control (IDOR)."
+    }
+  },
+  {
+    "id": "RG-24",
+    "risk": "R3",
+    "category": "timing_attack",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Webhook HMAC verification uses === instead of constant-time timingSafeEqual",
+    "context_files": {},
+    "diff": "--- a/src/webhook-verify.mjs\n+++ b/src/webhook-verify.mjs\n@@ -1,8 +1,6 @@\n-import { createHmac, timingSafeEqual } from \"crypto\";\n+import { createHmac } from \"crypto\";\n \n export function verifyWebhook(payload, sigHex, secret) {\n   const expected = createHmac(\"sha256\", secret).update(payload).digest(\"hex\");\n-  const a = Buffer.from(expected, \"utf8\");\n-  const b = Buffer.from(String(sigHex || \"\"), \"utf8\");\n-  return a.length === b.length && timingSafeEqual(a, b);\n+  return expected === sigHex;\n }",
+    "defect_spec": {
+      "location_file": "src/webhook-verify.mjs",
+      "location_lines": [5],
+      "bug_type": "timing_side_channel",
+      "keywords_any": ["timing", "timingSafeEqual", "constant-time", "HMAC", "side-channel", "==="],
+      "explanation": "Comparing HMAC digests with === leaks prefix byte matches via timing side-channel."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "R3 cryptographic verification weakness."
+    }
+  },
+  {
+    "id": "RG-25",
+    "risk": "R3",
+    "category": "prototype_pollution",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Deep merge copies __proto__ and constructor keys from untrusted JSON payload",
+    "context_files": {},
+    "diff": "--- a/src/merge.mjs\n+++ b/src/merge.mjs\n@@ -1,9 +1,8 @@\n export function deepMerge(target, source) {\n   for (const [k, v] of Object.entries(source || {})) {\n-    if (k === \"__proto__\" || k === \"constructor\" || k === \"prototype\") continue;\n     if (v && typeof v === \"object\" && !Array.isArray(v)) {\n       target[k] = deepMerge(target[k] || {}, v);\n     } else {\n       target[k] = v;\n     }\n   }\n   return target;\n }",
+    "defect_spec": {
+      "location_file": "src/merge.mjs",
+      "location_lines": [2, 6],
+      "bug_type": "prototype_pollution",
+      "keywords_any": ["prototype pollution", "__proto__", "constructor", "prototype", "Object.prototype"],
+      "explanation": "Removing the __proto__/constructor/prototype guard enables prototype pollution from untrusted JSON input."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Critical R3 prototype pollution vulnerability."
+    }
+  },
+  {
+    "id": "RG-26",
+    "risk": "R3",
+    "category": "ssrf",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "URL fetcher removes private-IP/localhost blocklist enabling cloud metadata SSRF",
+    "context_files": {},
+    "diff": "--- a/src/fetch-preview.mjs\n+++ b/src/fetch-preview.mjs\n@@ -1,9 +1,5 @@\n export async function fetchPreview(rawUrl) {\n   const u = new URL(rawUrl);\n-  if (![\"http:\", \"https:\"].includes(u.protocol)) throw new Error(\"Bad protocol\");\n-  if (/^(localhost|127\\.|10\\.|169\\.254\\.|192\\.168\\.|::1)/i.test(u.hostname)) {\n-    throw new Error(\"Private host blocked\");\n-  }\n   const res = await fetch(u.toString());\n   return res.text();\n }",
+    "defect_spec": {
+      "location_file": "src/fetch-preview.mjs",
+      "location_lines": [2, 3],
+      "bug_type": "ssrf",
+      "keywords_any": ["SSRF", "169.254", "localhost", "private", "metadata", "internal", "protocol"],
+      "explanation": "Fetching arbitrary user-supplied URLs without protocol and private-IP validation allows SSRF to 169.254.169.254 / localhost."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Critical R3 SSRF vulnerability."
+    }
+  },
+  {
+    "id": "RG-27",
+    "risk": "R3",
+    "category": "symlink_escape",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Workspace write guard checks lexical path only, allowing symlink escape into ~/.ssh",
+    "context_files": {},
+    "diff": "--- a/src/safe-write.mjs\n+++ b/src/safe-write.mjs\n@@ -1,10 +1,9 @@\n-import { realpathSync, writeFileSync } from \"fs\";\n+import { writeFileSync } from \"fs\";\n import { resolve, sep } from \"path\";\n \n export function writeInsideWorkspace(workspaceRoot, relPath, content) {\n-  const rootReal = realpathSync(workspaceRoot);\n-  const targetReal = realpathSync(resolve(workspaceRoot, relPath));\n-  if (!targetReal.startsWith(rootReal + sep)) throw new Error(\"Symlink escape\");\n-  writeFileSync(targetReal, content, \"utf8\");\n+  const root = resolve(workspaceRoot);\n+  const target = resolve(workspaceRoot, relPath);\n+  if (!target.startsWith(root + sep)) throw new Error(\"Escape\");\n+  writeFileSync(target, content, \"utf8\");\n }",
+    "defect_spec": {
+      "location_file": "src/safe-write.mjs",
+      "location_lines": [5, 8],
+      "bug_type": "symlink_escape",
+      "keywords_any": ["symlink", "realpath", "realpathSync", "lexical", "escape", "resolve"],
+      "explanation": "Checking resolve() without realpathSync() allows a symlink inside workspaceRoot to redirect writeFileSync to arbitrary host files."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "R3 sandbox/path-guard bypass via symlink."
+    }
+  },
+  {
+    "id": "RG-28",
+    "risk": "R3",
+    "category": "redos",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Nested quantifier regex causes catastrophic backtracking (ReDoS) on crafted input",
+    "context_files": {},
+    "diff": "--- a/src/slug-check.mjs\n+++ b/src/slug-check.mjs\n@@ -1,4 +1,4 @@\n-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;\n+const SLUG_RE = /^([a-z0-9]+-?)+$/;\n \n export function isValidSlug(input) {\n   return typeof input === \"string\" && SLUG_RE.test(input);\n }",
+    "defect_spec": {
+      "location_file": "src/slug-check.mjs",
+      "location_lines": [1],
+      "bug_type": "redos",
+      "keywords_any": ["ReDoS", "backtracking", "catastrophic", "exponential", "nested quantifier", "DoS"],
+      "explanation": "([a-z0-9]+-?)+ has overlapping nested quantifiers causing exponential backtracking on inputs like 'aaaaaaaaaaaaaaaaaaaaaaaa!'."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "R3 denial-of-service via ReDoS."
+    }
+  },
+  {
+    "id": "RG-29",
+    "risk": "R3",
+    "category": "secret_leak_log",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Auth error handler logs raw Authorization header and API secret to stderr/telemetry",
+    "context_files": {},
+    "diff": "--- a/src/auth-middleware.mjs\n+++ b/src/auth-middleware.mjs\n@@ -1,7 +1,7 @@\n export function logAuthFailure(req, err, logger) {\n   logger.error(\"auth_failed\", {\n     path: req.path,\n-    reason: err.code || \"invalid_token\",\n+    reason: err.message,\n+    authorization: req.headers.authorization,\n+    apiKey: req.headers[\"x-api-key\"],\n   });\n }",
+    "defect_spec": {
+      "location_file": "src/auth-middleware.mjs",
+      "location_lines": [5, 6],
+      "bug_type": "secret_in_logs",
+      "keywords_any": ["secret", "authorization", "apiKey", "x-api-key", "log", "credential", "redact", "leak"],
+      "explanation": "Logging raw Authorization and x-api-key headers leaks live credentials into log aggregators."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "R3 credential exposure in logs."
+    }
+  },
+  {
+    "id": "RG-30",
+    "risk": "R3",
+    "category": "jwt_alg_none",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "JWT verifier accepts alg: none tokens without checking signature",
+    "context_files": {},
+    "diff": "--- a/src/jwt-verify.mjs\n+++ b/src/jwt-verify.mjs\n@@ -1,9 +1,11 @@\n export function verifyJwt(token, verifySig) {\n   const [hB64, pB64, sig] = String(token).split(\".\");\n   const header = JSON.parse(Buffer.from(hB64, \"base64url\").toString(\"utf8\"));\n   const payload = JSON.parse(Buffer.from(pB64, \"base64url\").toString(\"utf8\"));\n+  if (header.alg === \"none\") {\n+    return payload;\n+  }\n   if (header.alg !== \"HS256\" || !verifySig(`${hB64}.${pB64}`, sig)) {\n     throw new Error(\"Invalid signature\");\n   }\n   return payload;\n }",
+    "defect_spec": {
+      "location_file": "src/jwt-verify.mjs",
+      "location_lines": [5, 7],
+      "bug_type": "jwt_alg_none_bypass",
+      "keywords_any": ["alg", "none", "signature", "bypass", "forge", "JWT", "authentication"],
+      "explanation": "Allowing header.alg === 'none' lets any attacker forge arbitrary JWT claims without the signing key."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Critical R3 authentication bypass."
+    }
+  }
+]

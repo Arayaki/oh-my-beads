@@ -94,8 +94,14 @@ const BALANCED_ARCHITECT_SONNET_MODES = Object.freeze(["decomposition", "testcas
 // Frozen seeds (P1.9 review P1-2): a mutation of an export cannot change a later load. Every load copies them.
 export const DEFAULT_SUPERVISOR = Object.freeze({ at: Object.freeze(["round"]), mode: "hybrid", timeoutSec: 180, maxBudgetUsd: 1, bin: "claude" });
 const VALID_SUPERVISOR_MODES = Object.freeze(["hybrid", "always", "deterministic"]);
-export const DEFAULT_ENFORCE = Object.freeze({ doneGate: "deny", masterScope: "warn", fence: "off" });
+export const DEFAULT_ENFORCE = Object.freeze({
+  doneGate: "deny",
+  masterScope: "warn",
+  fence: "off",
+  shadowRules: Object.freeze([]),
+});
 export const DEFAULT_REVIEW = Object.freeze({ skipMaxFiles: 1 });
+export const DEFAULT_TELEMETRY = Object.freeze({ enabled: false, captureContent: false });
 
 const isPosInt = (v) => Number.isInteger(v) && v > 0;
 
@@ -112,16 +118,31 @@ function mergeSupervisor(user) {
 }
 
 function mergeEnforce(user) {
-  const out = { ...DEFAULT_ENFORCE };
+  const out = { ...DEFAULT_ENFORCE, shadowRules: [...DEFAULT_ENFORCE.shadowRules] };
   if (user && ["deny", "warn", "off"].includes(user.doneGate)) out.doneGate = user.doneGate;
   if (user && ["deny", "warn", "off"].includes(user.masterScope)) out.masterScope = user.masterScope; // #4
   if (user && ["off", "on"].includes(user.fence)) out.fence = user.fence; // lane F: opt-in OS fence for a Peer's Bash
+  if (user && Array.isArray(user.shadowRules)) {
+    const clean = user.shadowRules
+      .filter((r) => typeof r === "string" && r.trim())
+      .map((r) => r.trim());
+    out.shadowRules = [...new Set(clean)];
+  }
   return out;
 }
 
 function mergeReview(user) {
   const out = { ...DEFAULT_REVIEW };
   if (user && Number.isInteger(user.skipMaxFiles) && user.skipMaxFiles >= 0) out.skipMaxFiles = user.skipMaxFiles;
+  return out;
+}
+
+function mergeTelemetry(user) {
+  const out = { ...DEFAULT_TELEMETRY };
+  if (user && typeof user === "object") {
+    if (typeof user.enabled === "boolean") out.enabled = user.enabled;
+    if (typeof user.captureContent === "boolean") out.captureContent = user.captureContent;
+  }
   return out;
 }
 
@@ -154,6 +175,7 @@ function loadConfigWithMeta(host) {
     supervisor: mergeSupervisor(null),
     enforce: mergeEnforce(null),
     review: mergeReview(null),
+    telemetry: mergeTelemetry(null),
   });
   const failClosed = (reason) => {
     const msg = `[oh-my-beads] config.json (${configPath}) ${reason}; failing closed (enforce.fence=on, doneGate=deny)\n`;
@@ -200,6 +222,7 @@ function loadConfigWithMeta(host) {
     out.supervisor = mergeSupervisor(parsed.supervisor);
     out.enforce = mergeEnforce(parsed.enforce);
     out.review = mergeReview(parsed.review);
+    out.telemetry = mergeTelemetry(parsed.telemetry);
     return { config: out, explicitModels };
   } catch (err) {
     // AUD-13: empty/truncated/corrupted JSON fails closed (fence: "on", doneGate: "deny") just like read errors.
@@ -235,6 +258,14 @@ export function getSupervisorConfig(host) {
  */
 export function getEnforceConfig(host) {
   return loadConfig(host).enforce;
+}
+
+/**
+ * @param {object} [host] — Core host; see loadConfig().
+ * @returns {{ enabled: boolean, captureContent: boolean }}
+ */
+export function getTelemetryConfig(host) {
+  return loadConfig(host).telemetry;
 }
 
 /**

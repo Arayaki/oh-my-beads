@@ -38,6 +38,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { readJson, writeJsonAtomic, isRegularFile } from "./helpers.mjs";
 import { getSupervisorConfig, loadConfig, getModelForRole } from "./config.mjs";
 import { withLock, readAllReviews, readHealth } from "./review-state.mjs";
+import { redactJsonlContent } from "./redact.mjs";
 import { readOnlySet } from "./readonly-set.mjs";
 import { auditFacts, renderDeterministicReport } from "./supervisor-audit.mjs";
 
@@ -287,15 +288,22 @@ export const transcriptsDir = (S, n) => join(S, "supervisor", String(n), "transc
  * `<S>/supervisor/<n>/transcripts/` and give the Supervisor that directory alone.
  * @returns {string[]} the copied paths (missing or unreadable sources are skipped)
  */
-export function copyTranscripts(S, n, sources) {
+export function copyTranscripts(S, n, sources, host) {
   const dir = transcriptsDir(S, n);
   const out = [];
+  const env = envOf(host);
+  const captureContent = env.OMB_TELEMETRY_CAPTURE_CONTENT === "1" || loadConfig(host).telemetry.captureContent === true;
   sources.forEach((src, i) => {
     try {
       if (!String(src).endsWith(".jsonl") || !statSync(src).isFile()) return;
       mkdirSync(dir, { recursive: true });
       const dest = join(dir, `${i}-${basename(src)}`);
-      copyFileSync(src, dest);
+      if (captureContent) {
+        copyFileSync(src, dest);
+      } else {
+        const raw = readFileSync(src, "utf8");
+        writeFileSync(dest, redactJsonlContent(raw), "utf8");
+      }
       out.push(dest);
     } catch { /* gone or unreadable: the Supervisor lists it under Unchecked */ }
   });

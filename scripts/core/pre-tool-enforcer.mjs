@@ -37,7 +37,8 @@ import { join, resolve, sep, dirname, basename } from "path";
 import { statSync, lstatSync, realpathSync, readlinkSync, accessSync, constants as FS } from "fs";
 import { resolveStateDir, getProjectStateRoot, getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "../helpers.mjs";
-import { getEnforceConfig, getSupervisorConfig } from "../config.mjs";
+import { getEnforceConfig, getSupervisorConfig, loadConfig } from "../config.mjs";
+import { appendTelemetry, extractRuleId, isTelemetryEnabled } from "../telemetry.mjs";
 import { readReview, updateReview, evaluateDoneGate, readHealth, updateHealth, withLock } from "../review-state.mjs";
 import { gateCheck } from "../supervisor-launch.mjs";
 import { beadCliCalls, isBeadRead, isHelpCall, beadsWriteTarget, fenceEscapeLaunchers } from "../bash-beads.mjs";
@@ -874,9 +875,47 @@ export function handle(input, host, options = {}) {
   // master-scope check is rethrown so the guard boundary reports GUARD_ERROR, instead of the CC
   // behaviour (log to stderr and let the call through). The CC shell never sets it.
   const strict = options.strict === true;
-  const emit = (decision, reason) => decisionOutput(decision, reason, host);
+  const startedMs = typeof performance !== "undefined" ? performance.now() : host.now();
   const stderr = (text) => host.io?.stderr?.(text);
   let data = input;
+  let loc = null;
+  const elapsedMs = () => {
+    const dt = (typeof performance !== "undefined" ? performance.now() : host.now()) - startedMs;
+    return Math.max(0, Math.round(dt * 100) / 100);
+  };
+  const emit = (decision, reason) => {
+    try {
+      const cfg = loadConfig(host);
+      const ruleId = decision === "allow" ? null : extractRuleId(reason);
+      const shadowList = Array.isArray(cfg?.enforce?.shadowRules) ? cfg.enforce.shadowRules : [];
+      const canShadow = decision === "block"
+        && ruleId !== null
+        && ruleId !== "IDENTITY"
+        && ruleId !== "GUARD-ERROR"
+        && ruleId !== "REQUEST"
+        && (shadowList.includes(ruleId) || shadowList.includes("*"));
+      const telOn = isTelemetryEnabled(cfg, host);
+      if (canShadow || telOn) {
+        const stateDir = typeof loc === "function" ? loc()?.stateDir : null;
+        const roleInfo = data && typeof data === "object" ? detectRole(data, host) : { role: null };
+        appendTelemetry(stateDir, {
+          "trace_id": data?.session_id || null,
+          "gen_ai.operation.name": "hook.evaluate",
+          "hook.name": "pre-tool-enforcer",
+          "hook.decision": canShadow ? "shadow_deny" : (decision === "block" ? "deny" : decision),
+          "hook.rule_id": ruleId,
+          "hook.latency_ms": elapsedMs(),
+          "tool.name": data?.tool_name || null,
+          "agent.id": data?.agent_id || null,
+          "agent.role": roleInfo.role || "master",
+        }, host, { captureContent: cfg?.telemetry?.captureContent === true });
+      }
+      if (canShadow) {
+        return decisionOutput("allow", undefined, host);
+      }
+    } catch { /* telemetry/shadow must never break enforcement */ }
+    return decisionOutput(decision, reason, host);
+  };
   // Unparseable stdin (the shell passes undefined) allows, exactly as before. A JSON null is not
   // undefined: it throws at `data.tool_name` below, the same uncaught error the old hook raised.
   // pi has no such allow: an absent or malformed request is refused (the guard boundary reports it as GUARD_ERROR).
@@ -886,7 +925,7 @@ export function handle(input, host, options = {}) {
     }
   } else if (data === undefined) return emit("allow");
 
-  let loc;
+  // `loc` is declared at handle() top so telemetry/shadow logging can resolve stateDir safely.
   if (host.kind === "pi") {
     // The workflow identity is the adapter's trusted argument (`options.workflow`), never a field of the tool payload. Payload
     // workflow, agent_id and agent_type are dropped before selection; absent adapter identity falls back to the host's own

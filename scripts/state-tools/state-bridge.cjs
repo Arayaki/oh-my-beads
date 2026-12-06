@@ -385,7 +385,7 @@ function computeStatusMetrics(session, subagents, reviews, supervisor) {
   };
 }
 
-function cmdStatus(args) {
+async function cmdStatus(args) {
   const cwd = getProjectRoot();
   const projectRoot = getProjectStateRoot(cwd);
   const sessionId = args["session-id"] || process.env.CLAUDE_SESSION_ID || null;
@@ -399,6 +399,15 @@ function cmdStatus(args) {
     || (session ? null : readJson(resolvePath(cwd, projectRoot, sessionId, "supervisor.json")));
   const reviews = readSessionReviews(activeDir);
   const metrics = computeStatusMetrics(session, subagents, reviews, supervisor);
+
+  let telemetry = null;
+  try {
+    const { pathToFileURL } = require("url");
+    const harvestMod = await import(pathToFileURL(join(__dirname, "..", "telemetry-harvest.mjs")).href);
+    telemetry = harvestMod.harvestSession(activeDir, {
+      mainTranscript: typeof args.transcript === "string" ? args.transcript : null,
+    });
+  } catch { /* best effort: keep status resilient */ }
 
   process.stdout.write(JSON.stringify({
     success: true,
@@ -416,6 +425,7 @@ function cmdStatus(args) {
     active_subagents: (subagents?.agents || []).filter(a => a.status === "running").length,
     total_subagents: (subagents?.agents || []).length,
     metrics,
+    telemetry,
   }));
 }
 

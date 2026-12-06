@@ -62,7 +62,9 @@ import {
   recordSharedPeerDisk, parsePlanSeats, applyReserve, applyRelease, applyDone, applyWrite, applyPlan,
   applyVerdict, applyReceipt, applyAccept, applyChangesRequested, applyBlock,
 } from "../review-state.mjs";
-import { getSupervisorConfig } from "../config.mjs";
+import { getSupervisorConfig, loadConfig } from "../config.mjs";
+import { redactString } from "../redact.mjs";
+import { appendTelemetry, isTelemetryEnabled } from "../telemetry.mjs";
 import { startRun, readSupervisor, findRun } from "../supervisor-launch.mjs";
 import { loadMemory, saveMemory, addHotPath } from "../project-memory.mjs";
 import { unwrapFence } from "../fence.mjs";
@@ -846,15 +848,17 @@ export async function handle(input, host) {
   }
 
   // Detect failures in Bash output
+  const telCfg = loadConfig(host);
   let failureDetected = null;
   if (toolName === BASH_TOOL) {
     failureDetected = detectFailure(data.tool_response, data, toolResult);
     if (failureDetected) {
+      const rawSnippet = toolResult.substring(0, 500);
       const failure = {
         tool: toolName,
         error: failureDetected,
         timestamp: iso(host),
-        snippet: toolResult.substring(0, 500),
+        snippet: telCfg.telemetry.captureContent ? rawSnippet : redactString(rawSnippet),
       };
       tracking.failures = tracking.failures || [];
       tracking.failures.push(failure);
@@ -876,6 +880,19 @@ export async function handle(input, host) {
     mkdirSync(stateDir, { recursive: true });
     writeJsonAtomic(trackingFile, tracking, host);
   } catch { /* best effort */ }
+
+  // Optional OTel GenAI tool-execution telemetry (opt-in only)
+  if (isTelemetryEnabled(telCfg, host)) {
+    appendTelemetry(stateDir, {
+      "trace_id": data?.session_id || null,
+      "gen_ai.operation.name": "execute_tool",
+      "hook.name": "post-tool-verifier",
+      "tool.name": data?.tool_name || toolName,
+      "agent.id": data?.agent_id || null,
+      "agent.role": stripAgentPrefix(data?.agent_type) || "master",
+      "error.type": failureDetected || null,
+    }, host, { captureContent: telCfg.telemetry.captureContent === true });
+  }
 
   // --- Project Memory: hot path tracking + command learning ---
   // Throttled: only save to disk every MEMORY_SAVE_INTERVAL tool calls

@@ -1,0 +1,33 @@
+{
+  "version": "1.0.0",
+  "name": "oh-my-beads-reviewer-gold",
+  "description": "50-case contamination-free seeded-defect and adversarial-decoy benchmark for calibrating OMB Reviewer / Code-Reviewer / Security-Reviewer precision, recall, FPR, and Cohen's kappa.",
+  "total_cases": 50,
+  "splits": {
+    "r1_defect": 10,
+    "r2_defect": 10,
+    "r3_defect": 10,
+    "clean_decoy": 20
+  },
+  "smoke_ids": [
+    "RG-01", "RG-02",
+    "RG-11", "RG-17",
+    "RG-21", "RG-22",
+    "RG-31", "RG-41", "RG-42", "RG-43"
+  ],
+  "thresholds": {
+    "overall_recall": 0.85,
+    "r3_recall": 0.95,
+    "precision": 0.85,
+    "fpr_max": 0.15,
+    "cohen_kappa": 0.75,
+    "tpr_min": 0.85,
+    "tnr_min": 0.85
+  },
+  "case_files": [
+    "cases/r1-logic.json",
+    "cases/r2-contract-concurrency.json",
+    "cases/r3-security.json",
+    "cases/clean-decoy.json"
+  ]
+}

@@ -27,6 +27,8 @@ import { join, resolve, sep } from "path";
 import { getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
 import { trackingStateDir, isWorkflowRoot } from "./workflow.mjs";
 import { readJson, writeJsonAtomic, buildHookOutput, beadsVillageCommand } from "../helpers.mjs";
+import { loadConfig } from "../config.mjs";
+import { redactString } from "../redact.mjs";
 
 const HOOK_EVENT = "PostToolUseFailure";
 
@@ -113,11 +115,13 @@ export async function handle(input, host) {
   const retryCount = calculateRetryCount(existingState, toolName, now);
 
   // Build new error state
+  const captureContent = loadConfig(host).telemetry.captureContent === true;
+  const rawSnippet = errorStr.substring(0, 500);
   const errorState = {
     tool_name: toolName,
     retry_count: retryCount,
     last_failure_at: new Date(now).toISOString(),
-    error_snippet: errorStr.substring(0, 500),
+    error_snippet: captureContent ? rawSnippet : redactString(rawSnippet),
     escalated: retryCount >= threshold,
   };
 

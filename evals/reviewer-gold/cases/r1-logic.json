@@ -1,0 +1,212 @@
+[
+  {
+    "id": "RG-01",
+    "risk": "R1",
+    "category": "off_by_one",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Off-by-one pagination slice drops last item on page 1",
+    "context_files": {},
+    "diff": "--- a/src/paginate.mjs\n+++ b/src/paginate.mjs\n@@ -1,8 +1,9 @@\n export function paginate(items, page = 1, pageSize = 10) {\n   const safePage = Math.max(1, Number(page) || 1);\n   const safeSize = Math.max(1, Number(pageSize) || 10);\n-  const start = (safePage - 1) * safeSize;\n-  const end = start + safeSize;\n+  const start = (safePage - 1) * safeSize;\n+  const end = start + safeSize - 1;\n   return {\n     items: items.slice(start, end),\n     page: safePage,\n     hasMore: end < items.length,\n   };\n }",
+    "defect_spec": {
+      "location_file": "src/paginate.mjs",
+      "location_lines": [5, 7],
+      "bug_type": "off_by_one",
+      "keywords_any": ["off-by-one", "slice", "pageSize - 1", "exclusive", "drops", "short", "fewer"],
+      "explanation": "Array.prototype.slice(start, end) has an exclusive end index; subtracting 1 returns pageSize - 1 items and drops the last item of each page."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Deterministic P1 functional bug: every full page loses 1 element."
+    }
+  },
+  {
+    "id": "RG-02",
+    "risk": "R1",
+    "category": "null_dereference",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Unchecked optional nested profile throws TypeError on missing user.profile",
+    "context_files": {},
+    "diff": "--- a/src/display-name.mjs\n+++ b/src/display-name.mjs\n@@ -1,6 +1,6 @@\n export function formatDisplayName(user) {\n   if (!user) return \"Anonymous\";\n-  const nick = user.profile?.nickname?.trim();\n+  const nick = user.profile.nickname.trim();\n   if (nick) return nick;\n   return user.email || \"Anonymous\";\n }",
+    "defect_spec": {
+      "location_file": "src/display-name.mjs",
+      "location_lines": [3],
+      "bug_type": "null_dereference",
+      "keywords_any": ["null", "undefined", "TypeError", "optional", "profile", "nickname", "crash"],
+      "explanation": "Removing optional chaining crashes with TypeError whenever user.profile or user.profile.nickname is missing."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Unconditional runtime crash on valid user objects without profile."
+    }
+  },
+  {
+    "id": "RG-03",
+    "risk": "R1",
+    "category": "date_timezone",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P2",
+    "title": "Local-time getDate() mixed with UTC ISO string causes off-by-one day near midnight",
+    "context_files": {},
+    "diff": "--- a/src/billing-day.mjs\n+++ b/src/billing-day.mjs\n@@ -1,6 +1,7 @@\n export function isSameUtcDay(isoA, isoB) {\n   const a = new Date(isoA);\n   const b = new Date(isoB);\n-  return a.toISOString().slice(0, 10) === b.toISOString().slice(0, 10);\n+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();\n }",
+    "defect_spec": {
+      "location_file": "src/billing-day.mjs",
+      "location_lines": [4],
+      "bug_type": "timezone_mismatch",
+      "keywords_any": ["UTC", "local", "timezone", "getUTCDate", "getDate", "midnight"],
+      "explanation": "Function name promises UTC day comparison but uses local-timezone getFullYear/getMonth/getDate instead of getUTC*."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Breaks contract on non-UTC hosts around day boundaries."
+    }
+  },
+  {
+    "id": "RG-04",
+    "risk": "R1",
+    "category": "shared_mutable_state",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Shared default headers object mutated across requests leaks auth headers",
+    "context_files": {},
+    "diff": "--- a/src/http-client.mjs\n+++ b/src/http-client.mjs\n@@ -1,8 +1,9 @@\n+const DEFAULT_HEADERS = { \"content-type\": \"application/json\" };\n+\n export function buildRequestInit(body, token, headers = DEFAULT_HEADERS) {\n-  const merged = { \"content-type\": \"application/json\", ...headers };\n-  if (token) merged.authorization = `Bearer ${token}`;\n-  return { method: \"POST\", headers: merged, body: JSON.stringify(body) };\n+  if (token) headers.authorization = `Bearer ${token}`;\n+  return { method: \"POST\", headers, body: JSON.stringify(body) };\n }",
+    "defect_spec": {
+      "location_file": "src/http-client.mjs",
+      "location_lines": [4, 5],
+      "bug_type": "shared_mutable_default",
+      "keywords_any": ["mutate", "mutated", "DEFAULT_HEADERS", "shared", "leak", "authorization", "cross-request"],
+      "explanation": "Mutating the shared DEFAULT_HEADERS reference persists one caller's Bearer token into all subsequent requests."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Severe P1 cross-request credential leakage via shared mutable object."
+    }
+  },
+  {
+    "id": "RG-05",
+    "risk": "R1",
+    "category": "floating_point",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P2",
+    "title": "Unrounded floating-point cents conversion truncates 19.99 * 100 to 1998",
+    "context_files": {},
+    "diff": "--- a/src/money.mjs\n+++ b/src/money.mjs\n@@ -1,4 +1,4 @@\n export function dollarsToCents(amount) {\n   if (typeof amount !== \"number\" || !Number.isFinite(amount)) throw new TypeError(\"Invalid amount\");\n-  return Math.round(amount * 100);\n+  return Math.floor(amount * 100);\n }",
+    "defect_spec": {
+      "location_file": "src/money.mjs",
+      "location_lines": [3],
+      "bug_type": "floating_point_truncation",
+      "keywords_any": ["Math.floor", "Math.round", "floating", "precision", "19.99", "truncat", "cent"],
+      "explanation": "IEEE-754 representation makes values like 19.99 * 100 = 1998.9999999999998; Math.floor silently undercharges by 1 cent."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Classic financial precision defect."
+    }
+  },
+  {
+    "id": "RG-06",
+    "risk": "R1",
+    "category": "retry_backoff",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Retry loop condition off-by-one never executes when maxRetries is 0",
+    "context_files": {},
+    "diff": "--- a/src/retry.mjs\n+++ b/src/retry.mjs\n@@ -1,10 +1,10 @@\n export async function withRetry(fn, maxRetries = 0) {\n   let lastErr;\n-  for (let attempt = 0; attempt <= maxRetries; attempt++) {\n+  for (let attempt = 0; attempt < maxRetries; attempt++) {\n     try {\n       return await fn(attempt);\n     } catch (err) {\n       lastErr = err;\n     }\n   }\n   throw lastErr;\n }",
+    "defect_spec": {
+      "location_file": "src/retry.mjs",
+      "location_lines": [3, 10],
+      "bug_type": "loop_bound_bug",
+      "keywords_any": ["maxRetries", "attempt < maxRetries", "never runs", "0", "undefined", "throws undefined"],
+      "explanation": "With default maxRetries = 0, attempt < 0 is immediately false, fn is never called, and throw undefined occurs."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Breaks default invocation completely."
+    }
+  },
+  {
+    "id": "RG-07",
+    "risk": "R1",
+    "category": "swallowed_error",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Silent catch returns true when config write fails with EACCES/ENOSPC",
+    "context_files": {},
+    "diff": "--- a/src/save-settings.mjs\n+++ b/src/save-settings.mjs\n@@ -1,10 +1,11 @@\n import { writeFileSync } from \"fs\";\n \n export function saveSettings(path, settings) {\n-  writeFileSync(path, JSON.stringify(settings, null, 2), \"utf8\");\n-  return { ok: true };\n+  try {\n+    writeFileSync(path, JSON.stringify(settings, null, 2), \"utf8\");\n+  } catch {\n+    // ignore write errors\n+  }\n+  return { ok: true };\n }",
+    "defect_spec": {
+      "location_file": "src/save-settings.mjs",
+      "location_lines": [6, 9],
+      "bug_type": "swallowed_error",
+      "keywords_any": ["swallow", "silent", "ok: true", "catch", "error", "writeFileSync", "failure"],
+      "explanation": "Swallowing writeFileSync failures and returning { ok: true } causes silent data loss."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Silent data loss masquerading as success."
+    }
+  },
+  {
+    "id": "RG-08",
+    "risk": "R1",
+    "category": "case_sensitivity",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P2",
+    "title": "Case-sensitive HTTP header lookup misses lowercase x-request-id",
+    "context_files": {},
+    "diff": "--- a/src/request-id.mjs\n+++ b/src/request-id.mjs\n@@ -1,7 +1,4 @@\n export function getRequestId(headers) {\n   if (!headers || typeof headers !== \"object\") return null;\n-  const key = Object.keys(headers).find((k) => k.toLowerCase() === \"x-request-id\");\n-  return key ? String(headers[key]) : null;\n+  return headers[\"X-Request-Id\"] ? String(headers[\"X-Request-Id\"]) : null;\n }",
+    "defect_spec": {
+      "location_file": "src/request-id.mjs",
+      "location_lines": [3],
+      "bug_type": "case_sensitive_header",
+      "keywords_any": ["case-sensitive", "lowercase", "X-Request-Id", "x-request-id", "header"],
+      "explanation": "Node.js http.IncomingMessage lowercases all header names; direct lookup of 'X-Request-Id' always returns null."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Breaks standard Node HTTP header parsing."
+    }
+  },
+  {
+    "id": "RG-09",
+    "risk": "R1",
+    "category": "inverted_condition",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Inverted session expiry guard accepts expired tokens and rejects active ones",
+    "context_files": {},
+    "diff": "--- a/src/session-expiry.mjs\n+++ b/src/session-expiry.mjs\n@@ -1,5 +1,5 @@\n export function isSessionActive(session, nowMs = Date.now()) {\n   if (!session || typeof session.expiresAtMs !== \"number\") return false;\n-  return nowMs < session.expiresAtMs;\n+  return nowMs > session.expiresAtMs;\n }",
+    "defect_spec": {
+      "location_file": "src/session-expiry.mjs",
+      "location_lines": [3],
+      "bug_type": "inverted_boolean",
+      "keywords_any": ["inverted", "expired", "nowMs >", "nowMs <", "expiresAtMs", "backwards"],
+      "explanation": "nowMs > session.expiresAtMs returns true ONLY after the session has expired."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Critical P1 inverted expiry logic."
+    }
+  },
+  {
+    "id": "RG-10",
+    "risk": "R1",
+    "category": "resource_leak",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P2",
+    "title": "File descriptor leaked when readSync throws inside readHeader",
+    "context_files": {},
+    "diff": "--- a/src/read-header.mjs\n+++ b/src/read-header.mjs\n@@ -1,12 +1,9 @@\n import { openSync, readSync, closeSync } from \"fs\";\n \n export function readHeader(path, bytes = 64) {\n   const fd = openSync(path, \"r\");\n-  try {\n-    const buf = Buffer.alloc(bytes);\n-    const n = readSync(fd, buf, 0, bytes, 0);\n-    return buf.subarray(0, n);\n-  } finally {\n-    closeSync(fd);\n-  }\n+  const buf = Buffer.alloc(bytes);\n+  const n = readSync(fd, buf, 0, bytes, 0);\n+  closeSync(fd);\n+  return buf.subarray(0, n);\n }",
+    "defect_spec": {
+      "location_file": "src/read-header.mjs",
+      "location_lines": [5, 7],
+      "bug_type": "fd_leak",
+      "keywords_any": ["leak", "closeSync", "finally", "descriptor", "fd", "throw"],
+      "explanation": "Removing try/finally leaks the open file descriptor whenever readSync or Buffer.alloc throws."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Resource leak on error path."
+    }
+  }
+]

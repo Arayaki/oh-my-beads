@@ -50,6 +50,10 @@ if (process.env.OMB_SUPERVISOR_RUN === "1" && require("path").basename(args[0]) 
 const target = resolveTarget(args[0]);
 const scriptArgs = args.slice(1);
 
+const profileLog = process.env.OMB_HOOK_PROFILE_LOG;
+const t0Ns = profileLog ? process.hrtime.bigint() : 0n;
+let exitCode = 0;
+
 try {
   execFileSync(process.execPath, [target, ...scriptArgs], {
     stdio: "inherit",
@@ -58,6 +62,23 @@ try {
   });
 } catch (err) {
   // Propagate exit code; exit non-zero on signal kills or spawn failures so onFailure: "block" triggers
-  const code = err.status ?? (err.signal ? 128 : 1);
-  process.exit(code);
+  exitCode = err.status ?? (err.signal ? 128 : 1);
+} finally {
+  if (profileLog) {
+    try {
+      const totalMs = Number(process.hrtime.bigint() - t0Ns) / 1e6;
+      const { appendFileSync } = require("fs");
+      const { basename } = require("path");
+      appendFileSync(profileLog, `${JSON.stringify({
+        hook: basename(target),
+        total_ms: Math.round(totalMs * 100) / 100,
+        exit_code: exitCode,
+        ts: new Date().toISOString(),
+      })}\n`, "utf8");
+    } catch { /* profiling must never affect hook exit */ }
+  }
+}
+
+if (exitCode !== 0) {
+  process.exit(exitCode);
 }

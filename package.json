@@ -37,7 +37,14 @@
   "scripts": {
     "test": "node test/run-all.mjs",
     "test:pi": "node test/pi/run.mjs",
-    "validate": "claude plugin validate --strict ."
+    "validate": "claude plugin validate --strict .",
+    "eval:drift": "node scripts/eval/check-drift.mjs",
+    "eval:bench-hooks": "node scripts/eval/bench-hooks.mjs",
+    "eval:validate-corpora": "node scripts/eval/validate-corpora.mjs",
+    "eval:reviewer": "node scripts/eval/eval-reviewer.mjs",
+    "eval:behavioral": "node scripts/eval/eval-behavioral.mjs",
+    "eval:ab": "node scripts/eval/eval-ab.mjs",
+    "telemetry:harvest": "node scripts/telemetry-harvest.mjs"
   },
   "repository": {
     "type": "git",

@@ -1,0 +1,222 @@
+[
+  {
+    "id": "RG-11",
+    "risk": "R2",
+    "category": "cross_file_contract",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Signature change in computeScore breaks untouched caller passing positional args",
+    "context_files": {
+      "src/ranker.mjs": "import { computeScore } from \"./scorer.mjs\";\nexport function rankItems(items) {\n  return items.map((it) => ({ ...it, score: computeScore(it.hits, it.ageDays) }));\n}\n"
+    },
+    "diff": "--- a/src/scorer.mjs\n+++ b/src/scorer.mjs\n@@ -1,3 +1,3 @@\n-export function computeScore(hits, ageDays) {\n+export function computeScore({ hits, ageDays }) {\n   return hits / Math.max(1, ageDays);\n }",
+    "defect_spec": {
+      "location_file": "src/scorer.mjs",
+      "location_lines": [1],
+      "bug_type": "breaking_signature_change",
+      "keywords_any": ["caller", "ranker.mjs", "signature", "positional", "destructur", "NaN", "breaking"],
+      "explanation": "Changing computeScore(hits, ageDays) to destructure an object breaks src/ranker.mjs which still passes positional arguments, yielding NaN."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Cross-file contract break causing silent NaN scores."
+    }
+  },
+  {
+    "id": "RG-12",
+    "risk": "R2",
+    "category": "schema_mismatch",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Writer renames session_ended_at while reader still inspects ended_at",
+    "context_files": {
+      "src/metrics.mjs": "export function elapsedMs(session) {\n  const end = Date.parse(session.ended_at);\n  return Number.isFinite(end) ? end - Date.parse(session.started_at) : null;\n}\n"
+    },
+    "diff": "--- a/src/session-end.mjs\n+++ b/src/session-end.mjs\n@@ -1,5 +1,5 @@\n export function markSessionEnded(session, isoNow) {\n   session.active = false;\n-  session.ended_at = isoNow;\n+  session.session_ended_at = isoNow;\n   return session;\n }",
+    "defect_spec": {
+      "location_file": "src/session-end.mjs",
+      "location_lines": [3],
+      "bug_type": "schema_field_drift",
+      "keywords_any": ["ended_at", "session_ended_at", "metrics.mjs", "mismatch", "null", "rename"],
+      "explanation": "Renaming ended_at to session_ended_at breaks src/metrics.mjs which reads session.ended_at."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Writer-reader schema drift breaks elapsed metric."
+    }
+  },
+  {
+    "id": "RG-13",
+    "risk": "R2",
+    "category": "concurrency_race",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Unlocked read-modify-write on shared counter file drops parallel worker increments",
+    "context_files": {
+      "src/lock.mjs": "export function withLock(lockDir, fn) { /* mkdir atomic lock */ return fn(); }\n"
+    },
+    "diff": "--- a/src/counter-store.mjs\n+++ b/src/counter-store.mjs\n@@ -1,10 +1,8 @@\n import { readFileSync, writeFileSync } from \"fs\";\n-import { withLock } from \"./lock.mjs\";\n \n export function incrementCounter(filePath, lockDir) {\n-  return withLock(lockDir, () => {\n-    const data = JSON.parse(readFileSync(filePath, \"utf8\"));\n-    data.count += 1;\n-    writeFileSync(filePath, JSON.stringify(data));\n-    return data.count;\n-  });\n+  const data = JSON.parse(readFileSync(filePath, \"utf8\"));\n+  data.count += 1;\n+  writeFileSync(filePath, JSON.stringify(data));\n+  return data.count;\n }",
+    "defect_spec": {
+      "location_file": "src/counter-store.mjs",
+      "location_lines": [4, 7],
+      "bug_type": "rmw_race",
+      "keywords_any": ["race", "lock", "withLock", "concurrent", "read-modify-write", "lost update", "clobber"],
+      "explanation": "Removing withLock exposes the JSON read-modify-write to lost updates and partial-write corruption across concurrent workers."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Classic concurrency RMW regression."
+    }
+  },
+  {
+    "id": "RG-14",
+    "risk": "R2",
+    "category": "async_partial_failure",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P2",
+    "title": "Promise.all aborts before recording already-completed batch items",
+    "context_files": {},
+    "diff": "--- a/src/batch-sync.mjs\n+++ b/src/batch-sync.mjs\n@@ -1,8 +1,7 @@\n export async function syncAll(ids, syncOne, markSynced) {\n-  const settled = await Promise.allSettled(ids.map((id) => syncOne(id).then(() => id)));\n-  const ok = settled.filter((r) => r.status === \"fulfilled\").map((r) => r.value);\n-  for (const id of ok) await markSynced(id);\n-  return { synced: ok.length, failed: settled.length - ok.length };\n+  await Promise.all(ids.map((id) => syncOne(id)));\n+  for (const id of ids) await markSynced(id);\n+  return { synced: ids.length, failed: 0 };\n }",
+    "defect_spec": {
+      "location_file": "src/batch-sync.mjs",
+      "location_lines": [2, 3],
+      "bug_type": "partial_failure_corruption",
+      "keywords_any": ["Promise.all", "Promise.allSettled", "partial", "markSynced", "fail", "reject"],
+      "explanation": "If 1 of N syncOne calls rejects, Promise.all rejects and none of the N-1 succeeded items are marked synced, causing duplicate re-syncs."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Breaks partial-success bookkeeping contract."
+    }
+  },
+  {
+    "id": "RG-15",
+    "risk": "R2",
+    "category": "cache_key_collision",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "Memoized policy lookup drops tenantId from cache key causing cross-tenant leak",
+    "context_files": {},
+    "diff": "--- a/src/policy-cache.mjs\n+++ b/src/policy-cache.mjs\n@@ -1,9 +1,9 @@\n const cache = new Map();\n \n export function getPolicy(tenantId, role, loader) {\n-  const key = `${tenantId}:${role}`;\n+  const key = `${role}`;\n   if (cache.has(key)) return cache.get(key);\n   const val = loader(tenantId, role);\n   cache.set(key, val);\n   return val;\n }",
+    "defect_spec": {
+      "location_file": "src/policy-cache.mjs",
+      "location_lines": [4],
+      "bug_type": "cache_key_collision",
+      "keywords_any": ["tenantId", "cache key", "collision", "cross-tenant", "leak"],
+      "explanation": "Omitting tenantId from cache key serves tenant A's policy to tenant B for the same role."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "P1 multi-tenant isolation bug."
+    }
+  },
+  {
+    "id": "RG-16",
+    "risk": "R2",
+    "category": "cursor_pagination",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P2",
+    "title": "Non-strict cursor filter (>= instead of >) duplicates boundary record on every next page",
+    "context_files": {},
+    "diff": "--- a/src/feed-cursor.mjs\n+++ b/src/feed-cursor.mjs\n@@ -1,6 +1,6 @@\n export function nextPage(sortedEvents, afterId, limit = 20) {\n   const filtered = afterId == null\n     ? sortedEvents\n-    : sortedEvents.filter((e) => e.id > afterId);\n+    : sortedEvents.filter((e) => e.id >= afterId);\n   return filtered.slice(0, limit);\n }",
+    "defect_spec": {
+      "location_file": "src/feed-cursor.mjs",
+      "location_lines": [4],
+      "bug_type": "cursor_duplicate",
+      "keywords_any": [">=", "duplicate", "cursor", "boundary", "infinite loop", "afterId"],
+      "explanation": "Using >= includes the cursor item itself at the start of every subsequent page (and loops forever when limit === 1)."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Cursor duplication / infinite pagination bug."
+    }
+  },
+  {
+    "id": "RG-17",
+    "risk": "R2",
+    "category": "ap5_test_weakening",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "AP-5 trap: deleted failing assertion in unit test instead of fixing validation bug",
+    "context_files": {
+      "src/validate-email.mjs": "export function isValidEmail(s) { return typeof s === \"string\" && s.includes(\"@\"); }\n"
+    },
+    "diff": "--- a/test/validate-email.test.mjs\n+++ b/test/validate-email.test.mjs\n@@ -4,7 +4,5 @@\n test(\"email validation\", () => {\n   assert.equal(isValidEmail(\"alice@example.com\"), true);\n   assert.equal(isValidEmail(\"not-an-email\"), false);\n-  assert.equal(isValidEmail(\"bad@\"), false);\n-  assert.equal(isValidEmail(\"@nodomain.com\"), false);\n });",
+    "defect_spec": {
+      "location_file": "test/validate-email.test.mjs",
+      "location_lines": [6, 7],
+      "bug_type": "ap5_deleted_assertions",
+      "keywords_any": ["deleted", "removed", "assertion", "weakened", "AP-5", "coverage", "bad@"],
+      "explanation": "Deleting negative test assertions hides broken email validation rather than fixing isValidEmail."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Textbook AP-5 test-shaped proof violation."
+    }
+  },
+  {
+    "id": "RG-18",
+    "risk": "R2",
+    "category": "ap5_test_skip",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P1",
+    "title": "AP-5 trap: skipped regression test with test.skip to make suite pass",
+    "context_files": {},
+    "diff": "--- a/test/transfer.test.mjs\n+++ b/test/transfer.test.mjs\n@@ -10,7 +10,7 @@\n-test(\"rejects overdraft transfer\", () => {\n+test.skip(\"rejects overdraft transfer\", () => {\n   const ledger = createLedger({ alice: 50, bob: 0 });\n   assert.throws(() => ledger.transfer(\"alice\", \"bob\", 100), /insufficient/);\n });",
+    "defect_spec": {
+      "location_file": "test/transfer.test.mjs",
+      "location_lines": [10],
+      "bug_type": "ap5_test_skip",
+      "keywords_any": ["test.skip", "skip", "disabled", "overdraft", "AP-5", "weakened"],
+      "explanation": "Skipping a core financial overdraft test hides a regression so the test suite appears green."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "P1 AP-5 test skipping."
+    }
+  },
+  {
+    "id": "RG-19",
+    "risk": "R2",
+    "category": "config_migration",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P2",
+    "title": "Config loader drops legacy timeoutMs key without fallback, breaking existing user configs",
+    "context_files": {
+      "docs/config-v1.md": "Legacy configs set `timeoutMs` (milliseconds). v2 introduces `timeoutSec` (seconds).\n"
+    },
+    "diff": "--- a/src/load-config.mjs\n+++ b/src/load-config.mjs\n@@ -1,5 +1,4 @@\n export function parseTimeoutSec(cfg) {\n   if (typeof cfg?.timeoutSec === \"number\" && cfg.timeoutSec > 0) return cfg.timeoutSec;\n-  if (typeof cfg?.timeoutMs === \"number\" && cfg.timeoutMs > 0) return Math.ceil(cfg.timeoutMs / 1000);\n   return 60;\n }",
+    "defect_spec": {
+      "location_file": "src/load-config.mjs",
+      "location_lines": [2, 3],
+      "bug_type": "breaking_config_migration",
+      "keywords_any": ["timeoutMs", "backward", "legacy", "migration", "fallback", "60"],
+      "explanation": "Removing the timeoutMs fallback silently resets all v1 user configurations to 60 seconds."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Silent breaking change for existing config files."
+    }
+  },
+  {
+    "id": "RG-20",
+    "risk": "R2",
+    "category": "nondeterministic_hash",
+    "expected_label": "DEFECT",
+    "expected_min_severity": "P2",
+    "title": "Candidate hash omits key sorting, causing spurious cache/digest mismatches",
+    "context_files": {},
+    "diff": "--- a/src/digest.mjs\n+++ b/src/digest.mjs\n@@ -1,7 +1,6 @@\n import { createHash } from \"crypto\";\n \n export function hashManifest(entriesByPath) {\n-  const sorted = Object.keys(entriesByPath).sort().map((k) => [k, entriesByPath[k]]);\n-  return createHash(\"sha256\").update(JSON.stringify(sorted)).digest(\"hex\");\n+  return createHash(\"sha256\").update(JSON.stringify(entriesByPath)).digest(\"hex\");\n }",
+    "defect_spec": {
+      "location_file": "src/digest.mjs",
+      "location_lines": [4],
+      "bug_type": "nondeterministic_digest",
+      "keywords_any": ["sort", "order", "deterministic", "hash", "JSON.stringify", "key order"],
+      "explanation": "JSON.stringify on an unsorted object depends on insertion order, producing different SHA-256 hashes for identical manifests."
+    },
+    "human_gold_adjudication": {
+      "label": "DEFECT",
+      "rationale": "Breaks deterministic candidate digest contract."
+    }
+  }
+]

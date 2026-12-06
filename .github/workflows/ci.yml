@@ -1,0 +1,54 @@
+name: OMB CI & Eval Gates
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_live_eval:
+        description: "Run live LLM Reviewer Gold smoke + Behavioral regression (requires ANTHROPIC_API_KEY)"
+        type: boolean
+        default: false
+
+jobs:
+  fast-gate:
+    name: Fast $0 Verification & Corpora Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run unit, hook & eval-harness tests
+        run: npm test
+      - name: Run pi-port isolation & contract tests
+        run: npm run test:pi
+      - name: Validate Reviewer Gold (50) & Behavioral (25) corpora
+        run: npm run eval:validate-corpora
+      - name: Run adversarial trajectory hook-replay
+        run: node scripts/eval/eval-behavioral.mjs --mode hook-replay
+      - name: Run Doc-Code Drift report
+        run: npm run eval:drift -- --report
+      - name: Run Hook Cold-Start Latency micro-benchmark
+        run: npm run eval:bench-hooks
+
+  live-eval:
+    name: Live Reviewer Gold & Behavioral Smoke (Opt-In)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_live_eval == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Reviewer Gold Smoke (10 cases, Finder->Verifier)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: npm run eval:reviewer -- --mode live --subset smoke --finder-verifier --output reviewer-smoke.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-eval-results
+          path: reviewer-smoke.jsonl
