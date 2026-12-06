@@ -204,16 +204,14 @@ ISSUE if:
 
 OK if:
 
-- Each bead description is under 2000 characters
-- Each bead is focused on a single concern
+- Each bead is focused on a single concern (`<= 5` files, soft `~4000` char budget for 9-section execution-ready specs)
 - No bead spans multiple unrelated stories
 
 ISSUE if:
 
-- A bead description exceeds 2000 characters
+- A bead tries to implement an entire subsystem or spans `> 5` unrelated files
 - A bead requires reading too many large files to understand
-- A bead tries to implement an entire subsystem
-- A bead spans multiple stories
+- A bead spans multiple unrelated stories
 
 ---
 

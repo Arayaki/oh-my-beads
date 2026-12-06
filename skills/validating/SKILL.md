@@ -12,7 +12,7 @@ The Validator ensures execution-readiness by verifying structural integrity of t
 beads, and their dependencies. It prevents the most expensive failure in agentic delivery:
 launching execution against a plan that was never clear enough to deserve execution.
 
-Validation depth adapts to feature complexity: small features (< 5 beads) get a lighter,
+Validation depth adapts to feature complexity: small features (<= 5 beads) get a lighter,
 faster path; large or critical features get deep verification with extended spike analysis.
 </Purpose>
 
@@ -51,15 +51,15 @@ Choose the validation depth in Master's context (or auto-detect from bead count)
 
 | Depth | When Used | Dimensions (`plan-checker`) | Max Iterations | Spikes | Polishing | Fresh-Eyes (`bead-reviewer`) |
 |-------|-----------|-----------------------------|----------------|--------|-----------|------------------------------|
-| **light (streamlined)** | `< 5` beads AND `0` Gate 2 revision cycles | Skip `plan-checker` | 0 | Skip | `graph()` + `bv_insights()` + dedup (in parallel with `bead-reviewer`) | Single-pass (P1 Patterns 1–8) |
-| **light (revised)** | `< 5` beads AND `>= 1` Gate 2 revision cycle | 4 key dimensions (2, 4, 5, 7) | 2 | Skip | `graph()` + `bv_insights()` + dedup | Single-pass (P1 Patterns 1–8) |
-| **standard** | 5-15 beads, typical features | All 8 dimensions | 3 | HIGH-risk only | Full (6 rounds) | Yes (P1 Patterns 1–8) |
+| **light (streamlined)** | `<= 5` beads AND `0` Gate 2 revision cycles | Skip `plan-checker` | 0 | Skip | `graph()` + `bv_insights()` + dedup (in parallel with `bead-reviewer`) | Single-pass (P1 Patterns 1–8) |
+| **light (revised)** | `<= 5` beads AND `>= 1` Gate 2 revision cycle | 4 key dimensions (2, 4, 5, 7) | 2 | Skip | `graph()` + `bv_insights()` + dedup | Single-pass (P1 Patterns 1–8) |
+| **standard** | 6-15 beads, typical features | All 8 dimensions | 3 | HIGH-risk only | Full (6 rounds) | Yes (P1 Patterns 1–8) |
 | **deep** | > 15 beads or critical/high-risk features | All 8 dimensions | 4 | All risk levels | Full + cross-phase coherence | Yes + second pass (P1 Patterns 1–8) |
 
 **Auto-detection rules (when depth is not explicitly set):**
-- Bead count `< 5` AND `revision_count == 0` at Gate 2 → `light` (streamlined: skip `plan-checker`, run single-pass `bead-reviewer` in parallel with `graph()` + `bv_insights()`)
-- Bead count `< 5` AND `revision_count >= 1` at Gate 2 → `light` (revised: run 4-dimension `plan-checker` + `bead-reviewer`)
-- Bead count 5-15 → `standard`
+- Bead count `<= 5` AND `revision_count == 0` at Gate 2 → `light` (streamlined: skip `plan-checker`, run single-pass `bead-reviewer` in parallel with `graph()` + `bv_insights()`)
+- Bead count `<= 5` AND `revision_count >= 1` at Gate 2 → `light` (revised: run 4-dimension `plan-checker` + `bead-reviewer`)
+- Bead count 6-15 → `standard`
 - Bead count > 15 → `deep`
 
 Log the chosen depth in session.json via `state-bridge.cjs`.
@@ -84,13 +84,13 @@ Establish context baseline:
 
 ## Stage 1: Structural Verification
 
-**Streamlined skip (`< 5` beads AND `0` Gate 2 revision cycles):** When the plan passed Gate 2 with `0` revision cycles (`revision_count == 0`) AND Phase 3 produced `< 5` beads, **skip redundant `plan-checker`** and proceed directly to Stage 3 (where single-pass `bead-reviewer` enforcing P1 Patterns 1–8 runs in parallel with `graph()` + `bv_insights()`).
+**Streamlined skip (`<= 5` beads AND `0` Gate 2 revision cycles):** When the plan passed Gate 2 with `0` revision cycles (`revision_count == 0`) AND Phase 3 produced `<= 5` beads, **skip redundant `plan-checker`** and proceed directly to Stage 3 (where single-pass `bead-reviewer` enforcing P1 Patterns 1–8 runs in parallel with `graph()` + `bv_insights()`).
 
-**Full `plan-checker` (`>= 5` beads OR `>= 1` Gate 2 revision cycle):** Maximum iterations determined by depth level. Nothing advances until this passes.
+**Full `plan-checker` (`> 5` beads OR `>= 1` Gate 2 revision cycle):** Maximum iterations determined by depth level. Nothing advances until this passes.
 
 ### Step 1.1 — Determine Dimensions to Check
 
-**Light depth (< 5 beads):** Check 4 key dimensions only:
+**Light depth (<= 5 beads):** Check 4 key dimensions only:
 
 | # | Dimension | Question |
 |---|-----------|----------|
@@ -108,7 +108,7 @@ Establish context baseline:
 | 3 | **Decision coverage** | Do locked decisions (D1, D2...) from CONTEXT.md map to beads? |
 | 4 | **Dependency correctness** | Is the graph acyclic with no missing or dangling deps? |
 | 5 | **File scope isolation** | Can parallel-ready beads execute without file collisions? |
-| 6 | **Context budget** | Does every bead fit in one Worker context (< 2000 chars)? |
+| 6 | **Context budget** | Is each bead scoped to a single concern (`<= 5` files, soft `~4000` char budget for 9-section execution-ready specs)? |
 | 7 | **Verification completeness** | Does every bead have concrete acceptance criteria, a `Risk:` line (R0-R3) and a `Disposition:` line? |
 | 8 | **Exit-state completeness** | If all beads close, is the feature actually delivered? |
 
@@ -120,7 +120,7 @@ Load `${CLAUDE_SKILL_DIR}/references/plan-checker-prompt.md`. Master spawns an i
 Agent(
   description="Plan checker verification",
   subagent_type="oh-my-beads:reviewer",
-  prompt="DISPOSITION: Reviewer\nFEATURE: <slug>\nMODE: validate\n\n<plan-checker-prompt.md content>\n\n## Depth: <light|standard|deep>\n## Dimensions to check: <list>\n\n## Inputs\n<all bead descriptions from ls()>\n<CONTEXT.md>\n<plan.md>",
+  prompt="DISPOSITION: Reviewer\nFEATURE: <slug>\nMODE: validate\n\n<plan-checker-prompt.md content>\n\n## Depth: <light|standard|deep>\n## Dimensions to check: <list>\n\n## Inputs\n<all bead descriptions from br list --json or show()>\n<CONTEXT.md>\n<plan.md>",
   model="sonnet"
 )
 ```
@@ -352,7 +352,7 @@ Present structured summary to user:
 VALIDATION COMPLETE — APPROVAL REQUIRED BEFORE EXECUTION
 
 Validation Depth: <light|standard|deep>
-Bead Count: <N> (threshold: < 5 beads → light path)
+Bead Count: <N> (threshold: <= 5 beads → light path)
 Gate 3 Trigger: <Phase k >= 2 | Supervisor P1 > 0 | structural bead changes (split/merge/spike) | deferred Phase-1 beads>
 Recommended Execution Mode: <Parallel (Swarming) (>= 3 total beads & >= 2 ready disjoint) | Sequential>
 
@@ -362,7 +362,7 @@ Plan Summary:
 - Beads: <N>
 
 Structural Verification:
-- Dimensions checked: <skipped (light, < 5 beads & 0 Gate 2 revisions) | 4 | 8> (depth: <light|standard|deep>)
+- Dimensions checked: <skipped (light, <= 5 beads & 0 Gate 2 revisions) | 4 | 8> (depth: <light|standard|deep>)
 - Result: <SKIPPED (streamlined light) | APPROVE (after <N> iterations)>
 
 Spike Results: <skipped (light) | N items checked | no HIGH-risk items>
@@ -529,5 +529,5 @@ Why bad: 65% is the hard ceiling. Stop and handoff immediately.
 </Final_Checklist>
 
 <Advanced>
-See `${CLAUDE_SKILL_DIR}/references/advanced.md` for the Depth Decision Matrix, the Old 5-Phase Structure mapping, and the Lightweight Mode Summary (< 5 beads).
+See `${CLAUDE_SKILL_DIR}/references/advanced.md` for the Depth Decision Matrix, the Old 5-Phase Structure mapping, and the Lightweight Mode Summary (<= 5 beads).
 </Advanced>

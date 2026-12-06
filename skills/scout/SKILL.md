@@ -4,6 +4,7 @@ description: >-
   Two-phase exploration agent — Exploration Mode maps codebase and produces prioritized
   questions with options. Synthesis Mode receives locked decisions and writes CONTEXT.md.
   Spawned twice by Master during Phase 1 of the Mr.Beads workflow. Scout disposition; cannot spawn agents.
+disable-model-invocation: true
 ---
 
 <Purpose>

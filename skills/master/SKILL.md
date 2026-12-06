@@ -226,15 +226,13 @@ Before starting, read `${CLAUDE_SKILL_DIR}/references/lite-path.md`. Run Lite Ph
    </HARD-GATE>
 
    <HARD-GATE>
-   Before spawning each Worker, persist the full assignment to disk for compaction
-   recovery and audit trail:
+   Before spawning each Worker, persist a thin-delta assignment file to disk for compaction
+   recovery and audit trail (do NOT copy the full 9-section bead spec verbatim — `show(<bead-id>)` holds the canonical spec in `.beads/`):
    ```
    Write .oh-my-beads/plans/worker-{bead-id}.md with:
-   - Bead ID, title, description (including Risk and Disposition)
-   - Acceptance criteria
-   - File scope (reserved paths)
-   - Referenced locked decisions (D1, D2...)
-   - Any relevant context from CONTEXT.md
+   - Bead ID, title, Risk, Disposition
+   - File scope (reserved paths) & referenced locked decision IDs (D1, D2...)
+   - Any delta notes not in show(<bead-id>)
    ```
    This file survives context compaction and enables session recovery.
    </HARD-GATE>
@@ -262,7 +260,7 @@ Before starting, read `${CLAUDE_SKILL_DIR}/references/lite-path.md`. Run Lite Ph
    | Risk | Typical bead | Seats (minimum) | Skip | `done()` accepts |
    |------|--------------|-----------------|------|------------------|
    | R0 | docs, comments, config text, container or epic bead; at most 1 reserved file (`review.skipMaxFiles`); no code behavior | none | yes, with a `Reason` of at least 20 characters (a rule for Master: the hook checks only that `Reason` is not empty, the Supervisor lists a short one) | `[ACCEPT]` with `Seats-Returned: SKIPPED` |
-   | R1 | single code bead, no shared interface | `reviewer` | no | `reviewer` returned `APPROVE`, or `FINDINGS` with `P1=0` and each finding ruled |
+   | R1 | single code bead, no shared interface | `reviewer` | no | `reviewer` returned `APPROVE` (`P1=0`; non-blocking P2/P3 listed in Findings; `[FINDINGS]` only when `P1 > 0`) |
    | R2 | 3+ files, shared interface, shared-mode reservation, data format or migration | `reviewer` | no | `reviewer` returned this round, `P1=0`, and lists targeted `Verify Commands` as `<cmd> => exit <n>` |
    | R3 | auth, secrets, crypto, permissions, external effects, hook or enforcement code | `reviewer`, `verifier`, `security-reviewer` | no | all three returned this round, `P1=0` |
 

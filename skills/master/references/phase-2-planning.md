@@ -18,14 +18,12 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    `## Explorer Findings`. The plan gives `Strongest-Counterargument` and `Reversal-Conditions` for each major decision.
    The Architect returns the draft plan (plus Phase-1 bead proposals when within `<= 5` beads AND `<= 10` files, or `Phase-1-Beads: deferred` when larger) in its final message and does NOT write `plan.md` or call `add()`; keep that text for Gate 2.
 
-   **For simple path:** Confirm the minimal 5-line inline `.oh-my-beads/history/<slug>/CONTEXT.md` was written in Phase 0 Step 0.4 and `.oh-my-beads/protocol.md` was checked. Master writes a brief inline plan directly (no Architect spawn):
-   - Summarize: what to change, which files, approach, and Story 1 with concrete acceptance criteria + `Risk:` / `Disposition:` lines
-   - Keep it to 1 paragraph + a file list + Story 1 so `plan.md` satisfies `validating` and downstream skills
+   **For simple path:** Route through `lite-path.md` (single `architect` `MODE: lite` draft, single `GATE 1`, direct to Phase 5) instead of writing an inline plan here.
 
-   **HITL Gate 2:** Update session.json to `gate_2_pending` (`state-bridge.cjs write --phase gate_2_pending --session-id <id>`). Render the draft plan and Phase-1 bead table (when proposed) in markdown first, then issue a compact `<= 15`-line `AskUserQuestion` whose first line is `GATE 2`:
+   **HITL Gate 2:** Update session.json to `gate_2_pending` (`state-bridge.cjs write --phase gate_2_pending --session-id <id>`). Render the draft plan, Phase-1 bead table (when proposed), and recommended execution mode (`Sequential` vs `Parallel (Swarming)`) in markdown first, then issue a compact `<= 15`-line `AskUserQuestion` whose first line is `GATE 2`:
    ```
-   AskUserQuestion: "GATE 2\nReview implementation plan (and Phase-1 bead table above, if proposed). Approve, revise with feedback, or restart?"
-   Options: [Approve, Revise, Start over]
+   AskUserQuestion: "GATE 2\nReview implementation plan, Phase-1 beads, and recommended mode (<Sequential|Parallel>). Approve, override mode, revise, or restart?"
+   Options: [Approve (Recommended mode), Approve (Switch Sequential/Parallel), Revise, Start over]
    ```
 
    **Structured Revision Protocol:** if the user revises at Gate 2, follow `plan-revision.md` (the same folder as this file)

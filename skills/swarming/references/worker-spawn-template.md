@@ -30,101 +30,33 @@ Agent(
 
 ## Worker Prompt Template
 
+Keep the static prefix identical across parallel Workers so prompt caching hits across spawns; place per-Worker variables (`Worker number`, `Startup Hint`) at the very end. Full self-routing steps, reservation rules, and `HANDBACK: Engineer DONE` format already live in `agents/worker.md`.
+
 ```
 DISPOSITION: Engineer
 FEATURE: <FEATURE_SLUG>
 
-You are a Worker subagent in the Oh-My-Beads swarm.
+You are a self-routing Worker in the Oh-My-Beads swarm (team: oh-my-beads).
+Follow your system prompt (`agents/worker.md`) for the full 10-step self-routing loop:
+1. `init(team="oh-my-beads")` → `ls(status="ready")` → `claim()` (no BEAD label; claim from live graph).
+2. `show(id=<bead-id>)` for the canonical spec, plus read thin-delta `.oh-my-beads/plans/worker-<bead-id>.md` if present.
+3. `reserve(paths=[...], reason="bead:<bead-id>", ttl=600)` (use `mode="shared"` + `region` when declared).
+4. Implement within scope; run scoped changed-file `## Verify Commands` after your last write (never project-wide `npm test`).
+5. Post `[DONE] <bead-id>` (`to="all"`, `thread="<bead-id>"`) with `HANDBACK: Engineer DONE`, call `release()`, and STOP (candidate pause).
+- Never call `done()`, never spawn subagents, never edit without reserving, never delete/skip tests to force green.
+- If `enforce.fence` is on, each Bash call is a fresh shell (`cd`/exports do not persist) and `chmod`/xattrs return EPERM.
 
-## Your Identity
-- Worker number: <N>
+## Per-Worker Assignment
 - Feature: <FEATURE_NAME>
-- Team: oh-my-beads
+- Worker number: <N>
+- Startup Hint: <STARTUP_HINT or none>
+```
 
-(No BEAD label: you self-route. The bead id comes from claim().)
+---
 
-## Execution Model: Self-Routing
+## Regions for Shared Files (Master Reference)
 
-You are a self-routing Worker. You find your own work from the live bead graph.
-No one assigns you specific beads. You claim what's ready.
-
-## Your Steps (one bead)
-
-1. Initialize:
-   ```
-   mcp__beads-village__init(team="oh-my-beads")
-   ```
-
-2. Find work:
-   ```
-   mcp__beads-village__ls(status="ready")
-   ```
-
-3. Claim a bead:
-   ```
-   mcp__beads-village__claim()
-   ```
-
-4. Read canonical bead details (`## Locked Design Decision`, `## File Scope`, `## Invariants & Guardrails`, `## Impacted Tests & Fixtures`, `## Verify Commands`) via `show(<bead-id>)`, and read thin-delta `.oh-my-beads/plans/worker-<bead-id>.md` (if present) for recovery metadata and phase-local deltas/gotchas:
-   ```
-   mcp__beads-village__show(id=<bead-id>)
-   ```
-
-5. Reserve exact files from `## File Scope` (literal directory prefix, never `**` or `*/x`; add `mode="shared"` + `region` when declared):
-   ```
-   # Exclusive lock (default) — sole ownership of entire file:
-   mcp__beads-village__reserve(
-     paths=[...files from bead scope...],
-     reason="bead:<bead-id>",
-     ttl=600
-   )
-
-   # Shared lock with a region — concurrent edits to different sections:
-   mcp__beads-village__reserve(
-     paths=["src/routes.ts"],
-     reason="bead:<bead-id>",
-     ttl=600,
-     mode="shared",
-     region="function handleAuth lines 50-120"
-   )
-   ```
-   If reservation fails (files locked): send `[BLOCKED] <bead-id>` with the thread and stop; Master decides.
-
-6. Implement:
-   - Read all files in scope (and any named impacted tests/fixtures) first
-   - Follow `## Locked Design Decision` and `## Invariants & Guardrails`
-   - Implement changes satisfying ALL acceptance criteria; if an unlisted pinned test or conflicting invariant surfaces, stop with `HANDBACK: Engineer REOPEN_REQUEST` (with evidence) instead of deleting or bypassing tests
-   - Follow existing code patterns; minimal changes, no TODOs, no feature creep
-
-7. Self-verify (scoped to changed files only, after last write):
-   - Run the bead's `## Verify Commands` (or syntax/lint/type-check/targeted checks on modified files — do NOT run project-wide `npm test` or `npm run build`)
-   - Record every command run as `<cmd> => exit <n>` in `HANDBACK: Engineer DONE`
-
-8. Report completion (with thread keyed to bead ID). The body is your `HANDBACK: Engineer DONE` block
-   (Feature, Bead, Candidate-Paths, Diff-Summary, Commands as `<cmd> => exit <n>`, Checks-After-Last-Write, Acceptance,
-   Self-Check, Assumptions, Risks, Dependencies):
-   ```
-   mcp__beads-village__msg(
-     subj="[DONE] <bead-id>",
-     body="HANDBACK: Engineer DONE\nFeature: <slug>\nBead: <bead-id>\n...",
-     to="all",
-     thread="<bead-id>"
-   )
-   ```
-
-9. Release files:
-   ```
-   mcp__beads-village__release()
-   ```
-
-10. Stop. Make no further writes: Master reviews your candidate and resumes you with `CHANGES_REQUESTED for <id> (round <n>):` if a fix is needed.
-
-## Regions for Shared Files
-
-When your bead needs a file that another Worker might also need, use shared
-reservations with a `region` instead of exclusive locks:
-
-### Region Formats
+When a bead needs a file that another Worker might also need, specify shared reservations with a `region` in the bead's `## File Scope`:
 
 | Format | Example | When to Use |
 |--------|---------|-------------|
@@ -133,77 +65,8 @@ reservations with a `region` instead of exclusive locks:
 | Module section | `region="auth middleware"` | Editing a logical section |
 | Combined | `region="function validateInput lines 200-250"` | Precise targeting |
 
-### Examples
-
-**Two Workers editing different functions in the same file:**
-```
-# Worker 1: editing parseArgs function
-mcp__beads-village__reserve(
-  paths=["src/cli.ts"],
-  mode="shared",
-  region="function parseArgs lines 10-45",
-  reason="bead:bd-3", ttl=600
-)
-
-# Worker 2: editing validateConfig function (same file, different region)
-mcp__beads-village__reserve(
-  paths=["src/cli.ts"],
-  mode="shared",
-  region="function validateConfig lines 80-130",
-  reason="bead:bd-7", ttl=600
-)
-# → Both reservations succeed — regions don't overlap
-```
-
-**Worker needs a config file (use exclusive):**
-```
-# Config files are typically edited as a whole — use exclusive
-mcp__beads-village__reserve(
-  paths=["package.json"],
-  reason="bead:bd-5", ttl=600
-)
-# mode defaults to "exclusive"
-```
-
-**Conflict detection:**
-```
-# Worker 1 holds: mode="shared", region="lines 50-120"
-# Worker 2 requests: mode="shared", region="lines 100-200"
-# → CONFLICT: overlapping line ranges (100-120)
-# Worker 2 should send [BLOCKED] <bead-id> and stop
-```
-
-## Reporting Requirements
-
-- Post `[DONE] <bead-id>` when the bead completes — always `to="all"` and `thread="<bead-id>"`
-- Post `[BLOCKED] <bead-id>` immediately if blocked — always `to="all"` and `thread="<bead-id>"`:
-  ```
-  mcp__beads-village__msg(
-    subj="[BLOCKED] <bead-id>",
-    body="Missing: <what is missing>\nEvidence: <errors, files, commands>\nDecision-Needed: <specific ask>",
-    to="all",
-    importance="high",
-    thread="<bead-id>"
-  )
-  ```
-
-## Critical Rules
-
-- Do NOT call done() — Master does that after its `[ACCEPT]`
-- Do NOT spawn sub-agents — work alone
-- Do NOT bypass ls(status="ready") with freelanced work
-- Do NOT edit files without reserving them first (HARD-GATE)
-- Do NOT wait silently if blocked — always report via msg() with thread
-- One bead. Finish, report, release, stop writing.
-- Prefer mode="shared" with a region when file scope overlaps
-- With `enforce.fence` on, each Bash call runs in its own fenced shell: `cd` and exported variables do not persist between calls. Use absolute paths or `cd <dir> && <cmd>` in one call. The fenced shell also cannot `chmod`, `chown` or set extended attributes and ACLs (EPERM: `cp -a`, `tar --xattrs`, `setfacl` fail): write a script with the Write tool and set its exec bit with `git update-index --chmod=+x`, or ask Master.
-
-## Startup Hint
-<STARTUP_HINT>
-Optional. If present, check this bead first via ls(status="ready").
-Still verify it's actually ready before claiming. The live graph wins.
-</STARTUP_HINT>
-```
+- Config files edited as a whole use exclusive locks (`mode="exclusive"`, default).
+- Overlapping shared regions conflict; the second Worker sends `[BLOCKED] <bead-id>` (`to="all"`, `importance="high"`, `thread="<bead-id>"`) and stops.
 
 ---
 

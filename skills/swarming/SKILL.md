@@ -60,7 +60,7 @@ stale locks remain.
 or module section) so beads_village can detect overlapping edits. Never omit `region` on a shared
 lock; if a bead requires whole-file control, use `mode="exclusive"` instead. Never use
 `mode="exclusive"` when shared access with non-overlapping regions would suffice — exclusive locks
-serialize work unnecessarily. Note: any bead using a shared-mode reservation is at least Risk **R2** (`reviewer` + `verifier` seats).
+serialize work unnecessarily. Note: any bead using a shared-mode reservation is at least Risk **R2** (`reviewer` seat running targeted `Verify Commands`).
 
 **All messages MUST use `thread` keyed to bead ID, and `to="all"`.** Worker completion reports, blocker
 alerts, review plans, seat verdicts and Master verdicts MUST include `thread="bd-N"` (the bead ID) so that
@@ -197,7 +197,7 @@ When a Worker reports `[DONE] <bead-id>`, run the per-bead flow in Phase 6 of th
    mcp__beads-village__msg(subj="[REVIEW-PLAN] <id>", to="all", thread="<id>",
      body="Round: <n>\nBead-Risk: R<0-3>\nRisk: R<0-3>\nDowngrade-Reason: <text or none>\nSeats: <comma list or none>\nReason: <text>")
    ```
-3. Immediately spawn all seats the bead's Risk requires in parallel with `run_in_background=true` (`reviewer` for R1; `reviewer` + `verifier` for R2 — including 3+ files, shared interface, shared-mode reservation, or data format/migration; `reviewer` + `verifier` + `security-reviewer` for R3; `Seats: none` for an R0 skip — docs/comments/config text/container bead, at most `review.skipMaxFiles` (default 1) reserved file, no code behavior — with a `Reason` of at least 20 characters). Sibling Workers keep running in parallel.
+3. Immediately spawn all seats the bead's Risk requires in parallel with `run_in_background=true` (`reviewer` for R1; `reviewer` running targeted `Verify Commands` for R2 — including 3+ files, shared interface, shared-mode reservation, or data format/migration; `reviewer` + `verifier` + `security-reviewer` for R3; `Seats: none` for an R0 skip — docs/comments/config text/container bead, at most `review.skipMaxFiles` (default 1) reserved file, no code behavior — with a `Reason` of at least 20 characters). Sibling Workers keep running in parallel.
    Each seat gets a neutral brief and the labels:
    ```
    Agent(
@@ -240,7 +240,7 @@ When a Worker needs a file another Worker holds:
 1. Check reservations: `mcp__beads-village__reservations()`
 2. Identify holder, requester, their modes, and regions
 3. Choose resolution:
-   - **Shared access:** If both Workers edit different regions, convert to `mode="shared"` with a `region` each — both can proceed concurrently (note: any bead using a shared-mode reservation is at least Risk **R2** and requires `reviewer` + `verifier` seats in review)
+   - **Shared access:** If both Workers edit different regions, convert to `mode="shared"` with a `region` each — both can proceed concurrently (note: any bead using a shared-mode reservation is at least Risk **R2** and requires `reviewer` running targeted `Verify Commands`)
    - **Wait:** Requester defers to next ready bead
    - **Release:** Ask holder to release at safe checkpoint
    - **Defer:** Create follow-up bead for the blocked change

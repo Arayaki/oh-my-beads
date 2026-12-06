@@ -6,6 +6,7 @@ description: >-
   plan into proposed phase-scoped beads with dependencies, Risk and Disposition (Master creates
   them). Architect disposition; cannot spawn. Phase 2 (planning) and Phase 3 (decomposition)
   of the 7-phase workflow.
+disable-model-invocation: true
 ---
 
 <Purpose>

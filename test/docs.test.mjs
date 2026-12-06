@@ -110,7 +110,7 @@ test("docs: master SKILL.md keeps the HARD-GATE lines", () => {
     "NEVER plan or research the codebase yourself", // phase 2
     "NEVER decompose tasks",                      // phase 3
     "NEVER implement code yourself",              // phase 5
-    "persist the full assignment to disk",        // phase 5 worker prompt
+    "persist a thin-delta assignment file to disk", // phase 5 worker prompt (V3-06/v4)
     "NEVER review code yourself",                 // phase 6
     "`done()` is refused by a hook unless",       // done gate
     "Never close a bead with `br close`",         // done gate

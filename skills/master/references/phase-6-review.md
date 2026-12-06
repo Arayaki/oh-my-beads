@@ -22,7 +22,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
       Never name the Worker, never state a verdict you expect, never paste earlier findings into a first-review brief
       (the hook denies `expected verdict`, `should pass`, `should approve`, `prior findings:`).
    3. **Collect** each seat's `[APPROVE] <id>` or `[FINDINGS] <id>` (`inbox(thread="<id>", all=true)`) and its handback.
-   4. **Rule.** For each material finding give the reason and the residual risk. `P1 > 0` from any seat forbids `ACCEPT`.
+   4. **Rule.** Seats send `[APPROVE]` whenever `P1=0` (listing any non-blocking P2/P3 observations under Findings) and `[FINDINGS]` ONLY when `P1 > 0`. For each material finding give the reason and the residual risk. `P1 > 0` from any seat forbids `ACCEPT`.
       Missing required proof (for example a `verifier` with no command) is not acceptable as recorded risk: ask for the check.
    5. **Record the verdict** (main thread only; `msg(subj=..., to="all", thread="<id>", body=...)`, one `Key: value` per body line):
       ```
@@ -30,7 +30,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
       body: Verdict: ACCEPT
             Round: <n>
             Candidate: sha256:<hex>
-            Seats-Returned: <seat>=<APPROVE|FINDINGS>,...   (or SKIPPED)
+            Seats-Returned: <seat>=APPROVE,...   (or SKIPPED)
             Findings-Ruled: <n or none>
             Evidence: <line>
 
@@ -87,7 +87,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    | `>= 1` internal-only `R2` bead (no external boundaries) OR single isolated `R3` bead (already per-bead `security-reviewer` verified) | **Parallel:** `Batch Verifier` + `code-reviewer` (cross-bead integration + shared contracts + folded `Test & Verification Adequacy`) | `sonnet` (`R2`) / `opus` (`R3`) | `Seats: code-reviewer\nReason: <text>` |
    | `>= 1` `R2` bead touching external boundaries (auth, I/O, network, permissions, user input parsing) OR `>= 2` beads crossing an `R3` boundary | **Parallel:** `Batch Verifier` + `code-reviewer` (cross-bead integration + shared contracts) + `security-reviewer` (`Security+Tests`) | `sonnet` (`R2`) / `opus` (`R3`) | `Seats: code-reviewer,security-reviewer\nReason: <text>` |
 
-   When Phase 6.5 runs, scope `code-reviewer` strictly to **cross-bead integration and shared contracts** (`sonnet` on `R2` / `< R3`; `opus` only when `>= 1` `R3` bead is present). Spawn seats with the 5-line label header (`DISPOSITION: Reviewer`, `FEATURE: <slug>`, `MODE: specialist`, `PHASE-REVIEW: <slug> <k>`, `SEAT-INSTRUCTIONS: <absolute path>` — path rule in the Spawn Table of SKILL.md), followed immediately by the **identical `## Shared Context` block** (`CONTEXT.md`, `plan.md`, build commands, phase git diff, completed beads) **before** seat-specific `## Mandate` / checklist for prompt-cache prefix stability. Specialist prompts live in `review-agent-prompts.md` of the reviewer skill.
+   When Phase 6.5 runs, scope `code-reviewer` strictly to **cross-bead integration and shared contracts** (`sonnet` on `R2` / `< R3`; `opus` only when `>= 1` `R3` bead is present). Spawn seats with the 5-line label header (`DISPOSITION: Reviewer`, `FEATURE: <slug>`, `MODE: specialist`, `PHASE-REVIEW: <slug> <k>`, `SEAT-INSTRUCTIONS: <absolute path>` — path rule in the Spawn Table of SKILL.md), followed by compact **file paths** (`CONTEXT.md`, `plan.md`, changed file list, completed bead IDs) — do **NOT** paste raw `git diff HEAD` through Master (read-only seats inspect diffs directly with `Read`/`git diff`). Suppress pure style/formatting P3 nits; if a seat reports `P1 > 0` or `>= 3` findings on R2/R3, Master may run a fast second-stage verifier pass to disprove false positives before filing P1 beads. Specialist prompts live in `review-agent-prompts.md` of the reviewer skill.
    Send `[ROUND-REVIEW] <slug> <k>` (`Seats: <list>`, `Reason: <text>`) when done.
 
    **Findings become beads created by Master** (`add`, template `review-bead-template.md` of the reviewer skill):

@@ -298,7 +298,7 @@ test("OPT-02: an Architect in lite mode may finish without writing plan.md, and 
   assertContains(lite, "MODE: lite", "architect lite mode");
 });
 
-test("OPT-03: Phase 1 persists research.md & writes CONTEXT.md directly for <= 6 decisions; Phase 2 reuses research.md; Phase 4 streamlines < 5 beads", () => {
+test("OPT-03: Phase 1 persists research.md & writes CONTEXT.md directly for <= 6 decisions; Phase 2 reuses research.md; Phase 4 streamlines <= 5 beads", () => {
   const p1 = read("skills/master/references/phase-1-requirements.md");
   assertContains(p1, ".oh-my-beads/plans/research.md", "Phase 1 persists research.md");
   assertContains(p1, "<= 6", "Phase 1 <= 6 decisions threshold");
@@ -310,7 +310,7 @@ test("OPT-03: Phase 1 persists research.md & writes CONTEXT.md directly for <= 6
   const p4 = read("skills/master/references/phase-4-validation.md");
   const val = read("skills/validating/SKILL.md");
   for (const [label, doc] of [["phase-4-validation.md", p4], ["validating/SKILL.md", val]]) {
-    assertContains(doc, "< 5", `${label} < 5 beads threshold`);
+    assertContains(doc, "<= 5", `${label} <= 5 beads threshold`);
     assertContains(doc, "plan-checker", `${label} names plan-checker skip`);
     assertContains(doc, "bead-reviewer", `${label} runs bead-reviewer`);
     assertContains(doc, "P1 Patterns 1–8", `${label} enforces P1 Patterns 1-8`);

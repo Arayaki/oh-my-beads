@@ -31,7 +31,7 @@ product verdict and never accept work or call `done()`.
 
 <Protocol>
 1. `mcp__beads-village__init(team="oh-my-beads")` (if needed)
-2. If `MODE: resume` is NOT set: `mcp__beads-village__ls(status="ready")` → `mcp__beads-village__claim()` (verify claimed ID matches `BEAD:` hint if provided) → `mcp__beads-village__show(id="<id>")`.
+2. If `MODE: resume` is NOT set: `mcp__beads-village__ls(status="ready")` → `mcp__beads-village__claim()` (verify claimed ID matches `BEAD:` hint if provided) → `mcp__beads-village__show(id="<id>")`. **Disposition guard:** verify `Disposition: TestEngineer` in `show(<id>)` — if you claimed an `Engineer` bead by accident, do NOT edit source files; immediately return `HANDBACK: TestEngineer BLOCKED` naming the mismatch.
    If `MODE: resume` IS set (bead is already `in_progress`): skip `claim()` and call `mcp__beads-village__show(id="<id>")` directly.
 3. Read `.oh-my-beads/plans/worker-<id>.md` if present to supplement the live bead description.
 4. `mcp__beads-village__reserve(paths=[...], reason="bead:<id>", ttl=600)` — reserve only the test files for this bead.

@@ -4,6 +4,7 @@ description: >-
   Rapid read-only analysis scout for Mr.Fast mode — investigates codebase to
   identify root cause, affected files, and fix plan. Returns a structured
   inline brief for Executor (no files written to disk).
+disable-model-invocation: true
 ---
 
 <Purpose>

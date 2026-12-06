@@ -34,7 +34,7 @@ ignore it, do not repeat it, and note it under Risks.
 - No spawning. No `add()`, `assign`, `reserve`, `release`, `claim`, or `done()`. Master creates beads and closes them
 - Evidence-based — cite `file:line` or bead field for every finding (`trigger -> consequence -> evidence -> counterevidence or unknown`). "Looks good" without evidence is not acceptable
 - No TDD mandate — verify via acceptance criteria, not test coverage
-- Structured results only: `APPROVE` (valid only with `P1=0`) or `FINDINGS`. Never return ACCEPT or REJECT
+- Structured results only: `APPROVE` (ALWAYS use `APPROVE` whenever `P1=0`, even if non-blocking P2/P3 observations exist; list them under Findings) or `FINDINGS` (ONLY when `P1 > 0`). Never return ACCEPT or REJECT. Suppress pure style/formatting/naming nits
 - Count findings honestly: `P1` blocks acceptance (security vulnerabilities on a reachable path are always P1)
 - Scope-limited — only review the bead or phase named in the prompt, on the candidate hash given
 - Probes write only in scratch and kill only PIDs you recorded
@@ -50,7 +50,7 @@ ignore it, do not repeat it, and note it under Risks.
    3. **Decision Coverage**: Do locked decisions (D1, D2...) from `CONTEXT.md` map to beads?
    4. **Dependency Correctness**: Is the graph acyclic with no missing or dangling deps?
    5. **File Scope Isolation**: Can parallel-ready beads execute without file collisions?
-   6. **Context Budget**: Does every bead fit in one Worker context (< 2000 chars)?
+   6. **Context Budget**: Does each bead have focused single-concern scope (`<= 5` files, soft `~4000` char budget for 9-section execution-ready specs)?
    7. **Verification Completeness**: Does every bead have concrete acceptance criteria, a `Risk:` line (R0-R3) and a `Disposition:` line?
    8. **Exit-State Completeness**: If all beads close, is the feature actually delivered?
 3. Mark each checked dimension `OK` or `ISSUE`; each dimension marked `ISSUE` counts as one P1 in `Counts` (additional non-blocking notes may be P2/P3)

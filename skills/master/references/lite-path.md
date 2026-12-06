@@ -92,7 +92,7 @@ Run execution and per-bead review with the exact same SLP enforcement as Mr.Bead
 2. **Round Review (`[ROUND-REVIEW]`):**
    - **All beads R0/R1:** Skip Phase 6.5 specialist seats and send `[ROUND-REVIEW]` with `Seats: none`, `Mode: skipped-r0-r1`, and a non-empty `Reason` (e.g., `All beads in Lite run are R0/R1; per-bead review and batch verifier passed`).
    - **Any bead R2/R3:** Transition to `phase_6_5_full_review` and run the Phase 6.5 specialist seats per `phase-6-review.md`, then send `[ROUND-REVIEW]`.
-3. Send `[ROUND-CLOSE]` (triggers Supervisor hybrid audit when configured).
+3. Send `[ROUND-CLOSE] <slug> 1` (triggers Supervisor hybrid audit when configured).
 4. Transition `session.json` to `phase_7_summary` and complete wrap-up per `phase-7-summary.md`:
    - Verify closure with `br list --json`.
    - Write `.oh-my-beads/history/<slug>/WRAP-UP.md`.

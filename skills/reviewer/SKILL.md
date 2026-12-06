@@ -7,6 +7,7 @@ description: >-
   Seats return APPROVE or FINDINGS with P1/P2/P3 counts in a handback block. Master spawns every
   seat and rules on the result; a Reviewer never spawns, accepts, or creates beads.
   Includes 3-level artifact verification (EXISTS/SUBSTANTIVE/WIRED).
+disable-model-invocation: true
 ---
 
 <Purpose>
@@ -96,9 +97,8 @@ Verify a single bead's implementation across 4 dimensions:
 
 | Seat result | Master action |
 |-------------|---------------|
-| `APPROVE` (P1=0) | Master rules, records ACCEPT bound to the candidate, then calls `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")` |
-| `FINDINGS`, P2/P3 only | Master rules on each finding with a reason and residual risk; may record ACCEPT with the findings ruled |
-| `FINDINGS`, P1 > 0 | Master records CHANGES_REQUESTED and resumes the Worker (SendMessage to its agent ID; re-spawns only if the ID is unavailable), then sends a new `[REVIEW-PLAN]` with `Round + 1` |
+| `APPROVE` (`P1=0`, with optional P2/P3 observations listed under Findings) | Master rules on any P2/P3 notes, records ACCEPT bound to the candidate, then calls `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")` |
+| `FINDINGS` (`P1 > 0` ONLY) | Master records CHANGES_REQUESTED and resumes the Worker (SendMessage to its agent ID; re-spawns only if the ID is unavailable), then sends a new `[REVIEW-PLAN]` with `Round + 1` |
 | `BLOCKED`, `REOPEN_REQUEST`, `DEPENDENCY_REQUEST` | Master decides; a Peer's BLOCKED means the seat cannot proceed |
 
 Severity mapping, old to new: a failed review is a `P1` finding, a minor note is `P2`/`P3`, a clean review is `APPROVE`.

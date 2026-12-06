@@ -27,7 +27,7 @@ The new structure preserves all verification capabilities but makes them configu
 | Phase 4: All 4 questions | Phase 4: 2 questions (light), 4 questions (standard/deep) |
 | Phase 5: Approval gate | Phase 5: Approval gate (unchanged — always mandatory) |
 
-## Lightweight Mode Summary (< 5 beads)
+## Lightweight Mode Summary (<= 5 beads)
 
 For features with fewer than 5 beads, the light depth path provides:
 1. 4 key structural dimensions (story coverage, dependencies, file scope, verification)

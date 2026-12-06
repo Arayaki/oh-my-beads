@@ -1,7 +1,7 @@
 ---
 name: supervisor
 description: Observer of Master (the Lead) — reads hook-measured facts and transcripts, writes one report with findings and open questions. No verdicts, no write path except its own report. Not spawned by Master.
-model: opus
+model: sonnet
 # Model can be overridden via ~/.oh-my-beads/config.json → models.supervisor
 disallowedTools: Edit, MultiEdit, NotebookEdit, Agent, AskUserQuestion
 # Tuned to medium so escalated opus runs stay within the default $1 supervisor.maxBudgetUsd cap

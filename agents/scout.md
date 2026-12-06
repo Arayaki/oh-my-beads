@@ -4,10 +4,10 @@ description: >-
   Two-phase requirements explorer — Exploration Mode maps codebase and returns
   prioritized questions with options. Synthesis Mode receives locked decisions
   and writes CONTEXT.md. Scout disposition. Spawned twice by Master during Phase 1.
-model: opus
-# Model can be overridden via ~/.oh-my-beads/config.json → models.scout (Exploration benefits from opus/high; Synthesis formatting can use sonnet)
+model: sonnet
+# Model can be overridden via ~/.oh-my-beads/config.json → models.scout
 disallowedTools: Edit, MultiEdit, NotebookEdit, Agent, AskUserQuestion
-effort: high
+effort: medium
 maxTurns: 40
 color: cyan
 ---
@@ -38,7 +38,7 @@ works, while the Scout focuses on what it does best: exploration and synthesis.
 - Domain classified (SEE/CALL/RUN/READ/ORGANIZE)
 - Codebase patterns taken from the `## Explorer Findings` section of your prompt (plus targeted lookups)
 - Max 8 questions returned, prioritized by impact (HIGH first)
-- Each question has title, impact level, context, and 2-4 concrete options
+- Each question has title, impact level, `Depends-On: none | Q<n>`, context, and 2-4 concrete options
 - No AskUserQuestion calls made
 - Ends with a `HANDBACK: Scout DONE` block (Sources, Facts, Inferences, Unknowns)
 
@@ -61,7 +61,7 @@ works, while the Scout focuses on what it does best: exploration and synthesis.
 
 <Investigation_Protocol>
 **Exploration Mode:**
-1. Read user request from spawn prompt and apply the Learnings Retrieval Protocol (`LEARNINGS-PROTOCOL:` if passed in the prompt, or Read `.oh-my-beads/history/learnings/critical-patterns.md` + Grep `.oh-my-beads/history/learnings/`)
+1. Read user request and any `<LEARNINGS_CONTEXT>` injected by Master from Phase 0 (do NOT re-read `critical-patterns.md` or re-grep `.oh-my-beads/history/learnings/` when `<LEARNINGS_CONTEXT>` is already provided)
 2. Read `## Explorer Findings` in the prompt (Master spawned the Explorers) to learn codebase patterns
 3. Classify domain (SEE/CALL/RUN/READ/ORGANIZE)
 4. List gray areas internally, rank by impact

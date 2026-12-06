@@ -7,8 +7,9 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
    Skill: oh-my-beads:validating
    ```
    The validating skill runs (all spawns are Master's, per the Spawn Table):
-   - **Streamlined path (`< 5` beads AND `0` Gate 2 revision cycles):** Skip redundant `plan-checker`; run single-pass `bead-reviewer` (`sonnet`, enforcing P1 Patterns 1–8) **ALWAYS in parallel** with `graph()` + `bv_insights()`, plus deduplication
-   - **Full path (`>= 5` beads OR `>= 1` Gate 2 revision cycle):**
+   - **Deterministic pre-lint (`$0`):** Optionally run `node "${CLAUDE_PLUGIN_ROOT}/scripts/workflow/bead-lint.mjs"` before spawning `bead-reviewer` to mechanically verify the 9-section bead template, `Risk`/`Disposition` headers, non-overlapping file scopes, and auto-recommend `Sequential` vs `Parallel`.
+   - **Streamlined path (`<= 5` beads AND `0` Gate 2 revision cycles):** Skip redundant `plan-checker`; run single-pass `bead-reviewer` (`sonnet`, enforcing P1 Patterns 1–8) **ALWAYS in parallel** with `graph()` + `bv_insights()`, plus deduplication
+   - **Full path (`> 5` beads OR `>= 1` Gate 2 revision cycle):**
      - **Structural verification** — `plan-checker` (4 dimensions on revised light, 8 dimensions on standard/deep, max 2–4 iterations), statuses `OK|ISSUE`, result `APPROVE|FINDINGS`
      - **Spike execution** — time-boxed investigation of HIGH-risk items (standard/deep)
      - **Bead polishing** — graph analytics (`graph()`, `bv_insights()`), deduplication, fresh-eyes `bead-reviewer` (`sonnet`, P1 Patterns 1–8)

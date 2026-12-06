@@ -255,7 +255,9 @@ def main(argv):
     if not cmd:
         usage("no command (use -- CMD)")
     denies = [os.path.abspath(d) for d in denies]
-    b = pick_backend(denies, backend)
+    # W2.1: When --backend bwrap is explicitly requested (already probed by fence.mjs),
+    # skip redundant bwrap_works() spawn (~41ms/cmd) and let os.execvp("bwrap", ...) fail closed.
+    b = ("bwrap" if shutil.which("bwrap") else "none") if backend == "bwrap" else pick_backend(denies, backend)
     if b == "none":
         sys.stderr.write("beads-fence: no fence can start here (no working bwrap, no Landlock); refusing to run unfenced\n")
         return 126

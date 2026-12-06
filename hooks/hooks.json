@@ -59,7 +59,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "",
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|Agent|mcp__.*beads.*",
         "hooks": [
           {
             "type": "command",

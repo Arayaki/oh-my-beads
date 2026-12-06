@@ -4,6 +4,7 @@ description: >-
   Single-bead implementer — claims, reserves files, implements, self-verifies with
   best-effort checks, reports back. HARD-GATE enforced on file reservation, scope
   adherence, and the handback block. Phase 5 of the 7-phase workflow. Disposition: Engineer.
+disable-model-invocation: true
 ---
 
 <Purpose>

@@ -7,6 +7,7 @@ description: >-
   intensity (Light/Standard/Deep), and injects structured framework blocks: Objective,
   Context, Work Style, Tool Rules, Output Contract, Verification, Done Criteria.
   Can also be invoked manually for standalone prompt improvement.
+disable-model-invocation: true
 ---
 
 <Purpose>
