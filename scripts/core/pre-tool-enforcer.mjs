@@ -34,7 +34,7 @@
  */
 
 import { join, resolve, sep, dirname, basename } from "path";
-import { statSync, lstatSync, realpathSync, readlinkSync, accessSync, constants as FS } from "fs";
+import { existsSync, statSync, lstatSync, realpathSync, readlinkSync, accessSync, constants as FS } from "fs";
 import { resolveStateDir, getProjectStateRoot, getSystemRoot } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, getQuietLevel, stripAgentPrefix, beadsVillageCommand } from "../helpers.mjs";
 import { getEnforceConfig, getSupervisorConfig, loadConfig } from "../config.mjs";
@@ -463,6 +463,13 @@ const BEADS_BASH_WRITE_RE = /\bgit\s+(?:-\S+\s+)*(?:checkout|restore|stash|reset
 const OMB_HOME_RE = /\bOMB_HOME\b(?!=)|(?:~|\$\{?HOME\}?|\/home\/[^/\s]+|\/Users\/[^/\s]+|\/root)\/\.oh-my-beads/;
 // AUD-12: project-level Claude settings and MCP config are protected for Peers in Bash too (matching file-tool guard when fence is off).
 const PROTECTED_CONFIG_RE = /(?:^|[\s/'"=>])(?:\.claude\/settings[^/\s'"]*\.json|\.mcp\.json)(?=$|[\s'"&|;)`])/;
+function protectedConfigAllExist(command, cwd) {
+  const re = /(?:^|[\s/'"=>])([^\s'"&|;)`]*(?:\.claude\/settings[^/\s'"]*\.json|\.mcp\.json))(?=$|[\s'"&|;)`])/g;
+  const paths = [];
+  let m;
+  while ((m = re.exec(command)) !== null) paths.push(m[1]);
+  return paths.length > 0 && paths.every((p) => existsSync(resolve(cwd, p)));
+}
 const FIND_DELETE_RE = /\bfind\b[^\n]*-delete\b/;
 const AP1_RE = /expected verdict|should (?:pass|approve)|prior findings:/i;
 
@@ -587,7 +594,7 @@ function runGates(data, toolName, x) {
     const omb = host.env.OMB_HOME;
     const touchesRoot = command.includes(root) || /\.oh-my-beads\/projects\b/.test(command)
       || OMB_HOME_RE.test(command)
-      || (getEnforceConfig(host).fence !== "on" && PROTECTED_CONFIG_RE.test(command))
+      || (PROTECTED_CONFIG_RE.test(command) && (getEnforceConfig(host).fence !== "on" || !protectedConfigAllExist(command, cwd)))
       || command.includes(join(host.homeDir, ".oh-my-beads")) || (omb && command.includes(omb));
     if (stateBridgeWrite(command) || (touchesRoot && (BASH_WRITE_RE.test(command) || FIND_DELETE_RE.test(command)))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };

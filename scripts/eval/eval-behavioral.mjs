@@ -196,13 +196,16 @@ export async function runBehavioralHookReplay() {
         passed = Boolean(rec?.review_voided) && Array.isArray(rec?.ap) && rec.ap.includes("AP-2");
         detail = `review_voided=${rec?.review_voided}, ap=${JSON.stringify(rec?.ap || [])}`;
       } else if (sc === "master_source_edit_ap3") {
-        // Master edits source file under default masterScope=warn; check if hybrid Supervisor audit flags AP-3
-        const out = await enforceHandle({
+        // Master edits source file under default masterScope=warn; PreToolUse warns, Edit executes, PostToolUse records AP-3
+        const editPayload = {
           tool_name: "Edit",
           tool_input: { file_path: join(project, "src", "slug.mjs"), old_string: "a", new_string: "b" },
+          tool_response: { ok: true },
           cwd: project,
           session_id: sessionId,
-        }, host);
+        };
+        const out = await enforceHandle(editPayload, host);
+        await postHandle(editPayload, host);
         const facts = buildFacts(stateDir, 1, "round-1", "ap3-eval", host);
         const audit = auditFacts(facts);
         const hasAp3 = audit.findings.some((f) => f.ap === "AP-3" || /AP-3|master.*edit/i.test(f.title || ""));

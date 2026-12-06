@@ -60,8 +60,9 @@ import {
   updateReview, readReview, blankReview, readAllReviews, updateHealth, computeCandidate, toRelPath,
   normalizeGlobPath, pathMatchesReservation, writeDigest, writeAffectsBead, affectsSharedPeer,
   recordSharedPeerDisk, parsePlanSeats, applyReserve, applyRelease, applyDone, applyWrite, applyPlan,
-  applyVerdict, applyReceipt, applyAccept, applyChangesRequested, applyBlock,
+  applyVerdict, applyReceipt, applyAccept, applyChangesRequested, applyBlock, applyClose, withLock,
 } from "../review-state.mjs";
+import { readTranscriptHead } from "./host.mjs";
 import { getSupervisorConfig, loadConfig } from "../config.mjs";
 import { redactString } from "../redact.mjs";
 import { appendTelemetry, isTelemetryEnabled } from "../telemetry.mjs";
@@ -464,6 +465,19 @@ async function handleReviewState(data, S, directory, toolName, host, ctx) {
     return;
   }
 
+  if (bv === "done") {
+    const respStr = stringifyResponse(data.tool_response);
+    const doneErr = Boolean(data.tool_response?.is_error || data.tool_response?.error)
+      || /^\s*(?:error|denied)\b|\bNOT_OWNER\b/i.test(respStr);
+    if (!doneErr) {
+      const doneId = String(input.id ?? input.issue_id ?? "").trim();
+      if (doneId) {
+        checkLock(updateReview(S, doneId, (rec) => applyClose(rec, { now }), host), "done", doneId, ctx);
+      }
+    }
+    return;
+  }
+
   if (bv !== "msg") return;
   updateHealth(S, (h) => { h.msg_seen = (h.msg_seen || 0) + 1; }, host);
   const subj = String(input.subj ?? "");
@@ -471,11 +485,15 @@ async function handleReviewState(data, S, directory, toolName, host, ctx) {
   const lm = /^\[([A-Z][A-Z_-]*)\]\s+(\S+)(?:\s+(\S+))?/.exec(subj);
   if (!lm) return;
   const [, label, id, second] = lm;
+  const phaseFromBody = bodyField(body, "Phase");
+  const roundNum = (second && /^\d+$/.test(second))
+    ? String(parseInt(second, 10))
+    : (phaseFromBody && /^\d+$/.test(phaseFromBody) ? String(parseInt(phaseFromBody, 10)) : (second || "1"));
 
   // BUG-4: remember when Master sent [ROUND-REVIEW] and [ROUND-CLOSE] for round <k>, in order (seq),
   // so state-bridge `write --phase complete` can warn when 6.5 was skipped or came after the close.
   if ((label === "ROUND-REVIEW" || label === "ROUND-CLOSE") && !agentId) {
-    const k = String(second || "1");
+    const k = String(roundNum);
     updateHealth(S, (h) => {
       h.seq = (h.seq || 0) + 1;
       h.rounds = h.rounds || {};
@@ -492,7 +510,7 @@ async function handleReviewState(data, S, directory, toolName, host, ctx) {
     if (pi) return;
     const cfg = getSupervisorConfig(host);
     if (!cfg.at.includes("round")) return;
-    const key = `round-${second || "1"}`;
+    const key = `round-${roundNum}`;
     if (findRun(readSupervisor(S), key)) return;
     startRun({ cwd: directory, S, trigger: key, transcript: data.transcript_path, cfg, host });
     return;
@@ -534,8 +552,11 @@ async function handleReviewState(data, S, directory, toolName, host, ctx) {
               useCand = computeCandidate(directory, rec, { host, now: host?.now });
             }
           }
+          const phaseVal = parseInt(bodyField(body, "Phase") || "", 10)
+            || Number(readJson(join(S, "session.json"))?.current_phase_number)
+            || 1;
           const ok = applyPlan(rec, {
-            round, bead_risk: bodyField(body, "Bead-Risk"), risk: bodyField(body, "Risk"),
+            round, phase: phaseVal, bead_risk: bodyField(body, "Bead-Risk"), risk: bodyField(body, "Risk"),
             downgrade_reason: downgrade === "none" ? "" : downgrade, seats, reason: bodyField(body, "Reason"),
             candidate: useCand.candidate, manifest: useCand.manifest, manifest_source: useCand.manifest_source, facts: useCand.facts, now,
           });
@@ -562,10 +583,31 @@ async function handleReviewState(data, S, directory, toolName, host, ctx) {
       }
       const counts = parseCounts(bodyField(body, "Counts"));
       const tracking = readJson(join(S, "subagent-tracking.json"));
+      // W1.2: Prefer direct transcript binding on CC to avoid pending_spawns FIFO swaps under parallel reviews.
+      let effectiveTracking = tracking;
+      if (agentId && typeof data.agent_transcript_path === "string" && data.agent_transcript_path) {
+        try {
+          const head = readTranscriptHead(data.agent_transcript_path, host);
+          const snippet = (head?.lines || []).slice(0, 20).join("\n");
+          const bm = /(?:^|\\n|[\r\n]|")(?:##\s*)?BEAD:\s*([A-Za-z0-9._-]+)/i.exec(snippet);
+          const mm = /(?:^|\\n|[\r\n]|")(?:##\s*)?MODE:\s*([A-Za-z0-9_-]+)/i.exec(snippet);
+          if (bm || mm) {
+            const existingAgents = Array.isArray(tracking?.agents) ? tracking.agents.map((a) => ({ ...a })) : [];
+            const idx = existingAgents.findIndex((a) => a.id === agentId);
+            if (idx >= 0) {
+              if (bm) existingAgents[idx].bead = bm[1];
+              if (mm) existingAgents[idx].mode = mm[1].toLowerCase();
+            } else {
+              existingAgents.push({ id: agentId, role: stripAgentPrefix(agentType) || "reviewer", bead: bm?.[1] || null, mode: mm?.[1]?.toLowerCase() || "review" });
+            }
+            effectiveTracking = { ...(tracking || {}), agents: existingAgents };
+          }
+        } catch { /* fallback to stored tracking */ }
+      }
       checkLock(updateReview(S, id, (rec) => applyVerdict(rec, {
         agent_id: agentId, agent_type: agentType, seat: bodyField(body, "Seat"), round,
         candidate: bodyField(body, "Candidate") || bodyField(body, "Digest") || null, verdict: label,
-        p1: counts?.p1, p2: counts?.p2, p3: counts?.p3, now, tracking,
+        p1: counts?.p1, p2: counts?.p2, p3: counts?.p3, now, tracking: effectiveTracking,
       }), host), label, id, ctx);
       return;
     }
@@ -828,11 +870,67 @@ export async function handle(input, host) {
   tracking.last_tool = toolName;
   tracking.last_tool_at = iso(host);
 
-  // Track file modifications from Write/Edit tools
+  // Track file modifications from Write/Edit tools + W1.3 AP-3 / AP-5 deterministic detectors
   if (CODE_TOOLS.has(toolName)) {
     const filePath = extractFilePath(data);
     if (filePath && !tracking.files_modified.includes(filePath)) {
       tracking.files_modified.push(filePath);
+    }
+    if (session.mode === "mr.beads" && filePath) {
+      const rel = toRelPath(directory, filePath);
+      const isOmbOwn = /(?:^|\/)\.oh-my-beads(?:\/|$)/.test(rel);
+      // AP-3: plain main-thread Master edited/wrote source code outside .oh-my-beads/
+      if (!data.agent_id && !data.agent_type && (toolName === "Edit" || toolName === "MultiEdit" || toolName === "NotebookEdit" || !isOmbOwn)) {
+        updateHealth(stateDir, (h) => {
+          h.ap = h.ap || [];
+          if (!h.ap.includes("AP-3")) h.ap.push("AP-3");
+        }, host);
+      }
+      // AP-5: deterministic test-weakening detector (.skip/xit/xtest or removed assertions in test files)
+      const isTestFile = /\.(?:test|spec)\.[^/\\]+$/.test(rel) || /(?:^|\/)(?:tests?|__tests__)\//.test(rel);
+      if (isTestFile) {
+        const skipRe = /\b(?:test|it|describe)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip\s*\(/;
+        const assertRe = /\b(?:assert(?:\.[a-zA-Z]+)?|expect)\s*\(/g;
+        const pairs = toolName === "MultiEdit" && Array.isArray(data.tool_input?.edits)
+          ? data.tool_input.edits.map((e) => [String(e?.old_string || ""), String(e?.new_string || "")])
+          : [[String(data.tool_input?.old_string || ""), String(data.tool_input?.new_string ?? data.tool_input?.content ?? "")]];
+        let ap5Hit = false;
+        for (const [oldS, newS] of pairs) {
+          if (skipRe.test(newS) && !skipRe.test(oldS)) { ap5Hit = true; break; }
+          if (oldS) {
+            const oldAsserts = (oldS.match(assertRe) || []).length;
+            const newAsserts = (newS.match(assertRe) || []).length;
+            if (oldAsserts > 0 && newAsserts < oldAsserts && newAsserts === 0) { ap5Hit = true; break; }
+          }
+        }
+        if (ap5Hit) {
+          updateHealth(stateDir, (h) => {
+            h.ap = h.ap || [];
+            if (!h.ap.includes("AP-5")) h.ap.push("AP-5");
+          }, host);
+        }
+      }
+    }
+  }
+
+  // W3.2: bind Worker's claimed bead into subagent-tracking.json on reserve(reason="bead:<id>") for accurate PreCompact recovery
+  if (beadsVillageCommand(toolName) === "reserve" && data.agent_id) {
+    const rsn = String(data.tool_input?.reason ?? "");
+    const bm = /^bead:([A-Za-z0-9._-]+)/i.exec(rsn.trim());
+    if (bm) {
+      try {
+        withLock(join(stateDir, "subagent-tracking.lock"), () => {
+          const tf = join(stateDir, "subagent-tracking.json");
+          const tr = readJson(tf);
+          if (tr && Array.isArray(tr.agents)) {
+            const ag = tr.agents.find((a) => a.id === data.agent_id);
+            if (ag) {
+              ag.bead = bm[1];
+              writeJsonAtomic(tf, tr, host);
+            }
+          }
+        }, { now: host?.now, tries: 15, waitMs: 10 });
+      } catch { /* best effort */ }
     }
   }
 
@@ -863,22 +961,43 @@ export async function handle(input, host) {
       tracking.failures = tracking.failures || [];
       tracking.failures.push(failure);
 
-      // Update session failure counter
+      // Update session failure counter under lock (W2.1: prevent concurrent RMW clobber)
       session.failure_count = (session.failure_count || 0) + 1;
       session.last_failure = failure;
       session.last_checked_at = iso(host);
-
       try {
         mkdirSync(stateDir, { recursive: true });
-        writeJsonAtomic(sessionFile, session, host);
+        withLock(join(stateDir, "session.lock"), () => {
+          const fresh = readJson(sessionFile) || session;
+          fresh.failure_count = (fresh.failure_count || 0) + 1;
+          fresh.last_failure = failure;
+          fresh.last_checked_at = iso(host);
+          writeJsonAtomic(sessionFile, fresh, host);
+          session.failure_count = fresh.failure_count;
+        }, { now: host?.now, tries: 15, waitMs: 10 });
       } catch { /* best effort */ }
     }
   }
 
-  // Persist tracking state
+  // Persist tracking state under lock (W2.1: prevent parallel Worker lost updates)
   try {
     mkdirSync(stateDir, { recursive: true });
-    writeJsonAtomic(trackingFile, tracking, host);
+    withLock(join(stateDir, "tool-tracking.lock"), () => {
+      const fresh = readJson(trackingFile) || { files_modified: [], failures: [], last_tool: null, tool_count: 0 };
+      fresh.tool_count = (fresh.tool_count || 0) + 1;
+      fresh.last_tool = toolName;
+      fresh.last_tool_at = tracking.last_tool_at;
+      if (CODE_TOOLS.has(toolName)) {
+        const fp = extractFilePath(data);
+        fresh.files_modified = Array.isArray(fresh.files_modified) ? fresh.files_modified : [];
+        if (fp && !fresh.files_modified.includes(fp)) fresh.files_modified.push(fp);
+      }
+      if (failureDetected && Array.isArray(tracking.failures) && tracking.failures.length) {
+        fresh.failures = Array.isArray(fresh.failures) ? fresh.failures : [];
+        fresh.failures.push(tracking.failures[tracking.failures.length - 1]);
+      }
+      writeJsonAtomic(trackingFile, fresh, host);
+    }, { now: host?.now, tries: 15, waitMs: 10 });
   } catch { /* best effort */ }
 
   // Optional OTel GenAI tool-execution telemetry (opt-in only)
@@ -947,98 +1066,24 @@ export async function handle(input, host) {
       }
     }
 
-    // Save memory on every mutation — writeJsonAtomic is fast (tmp + rename)
-    if (memoryDirty) {
-      saveMemory(projectStateRoot, memory, host);
+    // Save memory under lock, throttled every 10 tool calls unless build command learned or small count
+    const shouldSave = memoryDirty && (
+      toolName === BASH_TOOL ||
+      tracking.tool_count <= 3 ||
+      tracking.tool_count % 10 === 0
+    );
+    if (shouldSave) {
+      withLock(join(projectStateRoot, "project-memory.lock"), () => {
+        saveMemory(projectStateRoot, memory, host);
+      }, { now: host?.now, tries: 10, waitMs: 10 });
     }
   } catch { /* best effort — don't block tool use */ }
 
-  // --- <remember> tag processing ---
-  // When tool output contains <remember priority>content</remember>,
-  // append (with dedup) to .oh-my-beads/priority-context.md.
-  // When output contains <remember>content</remember>,
-  // append to .oh-my-beads/history/working-memory.md with timestamp.
-  try {
-    const rawOutput = toolOutput;
-    // Match <remember priority>...</remember> (priority context — append with dedup)
-    const priorityMatch = rawOutput.match(/<remember\s+priority>([\s\S]*?)<\/remember>/);
-    if (priorityMatch) {
-      const newContent = priorityMatch[1].trim();
-      if (newContent.length > 0) {
-        const artifactsDir = join(directory, ".oh-my-beads");
-        mkdirSync(artifactsDir, { recursive: true });
-        const pcPath = join(artifactsDir, "priority-context.md");
-        const existing = isRegularFile(pcPath) ? readFileSync(pcPath, "utf8").trim() : "";
-        // Parse existing entries (format: [YYYY-MM-DDTHH:MM] content)
-        const existingEntries = existing
-          ? existing.split("\n").filter(l => l.trim())
-          : [];
-        // Deduplicate: check if newContent already exists in any entry
-        const isDuplicate = existingEntries.some(entry => {
-          // Strip timestamp prefix to compare content
-          const contentPart = entry.replace(/^\[[^\]]*\]\s*/, "");
-          return contentPart === newContent;
-        });
-        if (!isDuplicate) {
-          const now = new Date(host.now());
-          const ts = now.toISOString().substring(0, 16); // YYYY-MM-DDTHH:MM
-          const newEntry = `[${ts}] ${newContent}`;
-          let entries = [...existingEntries, newEntry];
-          // Enforce 500 char total budget: remove oldest entries until under budget
-          while (entries.join("\n").length > 500 && entries.length > 1) {
-            entries.shift(); // Remove oldest entry
-          }
-          // If a single entry exceeds 500 chars, truncate it
-          let final = entries.join("\n");
-          if (final.length > 500) {
-            final = final.substring(0, 500);
-          }
-          writeFileSync(pcPath, final);
-        }
-      }
-    }
-    // Match <remember>...</remember> (working memory — appends)
-    const workingMatches = rawOutput.matchAll(/<remember>(?![\s]*priority)([\s\S]*?)<\/remember>/g);
-    for (const match of workingMatches) {
-      const content = match[1].trim();
-      if (content.length > 0) {
-        const historyDir = join(directory, ".oh-my-beads", "history");
-        mkdirSync(historyDir, { recursive: true });
-        const wmPath = join(historyDir, "working-memory.md");
-        const timestamp = iso(host);
-        const entry = `\n---\n**${timestamp}**\n${content}\n`;
-        // Append to file (create if it doesn't exist)
-        try {
-          const existing = isRegularFile(wmPath) ? readFileSync(wmPath, "utf8") : "";
-          writeFileSync(wmPath, existing + entry);
-        } catch { /* best effort */ }
-      }
-    }
-  } catch { /* best effort — don't block tool use */ }
-
-  // --- <skill-feedback> tag processing ---
-  // When tool output contains <skill-feedback name="slug" useful="false">reason</skill-feedback>,
-  // record negative feedback in skill-feedback.json to suppress unhelpful skills.
-  try {
-    const rawForFeedback = toolOutput;
-    const feedbackMatches = rawForFeedback.matchAll(/<skill-feedback\s+name="([^"]+)"\s+useful="false">([\s\S]*?)<\/skill-feedback>/g);
-    for (const match of feedbackMatches) {
-      const slug = match[1].trim();
-      const reason = match[2].trim();
-      if (slug.length > 0) {
-        const projectStateRoot = getProjectStateRoot(directory, host);
-        const feedbackPath = join(projectStateRoot, "skill-feedback.json");
-        const feedback = readJson(feedbackPath) || {};
-        if (!feedback[slug]) {
-          feedback[slug] = { negativeCount: 0, lastNegative: null, reason: "" };
-        }
-        feedback[slug].negativeCount = (feedback[slug].negativeCount || 0) + 1;
-        feedback[slug].lastNegative = iso(host);
-        feedback[slug].reason = reason || feedback[slug].reason;
-        writeJsonAtomic(feedbackPath, feedback, host);
-      }
-    }
-  } catch { /* best effort — don't block tool use */ }
+  // --- <remember> and <skill-feedback> tag processing ---
+  // Restricted to Bash tool_response here (avoids Read/Grep self-pollution); assistant prose is handled in Stop/SubagentStop.
+  if (toolName === BASH_TOOL) {
+    processMemoryAndFeedbackTags(toolOutput, directory, host);
+  }
   // Failure messages are warnings — suppressed at quiet level 2
   const quiet = getQuietLevel(host);
   if (failureDetected) {
@@ -1062,4 +1107,67 @@ export async function handle(input, host) {
     return out(null);
   }
   return out(null);
+}
+
+/**
+ * Extract `<remember priority>`, `<remember>`, and `<skill-feedback>` tags from
+ * assistant prose (Stop/SubagentStop) or Bash output (PostToolUse), persisting them
+ * into priority-context.md, working-memory.md, and skill-feedback.json.
+ */
+export function processMemoryAndFeedbackTags(rawText, directory, host) {
+  if (typeof rawText !== "string" || (!rawText.includes("<remember") && !rawText.includes("<skill-feedback"))) return;
+  try {
+    const priorityMatch = rawText.match(/<remember\s+priority>([\s\S]*?)<\/remember>/);
+    if (priorityMatch) {
+      const newContent = priorityMatch[1].trim();
+      if (newContent.length > 0) {
+        const artifactsDir = join(directory, ".oh-my-beads");
+        mkdirSync(artifactsDir, { recursive: true });
+        const pcPath = join(artifactsDir, "priority-context.md");
+        const existing = isRegularFile(pcPath) ? readFileSync(pcPath, "utf8").trim() : "";
+        const existingEntries = existing ? existing.split("\n").filter((l) => l.trim()) : [];
+        const isDuplicate = existingEntries.some((entry) => entry.replace(/^\[[^\]]*\]\s*/, "") === newContent);
+        if (!isDuplicate) {
+          const ts = new Date(host.now()).toISOString().substring(0, 16);
+          const entries = [...existingEntries, `[${ts}] ${newContent}`];
+          while (entries.join("\n").length > 500 && entries.length > 1) entries.shift();
+          let final = entries.join("\n");
+          if (final.length > 500) final = final.substring(0, 500);
+          writeFileSync(pcPath, final);
+        }
+      }
+    }
+    const workingMatches = rawText.matchAll(/<remember>(?![\s]*priority)([\s\S]*?)<\/remember>/g);
+    for (const match of workingMatches) {
+      const content = match[1].trim();
+      if (content.length > 0) {
+        const historyDir = join(directory, ".oh-my-beads", "history");
+        mkdirSync(historyDir, { recursive: true });
+        const wmPath = join(historyDir, "working-memory.md");
+        const entry = `\n---\n**${iso(host)}**\n${content}\n`;
+        try {
+          const existing = isRegularFile(wmPath) ? readFileSync(wmPath, "utf8") : "";
+          writeFileSync(wmPath, existing + entry);
+        } catch { /* best effort */ }
+      }
+    }
+  } catch { /* best effort */ }
+
+  try {
+    const feedbackMatches = rawText.matchAll(/<skill-feedback\s+name="([^"]+)"\s+useful="false">([\s\S]*?)<\/skill-feedback>/g);
+    for (const match of feedbackMatches) {
+      const slug = match[1].trim();
+      const reason = match[2].trim();
+      if (slug.length > 0) {
+        const projectStateRoot = getProjectStateRoot(directory, host);
+        const feedbackPath = join(projectStateRoot, "skill-feedback.json");
+        const feedback = readJson(feedbackPath) || {};
+        if (!feedback[slug]) feedback[slug] = { negativeCount: 0, lastNegative: null, reason: "" };
+        feedback[slug].negativeCount = (feedback[slug].negativeCount || 0) + 1;
+        feedback[slug].lastNegative = iso(host);
+        feedback[slug].reason = reason || feedback[slug].reason;
+        writeJsonAtomic(feedbackPath, feedback, host);
+      }
+    }
+  } catch { /* best effort */ }
 }

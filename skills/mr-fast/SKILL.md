@@ -49,7 +49,7 @@ This skill (`oh-my-beads:mr-fast`) is the unified entry point for both automatic
 Read the intent from keyword-detector output (passed in the routed prompt):
 - `Intent: turbo` → go to **Turbo Lane** (1 file)
 - `Intent: standard` → go to **Standard Lane** (2–4 files)
-- `>5` files or architectural change detected → suggest `omb <request>` and stop without mutating active session state
+- `>5` files or architectural change detected → cancel the active Mr.Fast session (`node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase cancelled --active false --session-id <id>`), then suggest `omb <request>` and stop
 
 If intent is missing or unclear (e.g., manual `/oh-my-beads:mr-fast` invocation), default to **Standard Lane**.
 
@@ -65,7 +65,7 @@ Single Executor, no Fast Scout, zero `beads_village` `init()` or file locking, z
 ### T0. Confirm Phase (Clears `awaiting_confirmation`)
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase fast_turbo --session-id <id>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase fast_turbo --active true --allow-mode --data '{"mode":"mr.fast"}' --session-id <id>
 ```
 
 ### T1. Spawn Executor Directly
@@ -124,7 +124,7 @@ If init fails: WARN and continue without locking.
 ### S2. Update Phase (Clears `awaiting_confirmation`)
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase fast_scout --session-id <id>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase fast_scout --active true --allow-mode --data '{"mode":"mr.fast"}' --session-id <id>
 ```
 
 ### S3. Spawn Fast Scout (Strictly Read-Only, Inline Brief)
@@ -144,13 +144,13 @@ Return a structured inline brief (`## Brief` / `## Analysis` with `Root cause:`,
 ```
 
 Fast Scout is strictly read-only (`Write` denied) and returns a **structured inline brief** (`## Brief` / `## Analysis` or `Root cause:`) in its final message (verified by `SubagentStop`; no `BRIEF.md` is written to disk).
-- If Fast Scout reports `>5` files or an architectural change, suggest `omb <request>` without mutating active session state and stop.
+- If Fast Scout reports `>5` files or an architectural change, cancel the active Mr.Fast session (`node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase cancelled --active false --session-id <id>`), then suggest `omb <request>` and stop.
 - If Fast Scout returns 1–2 clarifying questions in its text response (subagents cannot call `AskUserQuestion`), ask the user from this top-level orchestrator and include the answers in the Executor prompt below.
 
 ### S4. Update Phase to Execution
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase fast_execution --session-id <id>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase fast_execution --active true --allow-mode --data '{"mode":"mr.fast"}' --session-id <id>
 ```
 
 ### S5. Spawn Executor

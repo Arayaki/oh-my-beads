@@ -38,7 +38,8 @@ import { readFileSync, existsSync, readdirSync } from "fs";
 import { join } from "path";
 import { resolveStateDir, getArtifactsDir, getProjectStateRoot } from "../state-tools/resolve-state-dir.mjs";
 import { readJson, writeJsonAtomic, buildStopBlockOutput, stripAgentPrefix, isRegularFile } from "../helpers.mjs";
-import { readReview, updateReview, updateHealth, withLock } from "../review-state.mjs";
+import { readReview, readAllReviews, updateReview, updateHealth, withLock } from "../review-state.mjs";
+import { processMemoryAndFeedbackTags } from "./post-tool-verifier.mjs";
 import { withLeaseSync } from "../workflow-lease.mjs";
 import { readTranscript } from "./host.mjs";
 import { workflowSelection, workflowIdentityOf } from "./workflow.mjs";
@@ -155,7 +156,7 @@ const EXPECTATIONS = {
     checks: [
       {
         name: "Tool tracking shows file modifications",
-        check: (dir, _feature, _agentId, ctx) => {
+        check: (dir, _feature, agentId, ctx) => {
           // PR-19: a Worker that hands back BLOCKED or REOPEN_REQUEST may have written nothing.
           const hb = parseHandback(ctx?.lastMessage);
           if (hb && hb.result !== "DONE") return true;
@@ -165,9 +166,20 @@ const EXPECTATIONS = {
           const trackingFile = ctx?.stateDir ? join(ctx.stateDir, "tool-tracking.json") : resolveStateFile(dir, "tool-tracking.json");
           const tracking = safeReadJson(trackingFile);
           const modified = (tracking?.files_modified || []).filter(
-            (f) => typeof f === "string" && !/(?:^|[\\/])\.oh-my-beads[\\/]plans[\\/]worker-[^\\/]+\.md$/.test(f)
+            (f) => typeof f === "string" && !/(?:^|[\\/])\.oh-my-beads[\\/]/.test(f)
           );
-          return modified.length > 0;
+          if (modified.length > 0) return true;
+          if (ctx?.stateDir) {
+            const reviews = readAllReviews(ctx.stateDir);
+            for (const rec of reviews) {
+              for (const w of rec?.writes || []) {
+                if (w?.path && !/(?:^|[\\/])\.oh-my-beads[\\/]/.test(w.path)) {
+                  if (!agentId || !w.agent_id || w.agent_id === agentId || w.peer_session) return true;
+                }
+              }
+            }
+          }
+          return false;
         },
       },
     ],
@@ -177,15 +189,23 @@ const EXPECTATIONS = {
     checks: [
       {
         name: "Tool tracking shows test file modifications",
-        check: (dir, _feature, _agentId, ctx) => {
+        check: (dir, _feature, agentId, ctx) => {
           const hb = parseHandback(ctx?.lastMessage);
           if (hb && hb.result !== "DONE") return true;
           const trackingFile = ctx?.stateDir ? join(ctx.stateDir, "tool-tracking.json") : resolveStateFile(dir, "tool-tracking.json");
           const tracking = safeReadJson(trackingFile);
-          const modified = (tracking?.files_modified || []).filter(
-            (f) => typeof f === "string" && (/\.(?:test|spec)\.[^/\\]+$/.test(f) || /(?:^|[/\\])(?:tests?|__tests__)[/\\]/.test(f))
-          );
-          return modified.length > 0;
+          const isTestPath = (f) => typeof f === "string" && (/\.(?:test|spec)\.[^/\\]+$/.test(f) || /(?:^|[/\\])(?:tests?|__tests__)[/\\]/.test(f));
+          const modified = (tracking?.files_modified || []).filter(isTestPath);
+          if (modified.length > 0) return true;
+          if (ctx?.stateDir) {
+            const reviews = readAllReviews(ctx.stateDir);
+            for (const rec of reviews) {
+              for (const w of rec?.writes || []) {
+                if (isTestPath(w?.path) && (!agentId || !w.agent_id || w.agent_id === agentId || w.peer_session)) return true;
+              }
+            }
+          }
+          return false;
         },
       },
     ],
@@ -231,6 +251,9 @@ const NON_DONE_RESULTS = new Set(["BLOCKED", "REOPEN_REQUEST", "DEPENDENCY_REQUE
 // Exempt from the handback check: explorer, master, executor and fast-scout (Mr.Fast), and the Supervisor.
 const HANDBACK_EXEMPT = new Set(["explorer", "master", "executor", "fast-scout", "supervisor", "unknown"]);
 const CMD_LINE_RE = /=> exit \d+/;
+const CMD_EXIT_ZERO_RE = /=> exit 0\b/;
+const CMD_NONZERO_RE = /=> exit [1-9]\d*\b/;
+const commandsPassForApprove = (text) => CMD_EXIT_ZERO_RE.test(text || "") && !CMD_NONZERO_RE.test(text || "");
 const RAW_MODE_RE = /(?:^|\\n|[\r\n]|")(?:##\s*)?MODE:\s*([A-Za-z0-9_-]+)/i;
 
 /**
@@ -637,13 +660,15 @@ function missingSeatVerdict(stateDir, role, hb) {
 function recordBatchVerifier(stateDir, role, mode, hb, host) {
   if (role !== "verifier" || mode !== "batch" || !hb) return;
   const phaseReview = hb.field("Phase-Review") || "";
-  const m = /(\d+)\s*$/.exec(phaseReview);
-  const k = m ? m[1] : "1";
+  const m = /\s+(\d+)\s*$/.exec(phaseReview.trim()) || /^(\d+)\s*$/.exec(phaseReview.trim());
+  const k = m ? String(parseInt(m[1], 10)) : "1";
+  const cmdsText = hb.block("Commands") || "";
+  const commandsOk = hb.result === "APPROVE" ? commandsPassForApprove(cmdsText) : CMD_LINE_RE.test(cmdsText);
   updateHealth(stateDir, (h) => {
     h.batch_verifiers = h.batch_verifiers || {};
     h.batch_verifiers[k] = {
       result: hb.result,
-      commands_ok: CMD_LINE_RE.test(hb.block("Commands") || ""),
+      commands_ok: commandsOk,
       phase_review: phaseReview,
       ts: new Date(host.now()).toISOString(),
     };
@@ -695,13 +720,15 @@ async function handleCc(input, host) {
     writeJsonAtomic(trackingFile, tracking, host);
   }, { now: host?.now, tries: 25, waitMs: 15 });
 
-  // Loop guard: already continuing because of a stop hook → never block again.
-  if (input.stop_hook_active === true) return null;
-
   // Deliverables are only enforced for OMB roles inside an active OMB session.
   const session = readJson(join(stateDir, "session.json"));
   if (!session?.active || role === "unknown") return null;
   const featureSlug = session.feature_slug ?? null;
+
+  // W3.2: process <remember> and <skill-feedback> tags from subagent final assistant prose
+  if (typeof input.last_assistant_message === "string" && input.last_assistant_message) {
+    processMemoryAndFeedbackTags(input.last_assistant_message, directory, host);
+  }
 
   // One transcript read at most, reused by the deliverable and handback checks.
   let modeRead = false;
@@ -723,21 +750,26 @@ async function handleCc(input, host) {
   });
 
   // 3b. Handback block (W1): Mr.Beads sessions only, Peers only.
+  // W1.1: Always record facts & batch_verifiers even when stop_hook_active === true (retry pass).
   if (session.mode === "mr.beads" && !HANDBACK_EXEMPT.has(role)) {
     const hb = parseHandback(input.last_assistant_message);
     const mode = hb ? spawnMode() : null;
-    // No binding here: on CC the candidate/Counts comparison is recorded as facts
-    // (recordHandbackFacts), never a block — unchanged behavior.
     const bead = role === "reviewer" ? hb?.field("Bead") : null;
     const risk = bead ? (readReview(stateDir, bead)?.risk || "") : "";
     const riskBinding = risk ? { risk } : null;
-    warnings.push(...validateHandback(input.last_assistant_message, role, mode, riskBinding).problems);
+    const hbProblems = validateHandback(input.last_assistant_message, role, mode, riskBinding).problems;
+    warnings.push(...hbProblems);
     if (hb) {
       try { recordHandbackFacts(stateDir, role, hb, host); } catch { /* facts are best effort */ }
-      try { recordBatchVerifier(stateDir, role, mode, hb, host); } catch { /* best effort */ }
+      if (hbProblems.length === 0 || input.stop_hook_active === true) {
+        try { recordBatchVerifier(stateDir, role, mode, hb, host); } catch { /* best effort */ }
+      }
       try { warnings.push(...missingSeatVerdict(stateDir, role, hb)); } catch { /* best effort */ }
     }
   }
+
+  // Loop guard: already continuing because of a stop hook → telemetry recorded above, never block again.
+  if (input.stop_hook_active === true) return null;
 
   // 4. Block only when something is missing; print nothing on success.
   if (warnings.length === 0) return null;
@@ -869,13 +901,14 @@ async function handlePi(input, host) {
   let binding = rawBinding;
   if (role === "reviewer" && !binding?.risk) {
     const bead = binding?.bead ?? hb?.field("Bead") ?? null;
-    const risk = bead ? (readReview(stateDir, bead)?.risk || "") : "";
-    if (risk) binding = binding ? { ...binding, risk } : { risk };
+    const revRec = bead ? readReview(stateDir, bead) : null;
+    const risk = revRec?.risk || "";
+    const hasVerifierSeat = Array.isArray(revRec?.seats) && revRec.seats.includes("verifier");
+    if (risk && !(risk === "R2" && hasVerifierSeat)) {
+      binding = binding ? { ...binding, risk } : { risk };
+    }
   }
   const verdict = validateHandback(input.last_assistant_message, role, mode, binding);
-  if (session.mode === "mr.beads" && hb) {
-    try { recordBatchVerifier(stateDir, role, mode, hb, host); } catch { /* best effort */ }
-  }
 
   const warnings = deliverableWarnings({
     directory,
@@ -941,6 +974,9 @@ async function handlePi(input, host) {
       }
       writeJsonAtomic(trackingFile, tracking, host);
     }, { now: host?.now, tries: 25, waitMs: 15 });
+    if (session.mode === "mr.beads" && hb && (account === "stopped" || account === "blocked")) {
+      try { recordBatchVerifier(stateDir, role, mode, hb, host); } catch { /* best effort */ }
+    }
   }, { pid: host?.pid });
 
   return {

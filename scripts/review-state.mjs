@@ -19,7 +19,7 @@ import { basename, dirname, join, relative, resolve, isAbsolute, sep } from "pat
 import { readJson, writeJsonAtomic } from "./helpers.mjs";
 import { readOnlySet } from "./readonly-set.mjs";
 
-export const STATUS = Object.freeze(["open", "frozen", "reviewed", "accepted", "changes_requested", "rewriting", "blocked"]);
+export const STATUS = Object.freeze(["open", "frozen", "reviewed", "accepted", "changes_requested", "rewriting", "blocked", "closed"]);
 export const CANDIDATE_RE = /^sha256:[0-9a-f]{64}$/;
 
 const LOCK_TRIES = 25;
@@ -687,6 +687,7 @@ export function parsePlanSeats(text) {
 
 /** Does a write by agentId to relPath belong to this bead? kind: "agent" | "exclusive" | null */
 export function writeAffectsBead(rec, agentId, relPath) {
+  if (rec?.status === "closed") return null;
   if (agentId && agentIds(rec).has(agentId)) return "agent";
   for (const r of rec.reservations || []) {
     if (r.mode === "shared") continue;
@@ -745,7 +746,7 @@ export function applyReserve(rec, ev) {
 
 /** RELEASE: prune released paths before freeze / before [DONE] handoff so accidental broad reserves don't stick. */
 export function applyRelease(rec, ev) {
-  if (rec.status === "frozen" || rec.status === "reviewed" || rec.status === "accepted" || rec.done_at) {
+  if (rec.status === "frozen" || rec.status === "reviewed" || rec.status === "accepted" || rec.status === "closed" || rec.done_at) {
     return false;
   }
   const agentId = ev.agent_id || "";
@@ -776,6 +777,7 @@ export function applyDone(rec, ev) {
 
 /** WRITE already known to affect the bead (see writeAffectsBead). */
 export function applyWrite(rec, ev) {
+  if (rec?.status === "closed") return "closed";
   const now = nowIso(ev);
   rec.writes = rec.writes || [];
   const written = { agent_id: ev.agent_id || "", path: ev.path, at: now, digest: ev.digest || "" };
@@ -824,6 +826,7 @@ export function applyPlan(rec, ev) {
   }
   rec.round = r;
   rec.status = "frozen";
+  if (ev.phase !== undefined && ev.phase !== null) rec.phase = ev.phase;
   rec.bead_risk = ev.bead_risk ?? null;
   rec.risk = ev.risk ?? null;
   rec.downgrade_reason = ev.downgrade_reason || "";
@@ -862,7 +865,7 @@ export function applyVerdict(rec, ev) {
   // E2E-3 F2: a Phase 6.5 seat (code-reviewer, security-reviewer ...) names the bead id in its subject, but it is not in this bead's plan.
   // After ACCEPT that is a late phase-review message, not a forgery: tag it apart. A sender that is no seat, a body that names another
   // seat, the main thread, or a bead not yet accepted still goes down the forged path below.
-  if (ev.agent_id && rec.status === "accepted" && SEAT_NAMES.has(senderSeat) && (seat === "" || seat === senderSeat)
+  if (ev.agent_id && (rec.status === "accepted" || rec.status === "closed") && SEAT_NAMES.has(senderSeat) && (seat === "" || seat === senderSeat)
       && !(rec.seats || []).includes(senderSeat) && !agentIds(rec).has(ev.agent_id)) {
     ignore(rec, label, "late-phase-seat", now);
     addFact(rec, "late-phase-seat", `sender ${ev.agent_id} seat ${senderSeat}`, now);
@@ -1053,6 +1056,14 @@ export function applyBlock(rec, ev) {
   if (ev.agent_id) return false; // a Peer's BLOCKED has no hook effect
   rec.status = "blocked";
   rec.decision = "BLOCKED"; rec.decided_at = now;
+  return true;
+}
+
+/** Terminal close after done() succeeds: prevents later-phase writes from retroactively voiding a closed bead. */
+export function applyClose(rec, ev) {
+  const now = nowIso(ev);
+  rec.status = "closed";
+  rec.closed_at = now;
   return true;
 }
 
