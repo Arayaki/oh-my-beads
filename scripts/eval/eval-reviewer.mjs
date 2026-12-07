@@ -130,9 +130,9 @@ export function runReviewerDryRun(corpusDir = CORPUS_DIR) {
   };
 }
 
-function buildClaudeArgv({ agent, model, prompt }) {
+function buildClaudeArgv({ agent, model }) {
   const argv = [
-    "-p", prompt,
+    "-p",
     "--agent", agent,
     "--plugin-dir", ROOT,
     "--strict-mcp-config",
@@ -146,9 +146,9 @@ function buildClaudeArgv({ agent, model, prompt }) {
 }
 
 function invokeClaudeSeat({ bin, agent, model, prompt, cwd, timeoutMs = 120_000 }) {
-  const argv = buildClaudeArgv({ agent, model, prompt });
+  const argv = buildClaudeArgv({ agent, model });
   const t0 = performance.now();
-  const res = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout: timeoutMs });
+  const res = spawnSync(bin, argv, { cwd, input: prompt, encoding: "utf8", timeout: timeoutMs });
   const durationMs = Math.round(performance.now() - t0);
   const unwrapped = unwrapModelResponse(res.stdout || "");
   return {
@@ -163,9 +163,9 @@ function invokeClaudeSeat({ bin, agent, model, prompt, cwd, timeoutMs = 120_000 
 
 function invokeClaudeSeatAsync({ bin, agent, model, prompt, cwd, timeoutMs = 120_000 }) {
   return new Promise((resolve) => {
-    const argv = buildClaudeArgv({ agent, model, prompt });
+    const argv = buildClaudeArgv({ agent, model });
     const t0 = performance.now();
-    const child = spawn(bin, argv, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bin, argv, { cwd, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -173,6 +173,8 @@ function invokeClaudeSeatAsync({ bin, agent, model, prompt, cwd, timeoutMs = 120
       timedOut = true;
       try { child.kill("SIGTERM"); } catch { /* ignore */ }
     }, timeoutMs);
+    child.stdin.on("error", () => { /* ignore EPIPE if child exits early */ });
+    child.stdin.end(prompt, "utf8");
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => { stdout += d; });

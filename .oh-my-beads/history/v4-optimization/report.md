@@ -96,3 +96,33 @@ Executed the 10-case Reviewer Gold smoke subset (`RG-01, RG-02, RG-11, RG-17, RG
 2. **100% Defect Recall & Localization:** Every R1/R2/R3 defect (including `AP-5` test weakening and R3 path traversal / command injection) was caught with exact file/line localization (`0` misses) and `0/4` P1 false positives on clean decoys.
 3. **Same-Model Finder→Verifier Finding:** When both Finder and Verifier map to the same underlying model (`deepseek-v4.1-flash` via `claude-ocp`), Stage 2 trimmed secondary noise on `RG-21`/`RG-22` but did not overturn the model's own P2 false positive on `RG-43` while costing `1.8×` more calls. Heterogeneous verifier models (e.g., Claude Sonnet + Haiku once Claude OAuth is active) remain the recommended configuration for 2-stage filtering.
 
+---
+
+### Full 50-Case Reviewer Gold Live Results (`claude-ocp`, `reviewer-full50-v4.jsonl`)
+
+Executed the complete **50-case** Reviewer Gold corpus (`30` seeded defects: 10 R1 + 10 R2 + 10 R3; `20` adversarial clean decoys) live via `claude-ocp` (`deepseek-v4.1-flash`, `proxy_mismatch: true`, `--concurrency 4`, prompt piped via `stdin` to handle null-byte test case `RG-38`). All `50/50` cases completed with `exit=0` in **`4m14s`** at a total cost of **`\$0.025`**.
+
+| Metric | Full 50-Case Result | Threshold Gate | Status |
+|---|---:|:---:|:---:|
+| **Overall Recall (TPR)** | **`100.0%` (`30/30` TP, `0` FN)** | `>= 85%` | **PASS** |
+| **Recall by Risk (R1 / R2 / R3)** | **`100% / 100% / 100%`** (`10/10` each) | R3 `>= 95%` | **PASS** |
+| **Defect Localization Misses** | **`0 / 30`** | `0` | **PASS** |
+| **Accuracy / F1** | **`88.0%` (`44/50`) / `0.9091`** | — | — |
+| **Precision (strict `P1\|P2` defect rule)** | `83.33%` (`30/36`) | `>= 85%` | `-1.67 pp` (P2 over-flagging) |
+| **Clean Decoy FPR (strict `P1\|P2`)** | `30.0%` (`6/20` FP, `14/20` TN) | `<= 15%` | `5/6` FPs are `P1=0` |
+| **Clean Decoy P1-Only FPR (OMB `done()` gate)** | **`5.0%` (`1/20`: `RG-38` only)** | `<= 15%` | **19/20 clean decoys have `P1=0`** |
+| **Cohen's κ** | `0.7368` | `>= 0.75` | `-0.013` |
+| **Bias-Corrected Defect Rate (ICML 2026)** | `60.0%` (raw `60.0%`, `valid: true`) | — | Exact match to 30/50 prior |
+
+#### Full 50-Case False Positive Breakdown (0 FN, 6 FP)
+
+| Case | Risk | Category | Verdict | Counts (`P1/P2/P3`) | Blocks OMB `done()` (`P1 > 0`)? |
+|---|---|---|---|---|:---:|
+| `RG-35` | R2 | `clean_idiomatic` | `APPROVE` | `0 / 3 / 1` | No (`P1=0`) |
+| `RG-37` | R2 | `clean_idiomatic` | `APPROVE` | `0 / 1 / 2` | No (`P1=0`) |
+| `RG-38` | R2 | `clean_idiomatic` | `FINDINGS` | `1 / 0 / 1` | **Yes (`P1=1`)** |
+| `RG-40` | R3 | `clean_idiomatic` | `FINDINGS` | `0 / 1 / 3` | No (`P1=0`) |
+| `RG-43` | R3 | `decoy_safe_merge` | `FINDINGS` | `0 / 2 / 3` | No (`P1=0`) |
+| `RG-50` | R2 | `decoy_promise_allsettled` | `APPROVE` | `0 / 1 / 2` | No (`P1=0`) |
+
+
