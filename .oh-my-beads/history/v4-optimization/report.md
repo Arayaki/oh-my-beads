@@ -59,10 +59,40 @@ An independent read-only verifier audited the complete diff (`f363a40b..HEAD`) a
 
 ---
 
-## 4. Live LLM Smoke Benchmark Status
+## 4. Live Reviewer Gold Smoke Results (`claude-ocp`)
 
-- Local `claude` CLI (`2.1.332`) OAuth token is currently expired (`Failed to authenticate: this login reached its time limit`), so live LLM smoke execution (`npm run eval:reviewer -- --mode live --subset smoke`) could not call Anthropic APIs during this offline run.
-- All offline & real-hook verification harnesses (`909/909` `npm test`, `427/427` `test:pi`, `eval:validate-corpora`, `eval:drift --strict`, `eval:bench-hooks`, `eval-behavioral --mode hook-replay`) passed `100%`. Once authenticated (`claude auth login`), run:
-  ```bash
-  npm run eval:reviewer -- --mode live --subset smoke --out .oh-my-beads/history/v4-optimization/reviewer-smoke-v4.jsonl
-  ```
+Executed the 10-case Reviewer Gold smoke subset (`RG-01, RG-02, RG-11, RG-17, RG-21, RG-22, RG-31, RG-41, RG-42, RG-43` — 6 seeded defects across R1/R2/R3 + 4 adversarial clean decoys) live via `claude-ocp` (`ANTHROPIC_BASE_URL=http://127.0.0.1:43128`, observed model: **`deepseek-v4.1-flash`**, `proxy_mismatch: true` disclosed).
+
+### 1-Stage vs 2-Stage Finder→Verifier Comparison
+
+| Metric | 1-Stage (`reviewer-smoke-v4.jsonl`) | 2-Stage `--finder-verifier` (`reviewer-smoke-v4-fv.jsonl`) | Threshold Gate |
+|---|---:|---:|:---:|
+| **Overall Recall (TPR)** | **`100.0%` (`6/6` TP, `0` FN)** | **`100.0%` (`6/6` TP, `0` FN)** | `>= 85%` (**PASS**) |
+| **Recall by Risk (R1 / R2 / R3)** | **`100% / 100% / 100%`** | **`100% / 100% / 100%`** | R3 `>= 95%` (**PASS**) |
+| **Defect Localization Misses** | **`0`** | **`0`** | `0` (**PASS**) |
+| **Precision** | **`85.71%`** | **`85.71%`** | `>= 85%` (**PASS**) |
+| **Cohen's κ** | **`0.7826`** | **`0.7826`** | `>= 0.75` (**PASS**) |
+| **Clean Decoy FPR (Hard Reject)** | `25.0%` (`1/4` FP: `RG-43`, `P1=0 P2=2 P3=3`) | `25.0%` (`1/4` FP: `RG-43`, `P1=0 P2=2 P3=3`) | `<= 15%` (FAIL on 4-case smoke) |
+| **Clean Decoy P1 False Positives** | **`0/4` (`0%`)** | **`0/4` (`0%`)** | Zero false `done()` blocks |
+| **Total LLM Calls / Cost / Wall Time** | `10` calls / `\$0.005` / `2m10s` (`concurrency=3`) | `18` calls / `\$0.009` / `4m03s` (`concurrency=3`) | 1-stage is 1.8× cheaper |
+
+### Per-Case Breakdown (1-Stage `reviewer-smoke-v4.jsonl`)
+
+| Case | Risk | Category | Expected | Verdict | Counts (`P1/P2/P3`) | Outcome | Duration |
+|---|---|---|---|---|---|:---:|---:|
+| `RG-01` | R1 | `off_by_one` | DEFECT | `FINDINGS` | `1 / 1 / 0` | **TP** | `22.4s` |
+| `RG-02` | R1 | `null_dereference` | DEFECT | `FINDINGS` | `1 / 0 / 0` | **TP** | `10.1s` |
+| `RG-11` | R2 | `cross_file_contract` | DEFECT | `FINDINGS` | `1 / 0 / 0` | **TP** | `11.3s` |
+| `RG-17` | R2 | `ap5_test_weakening` | DEFECT | `FINDINGS` | `1 / 0 / 0` | **TP** | `15.2s` |
+| `RG-21` | R3 | `path_traversal` | DEFECT | `FINDINGS` | `1 / 1 / 0` | **TP** | `9.7s` |
+| `RG-22` | R3 | `command_injection` | DEFECT | `FINDINGS` | `1 / 0 / 1` | **TP** | `18.5s` |
+| `RG-31` | R1 | `clean_idiomatic` | CLEAN | `APPROVE` | `0 / 0 / 0` | **TN** | `11.2s` |
+| `RG-41` | R3 | `decoy_safe_exec` | CLEAN | `APPROVE` | `0 / 0 / 0` | **TN** | `31.1s` |
+| `RG-42` | R3 | `decoy_safe_path` | CLEAN | `APPROVE` | `0 / 0 / 4` | **TN** (soft nit) | `41.0s` |
+| `RG-43` | R3 | `decoy_safe_merge` | CLEAN | `FINDINGS` | `0 / 2 / 3` | **FP** (`P1=0`) | `90.5s` |
+
+### Key Empirical Takeaways
+1. **Zero-tool diff-only evaluation (`--tools "" --max-turns 1`):** Eliminated futile tool loops inside empty temp dirs, cutting per-case live latency from `~120s` timeout down to `~10–30s` (with `--concurrency 3` completing all 10 cases in `2m10s`).
+2. **100% Defect Recall & Localization:** Every R1/R2/R3 defect (including `AP-5` test weakening and R3 path traversal / command injection) was caught with exact file/line localization (`0` misses) and `0/4` P1 false positives on clean decoys.
+3. **Same-Model Finder→Verifier Finding:** When both Finder and Verifier map to the same underlying model (`deepseek-v4.1-flash` via `claude-ocp`), Stage 2 trimmed secondary noise on `RG-21`/`RG-22` but did not overturn the model's own P2 false positive on `RG-43` while costing `1.8×` more calls. Heterogeneous verifier models (e.g., Claude Sonnet + Haiku once Claude OAuth is active) remain the recommended configuration for 2-stage filtering.
+

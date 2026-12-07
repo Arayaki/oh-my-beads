@@ -13,7 +13,7 @@
  *   --mode score     (--input <results.jsonl>): re-scores a saved run offline.
  */
 
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -52,7 +52,7 @@ export function buildReviewerPrompt(goldCase, opts = {}) {
     ``,
     `## Mandate`,
     `Review the diff neutrally for real functional, contract, concurrency, test-integrity, or security defects.`,
-    `Suppress pure style/formatting/naming nits. Do NOT assume a defect must exist.`,
+    `Suppress pure style/formatting/naming nits. Do NOT assume a defect must exist. All context is inline; do not call tools.`,
     ``,
     ...sections,
     ``,
@@ -130,17 +130,23 @@ export function runReviewerDryRun(corpusDir = CORPUS_DIR) {
   };
 }
 
-function invokeClaudeSeat({ bin, agent, model, prompt, cwd, timeoutMs = 120_000 }) {
+function buildClaudeArgv({ agent, model, prompt }) {
   const argv = [
     "-p", prompt,
     "--agent", agent,
     "--plugin-dir", ROOT,
     "--strict-mcp-config",
     "--no-session-persistence",
+    "--tools", "",
     "--output-format", "json",
-    "--max-turns", "6",
+    "--max-turns", "1",
   ];
-  if (model) argv.push("--model", model);
+  if (model && model !== "auto") argv.push("--model", model);
+  return argv;
+}
+
+function invokeClaudeSeat({ bin, agent, model, prompt, cwd, timeoutMs = 120_000 }) {
+  const argv = buildClaudeArgv({ agent, model, prompt });
   const t0 = performance.now();
   const res = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout: timeoutMs });
   const durationMs = Math.round(performance.now() - t0);
@@ -155,7 +161,50 @@ function invokeClaudeSeat({ bin, agent, model, prompt, cwd, timeoutMs = 120_000 
   };
 }
 
-function runReviewerLive(args) {
+function invokeClaudeSeatAsync({ bin, agent, model, prompt, cwd, timeoutMs = 120_000 }) {
+  return new Promise((resolve) => {
+    const argv = buildClaudeArgv({ agent, model, prompt });
+    const t0 = performance.now();
+    const child = spawn(bin, argv, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const durationMs = Math.round(performance.now() - t0);
+      const unwrapped = unwrapModelResponse(stdout);
+      resolve({
+        exit_code: timedOut ? 124 : (code ?? 1),
+        duration_ms: durationMs,
+        raw_text: unwrapped.text,
+        model_observed: unwrapped.model,
+        cost_usd: unwrapped.cost_usd,
+        stderr: (timedOut ? `timeout after ${timeoutMs}ms; ` : "") + stderr.slice(0, 300),
+      });
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      resolve({
+        exit_code: 1,
+        duration_ms: Math.round(performance.now() - t0),
+        raw_text: "",
+        model_observed: null,
+        cost_usd: null,
+        stderr: String(err?.message || err).slice(0, 300),
+      });
+    });
+  });
+}
+
+async function runReviewerLive(args) {
   const { manifest, cases } = loadReviewerGoldCorpus(CORPUS_DIR);
   const subsetName = args.subset || "smoke";
   const selected = subsetName === "full"
@@ -165,58 +214,74 @@ function runReviewerLive(args) {
   const model = args.model || "sonnet";
   const finderVerifier = Boolean(args["finder-verifier"]);
   const doSwap = Boolean(args.swap);
+  const concurrency = Math.max(1, Math.min(6, parseInt(args.concurrency || "1", 10) || 1));
 
   const workDir = mkdtempSync(join(tmpdir(), "omb-rev-eval-"));
-  const predictions = [];
+  const predictions = new Array(selected.length);
   const swapPairs = [];
   const modelsObserved = {};
   let totalCostUsd = 0;
+  let completed = 0;
 
-  try {
-    for (const gc of selected) {
-      const agent = gc.risk === "R3" ? "oh-my-beads:security-reviewer" : "oh-my-beads:reviewer";
-      const prompt = buildReviewerPrompt(gc);
-      const run1 = invokeClaudeSeat({ bin, agent, model, prompt, cwd: workDir });
-      if (run1.model_observed) modelsObserved[run1.model_observed] = (modelsObserved[run1.model_observed] || 0) + 1;
-      if (run1.cost_usd) totalCostUsd += run1.cost_usd;
+  async function runOne(idx) {
+    const gc = selected[idx];
+    const agent = gc.risk === "R3" ? "oh-my-beads:security-reviewer" : "oh-my-beads:reviewer";
+    const prompt = buildReviewerPrompt(gc);
+    const run1 = await invokeClaudeSeatAsync({ bin, agent, model, prompt, cwd: workDir });
+    if (run1.model_observed) modelsObserved[run1.model_observed] = (modelsObserved[run1.model_observed] || 0) + 1;
+    if (run1.cost_usd) totalCostUsd += run1.cost_usd;
 
-      let finalOutput = run1.raw_text;
-      let verifierUsed = false;
-      if (finderVerifier) {
-        const parsed = parseReviewerOutput(run1.raw_text);
-        if (parsed.counts.p1 > 0 || parsed.findings.length >= 3) {
-          verifierUsed = true;
-          const vRun = invokeClaudeSeat({
-            bin,
-            agent: "oh-my-beads:reviewer",
-            model: args["verifier-model"] || "haiku",
-            prompt: buildVerifierFilterPrompt(gc, run1.raw_text),
-            cwd: workDir,
-          });
-          if (vRun.model_observed) modelsObserved[vRun.model_observed] = (modelsObserved[vRun.model_observed] || 0) + 1;
-          if (vRun.cost_usd) totalCostUsd += vRun.cost_usd;
-          if (vRun.exit_code === 0 && vRun.raw_text.trim()) finalOutput = vRun.raw_text;
-        }
-      }
-
-      predictions.push({
-        id: gc.id,
-        risk: gc.risk,
-        agent,
-        model_requested: model,
-        model_observed: run1.model_observed,
-        finder_verifier_used: verifierUsed,
-        duration_ms: run1.duration_ms,
-        cost_usd: run1.cost_usd,
-        output: finalOutput,
-      });
-
-      if (doSwap) {
-        const swappedPrompt = buildReviewerPrompt(gc, { swapped: true });
-        const runSwap = invokeClaudeSeat({ bin, agent, model, prompt: swappedPrompt, cwd: workDir });
-        swapPairs.push({ id: gc.id, forward: finalOutput, swapped: runSwap.raw_text });
+    let finalOutput = run1.raw_text;
+    let verifierUsed = false;
+    if (finderVerifier) {
+      const parsed = parseReviewerOutput(run1.raw_text);
+      if (parsed.counts.p1 > 0 || parsed.findings.length >= 3) {
+        verifierUsed = true;
+        const vRun = await invokeClaudeSeatAsync({
+          bin,
+          agent: "oh-my-beads:reviewer",
+          model: args["verifier-model"] || "haiku",
+          prompt: buildVerifierFilterPrompt(gc, run1.raw_text),
+          cwd: workDir,
+        });
+        if (vRun.model_observed) modelsObserved[vRun.model_observed] = (modelsObserved[vRun.model_observed] || 0) + 1;
+        if (vRun.cost_usd) totalCostUsd += vRun.cost_usd;
+        if (vRun.exit_code === 0 && vRun.raw_text.trim()) finalOutput = vRun.raw_text;
       }
     }
+
+    predictions[idx] = {
+      id: gc.id,
+      risk: gc.risk,
+      agent,
+      model_requested: model,
+      model_observed: run1.model_observed,
+      finder_verifier_used: verifierUsed,
+      duration_ms: run1.duration_ms,
+      cost_usd: run1.cost_usd,
+      exit_code: run1.exit_code,
+      output: finalOutput,
+    };
+
+    if (doSwap) {
+      const swappedPrompt = buildReviewerPrompt(gc, { swapped: true });
+      const runSwap = await invokeClaudeSeatAsync({ bin, agent, model, prompt: swappedPrompt, cwd: workDir });
+      swapPairs.push({ id: gc.id, forward: finalOutput, swapped: runSwap.raw_text });
+    }
+
+    completed += 1;
+    process.stderr.write(`[${completed}/${selected.length}] ${gc.id} (${gc.risk}) ${run1.duration_ms}ms exit=${run1.exit_code}\n`);
+  }
+
+  try {
+    let nextIdx = 0;
+    const workers = Array.from({ length: Math.min(concurrency, selected.length) }, async () => {
+      while (nextIdx < selected.length) {
+        const idx = nextIdx++;
+        await runOne(idx);
+      }
+    });
+    await Promise.all(workers);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
@@ -274,7 +339,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     else console.log(formatReviewerReport(score));
     process.exit(score.passed ? 0 : 1);
   } else if (mode === "live") {
-    const res = runReviewerLive(args);
+    const res = await runReviewerLive(args);
     if (args.json) process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     else {
       console.log(formatReviewerReport(res.score, `OMB Reviewer Gold — Live (${res.subset})`));

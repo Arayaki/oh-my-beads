@@ -49,7 +49,18 @@ export function unwrapModelResponse(raw) {
       if (parsed && typeof parsed === "object" && ("result" in parsed || "type" in parsed)) {
         return unwrapModelResponse(parsed);
       }
-    } catch { /* plain text */ }
+    } catch { /* fall through to line scan */ }
+  }
+  const lines = trimmed.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line.startsWith("{") || !line.endsWith("}")) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object" && ("result" in parsed || "type" in parsed)) {
+        return unwrapModelResponse(parsed);
+      }
+    } catch { /* ignore non-envelope lines */ }
   }
   return { text: str, model: null, cost_usd: null };
 }
@@ -60,8 +71,8 @@ export function unwrapModelResponse(raw) {
  */
 export function parseReviewerOutput(rawOutput) {
   const { text, model, cost_usd } = unwrapModelResponse(rawOutput);
-  const hbMatch = /HANDBACK:\s*Reviewer\s+(APPROVE|FINDINGS|BLOCKED)\b/i.exec(text);
-  const countsMatch = /Counts:\s*P1=(\d+)\s+P2=(\d+)\s+P3=(\d+)/i.exec(text);
+  const hbMatch = [...text.matchAll(/HANDBACK:\s*Reviewer\s+(APPROVE|FINDINGS|BLOCKED)\b/gi)].at(-1) || null;
+  const countsMatch = [...text.matchAll(/Counts:\s*P1=(\d+)\s+P2=(\d+)\s+P3=(\d+)/gi)].at(-1) || null;
 
   const findings = [];
   const findingLineRe = /^(?:[-*]\s*)?\[?(P[123])\]?[:\s-]+(.+)$/gim;
