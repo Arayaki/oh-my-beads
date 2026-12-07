@@ -60,7 +60,7 @@ The party that accepts work is never the party that wrote it, and the observer i
 - `skills/master/SKILL.md` & `skills/master/references/` — Master 7-phase procedure (`phase-0-memory.md` .. `phase-7-summary.md`, `lite-path.md`, `plan-revision.md`)
 - `skills/{mr-fast,swarming,validating,compounding,debugging,cancel,setup,doctor,supervise}/` — Specialized workflow & utility skills
 - `agents/*.md` — Role prompts aligned to `MODEL_PROFILES.balanced` (`scripts/config.mjs`)
-- `hooks/hooks.json` & `scripts/run.cjs` — Single-process in-memory hook runner (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `PreCompact`, `SubagentStart`, `SubagentStop`, `SessionStart`, `SessionEnd`)
+- `hooks/hooks.json` & `scripts/run.cjs` — Single-process in-memory hook runner (`UserPromptSubmit`, `SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `SubagentStart`, `SubagentStop`), plus standalone `Stop` (`scripts/persistent-mode.cjs`) and `SessionEnd` (`scripts/session-end.mjs`)
 - `scripts/core/*.mjs` — Host-pure hook cores shared between Claude Code and `pi` (`test/pi/core-isolation.test.mjs`)
 - `scripts/{review-state,supervisor-audit,supervisor-launch,config,fence,beads-fence.py,redact,telemetry,telemetry-harvest,transcript-query}.*` — SLP state machine, `$0` audit, OS fence (`bwrap`/Landlock+seccomp), OTel GenAI telemetry & secret redaction
 - `scripts/workflow/{phase0-init,bead-lint,wrapup-digest}.mjs` — `$0` deterministic workflow helpers

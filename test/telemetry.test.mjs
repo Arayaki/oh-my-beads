@@ -52,12 +52,16 @@ test("redactString scrubs API keys, Bearer, JWT, PEM, basic-auth URLs, .env secr
   assert(redactString(clean) === clean, "clean text altered unexpectedly");
 });
 
-test("redactObject handles nested objects and circular references safely", () => {
-  const obj = { nested: { token: "Bearer abcdefghijklmnop" } };
+test("redactObject handles nested objects, JSON secret keys, and circular references safely", () => {
+  const obj = { nested: { token: "Bearer abcdefghijklmnop", api_key: "secret123456", password: "mysecretpass" } };
   obj.self = obj;
   const out = redactObject(obj);
   assert(!out.nested.token.includes("abcdefghijklmnop"), "nested token not redacted");
+  assert(out.nested.api_key === "[REDACTED:SECRET]", `api_key leaked: ${out.nested.api_key}`);
+  assert(out.nested.password === "[REDACTED:SECRET]", `password leaked: ${out.nested.password}`);
   assert(out.self === "[CIRCULAR]", "circular ref not guarded");
+  const jsonStr = redactString('{"api_key":"secret123456","password":"mysecretpass"}');
+  assert(!jsonStr.includes("secret123456") && !jsonStr.includes("mysecretpass"), `JSON secret string leaked: ${jsonStr}`);
 });
 
 test("extractRuleId & computePercentiles & summarizeTelemetry work end-to-end", () => {
@@ -113,6 +117,28 @@ test("pre-tool-enforcer shadowRules converts matching deny into silent allow and
     assert(out.continue === true && !out.hookSpecificOutput.permissionDecision, "shadowed rule should silently allow");
     const sum = summarizeTelemetry(stateDir);
     assert(sum.shadow_by_rule["SPAWN-RULE"] === 1, `expected shadow_deny SPAWN-RULE, got ${JSON.stringify(sum)}`);
+
+    // Pre-merge security invariant: shadowRules:["*"] MUST NEVER shadow BASH-BLOCKLIST, DONE-GATE, STATE-OWNER, or FENCE
+    writeFileSync(join(ombHome, "config.json"), JSON.stringify({
+      enforce: { shadowRules: ["*"], fence: "off" },
+      telemetry: { enabled: true },
+    }));
+    const hostStar = ccHost({ projectDir: project, homeDir: root, env: { OMB_HOME: ombHome } });
+    const blockedRm = enforceHandle({
+      tool_name: "Bash",
+      tool_input: { command: "rm -rf /" },
+      cwd: project,
+      session_id: "s1",
+    }, hostStar);
+    assert(blockedRm?.hookSpecificOutput?.permissionDecision === "deny", `BASH-BLOCKLIST must never be shadowed: ${JSON.stringify(blockedRm)}`);
+    writeFileSync(join(stateDir, "hook-health.json"), JSON.stringify({ msg_seen: 1 }));
+    const blockedDone = enforceHandle({
+      tool_name: "mcp__beads-village__done",
+      tool_input: { id: "bd-nope", msg: "ACCEPT sha256:000" },
+      cwd: project,
+      session_id: "s1",
+    }, hostStar);
+    assert(blockedDone?.hookSpecificOutput?.permissionDecision === "deny", `DONE-GATE must never be shadowed: ${JSON.stringify(blockedDone)}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

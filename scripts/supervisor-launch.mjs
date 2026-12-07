@@ -776,7 +776,7 @@ export function runWrapper(n, transcript, host = {}) {
   if (!run || TERMINAL.has(run.status) || (token && run.token !== token)) return done(0);
 
   const pluginRoot = env.CLAUDE_PLUGIN_ROOT || dirname(SCRIPT_DIR);
-  const copied = copyTranscripts(S, n, transcriptPaths(S, transcript));
+  const copied = copyTranscripts(S, n, transcriptPaths(S, transcript), host);
   const brief = buildBrief({ cwd, S, n, trigger: run.trigger, slug, transcripts: copied });
   const argv = buildArgv({
     brief, pluginRoot, transcriptsDir: copied.length ? transcriptsDir(S, n) : null, S, model: getModelForRole("supervisor", host), maxBudgetUsd: cfg.maxBudgetUsd, projectDir: cwd, slug, n,

@@ -62,7 +62,7 @@ import {
   recordSharedPeerDisk, parsePlanSeats, applyReserve, applyRelease, applyDone, applyWrite, applyPlan,
   applyVerdict, applyReceipt, applyAccept, applyChangesRequested, applyBlock, applyClose, withLock,
 } from "../review-state.mjs";
-import { readTranscriptHead } from "./host.mjs";
+import { readTranscript } from "./host.mjs";
 import { getSupervisorConfig, loadConfig } from "../config.mjs";
 import { redactString } from "../redact.mjs";
 import { appendTelemetry, isTelemetryEnabled } from "../telemetry.mjs";
@@ -466,8 +466,10 @@ async function handleReviewState(data, S, directory, toolName, host, ctx) {
   }
 
   if (bv === "done") {
+    if (agentId) return; // only Master closes beads
     const respStr = stringifyResponse(data.tool_response);
-    const doneErr = Boolean(data.tool_response?.is_error || data.tool_response?.error)
+    const doneErr = isErrorResponse(data.tool_response)
+      || Boolean(errorFlag(data.tool_response, data))
       || /^\s*(?:error|denied)\b|\bNOT_OWNER\b/i.test(respStr);
     if (!doneErr) {
       const doneId = String(input.id ?? input.issue_id ?? "").trim();
@@ -583,20 +585,34 @@ async function handleReviewState(data, S, directory, toolName, host, ctx) {
       }
       const counts = parseCounts(bodyField(body, "Counts"));
       const tracking = readJson(join(S, "subagent-tracking.json"));
-      // W1.2: Prefer direct transcript binding on CC to avoid pending_spawns FIFO swaps under parallel reviews.
+      // W1.2: Prefer direct initial-user-prompt transcript binding on CC to avoid pending_spawns FIFO swaps under parallel reviews.
+      // Never inspect assistant/tool lines and never overwrite an existing bead/mode binding.
       let effectiveTracking = tracking;
       if (agentId && typeof data.agent_transcript_path === "string" && data.agent_transcript_path) {
         try {
-          const head = readTranscriptHead(data.agent_transcript_path, host);
-          const snippet = (head?.lines || []).slice(0, 20).join("\n");
-          const bm = /(?:^|\\n|[\r\n]|")(?:##\s*)?BEAD:\s*([A-Za-z0-9._-]+)/i.exec(snippet);
-          const mm = /(?:^|\\n|[\r\n]|")(?:##\s*)?MODE:\s*([A-Za-z0-9_-]+)/i.exec(snippet);
+          const head = readTranscript(data.agent_transcript_path, host);
+          const userTexts = [];
+          for (const rawLine of (head?.lines || []).slice(0, 5)) {
+            if (!rawLine) continue;
+            try {
+              const obj = JSON.parse(rawLine);
+              const roleStr = String(obj?.role ?? obj?.type ?? obj?.message?.role ?? "").toLowerCase();
+              if (roleStr && roleStr !== "user") continue;
+              const walk = (v) => { if (typeof v === "string") userTexts.push(v); else if (v && typeof v === "object") Object.values(v).forEach(walk); };
+              walk(obj);
+            } catch {
+              userTexts.push(rawLine);
+            }
+          }
+          const snippet = userTexts.join("\n");
+          const bm = /(?:^|\\n|[\r\n])(?:##\s*)?BEAD:\s*([A-Za-z0-9._-]+)/im.exec(snippet);
+          const mm = /(?:^|\\n|[\r\n])(?:##\s*)?MODE:\s*([A-Za-z0-9_-]+)/im.exec(snippet);
           if (bm || mm) {
             const existingAgents = Array.isArray(tracking?.agents) ? tracking.agents.map((a) => ({ ...a })) : [];
             const idx = existingAgents.findIndex((a) => a.id === agentId);
             if (idx >= 0) {
-              if (bm) existingAgents[idx].bead = bm[1];
-              if (mm) existingAgents[idx].mode = mm[1].toLowerCase();
+              if (bm && !existingAgents[idx].bead) existingAgents[idx].bead = bm[1];
+              if (mm && !existingAgents[idx].mode) existingAgents[idx].mode = mm[1].toLowerCase();
             } else {
               existingAgents.push({ id: agentId, role: stripAgentPrefix(agentType) || "reviewer", bead: bm?.[1] || null, mode: mm?.[1]?.toLowerCase() || "review" });
             }
@@ -878,7 +894,7 @@ export async function handle(input, host) {
     }
     if (session.mode === "mr.beads" && filePath) {
       const rel = toRelPath(directory, filePath);
-      const isOmbOwn = /(?:^|\/)\.oh-my-beads(?:\/|$)/.test(rel);
+      const isOmbOwn = /^\.oh-my-beads(?:\/|$)/.test(rel);
       // AP-3: plain main-thread Master edited/wrote source code outside .oh-my-beads/
       if (!data.agent_id && !data.agent_type && (toolName === "Edit" || toolName === "MultiEdit" || toolName === "NotebookEdit" || !isOmbOwn)) {
         updateHealth(stateDir, (h) => {

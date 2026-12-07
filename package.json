@@ -10,6 +10,7 @@
     "hooks",
     "pi",
     "scripts",
+    "docs/architecture.md",
     ".mcp.json",
     "AGENTS.md",
     "README.md",

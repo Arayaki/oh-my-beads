@@ -1061,6 +1061,7 @@ export function applyBlock(rec, ev) {
 
 /** Terminal close after done() succeeds: prevents later-phase writes from retroactively voiding a closed bead. */
 export function applyClose(rec, ev) {
+  if (rec.status !== "accepted") return false;
   const now = nowIso(ev);
   rec.status = "closed";
   rec.closed_at = now;

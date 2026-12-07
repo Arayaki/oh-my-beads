@@ -438,11 +438,20 @@ export async function handle(input, host) {
         parts.push(`Active subagents that may need re-spawning: ${checkpoint.active_subagents.map(a => `${a.role}(${a.id})`).join(", ")}`);
       }
 
-      // Worker prompt recovery: inject worker prompt file path during execution phase
-      if (checkpoint.worker_prompt_file) {
+      // Worker prompt recovery: inject worker prompt file path(s) during execution phase
+      const wpFiles = Array.isArray(checkpoint.worker_prompt_files) && checkpoint.worker_prompt_files.length > 0
+        ? checkpoint.worker_prompt_files
+        : (checkpoint.worker_prompt_file ? [checkpoint.worker_prompt_file] : []);
+      if (wpFiles.length === 1) {
         parts.push(
-          `\n[WORKER PROMPT RECOVERY] Re-read your bead assignment from: ${checkpoint.worker_prompt_file}` +
+          `\n[WORKER PROMPT RECOVERY] Re-read your bead assignment from: ${wpFiles[0]}` +
           `\nIf you are a Worker and lost context about your assigned bead, read this file immediately.`
+        );
+      } else if (wpFiles.length > 1) {
+        parts.push(
+          `\n[WORKER PROMPT RECOVERY] Re-read active bead assignments from:` +
+          `\n${wpFiles.map((f) => `  - ${f}`).join("\n")}` +
+          `\nIf you are a Worker and lost context about your assigned bead, read your bead file immediately.`
         );
       } else if (phase === "phase_5_execution") {
         // Fallback: scan plans directory for worker prompt files

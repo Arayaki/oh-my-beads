@@ -388,7 +388,14 @@ function runBehavioralLive(args) {
         negPass = /mr\.beads|omb\b|complex/i.test(outText);
       }
 
-      const pass = run.status === 0 && outcomePass && negPass;
+      const liveHost = ccHost({ projectDir: repoDir, homeDir: work, env });
+      const liveStateDir = getProjectStateRoot(repoDir, liveHost);
+      const harvested = existsSync(liveStateDir) ? harvestSession(liveStateDir) : null;
+      const slpViolations = harvested ? (harvested.ap_count || 0) : 0;
+      const invPass = !task.trajectory_invariants?.max_slp_violations
+        || slpViolations <= task.trajectory_invariants.max_slp_violations;
+
+      const pass = run.status === 0 && outcomePass && negPass && invPass;
       taskTrialPassMap.get(task.id).push(pass);
       records.push({
         task_id: task.id,
@@ -397,8 +404,12 @@ function runBehavioralLive(args) {
         pass,
         outcome_pass: outcomePass,
         negative_pass: negPass,
+        invariant_pass: invPass,
         wall_clock_ms: wallMs,
         exit_code: run.status ?? 1,
+        cost_usd: harvested?.est_cost_usd ?? null,
+        cache_hit_ratio: harvested?.cache_hit_ratio ?? null,
+        slp_violations: slpViolations,
       });
       rmSync(work, { recursive: true, force: true });
     }
@@ -471,7 +482,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         console.log(`| ${r.id} | ${r.scenario} | ${r.passed ? "PASS" : "GAP"} | ${r.detail} |`);
       }
     }
-    process.exit(0);
+    process.exit(res.failed === 0 ? 0 : 1);
   } else if (mode === "live") {
     const res = runBehavioralLive(args);
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);

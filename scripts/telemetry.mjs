@@ -157,10 +157,10 @@ export function summarizeTelemetry(stateDir) {
   try { raw = readFileSync(file, "utf8"); } catch { return empty; }
 
   const allLatencies = [];
-  const byHookLatencies = {};
+  const byHookLatencies = Object.create(null);
   const decisions = { allow: 0, deny: 0, warn: 0, shadow_deny: 0, block: 0, ask: 0, error: 0 };
-  const denyByRule = {};
-  const shadowByRule = {};
+  const denyByRule = Object.create(null);
+  const shadowByRule = Object.create(null);
   let totalEvents = 0;
   let evaluated = 0;
   let toolCalls = 0;

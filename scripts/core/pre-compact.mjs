@@ -188,7 +188,9 @@ export async function handle(input, host) {
     `Mode: ${modeLabel} | Phase: ${phase} | Feature: ${feature}`,
     activeAgents.length > 0 ? `Active subagents: ${activeAgents.map(a => `${a.role}(${a.id})`).join(", ")}` : "",
     filesModified.length > 0 ? `Files modified: ${filesModified.join(", ")}` : "",
-    checkpoint.worker_prompt_file ? `Worker prompt file: ${checkpoint.worker_prompt_file}` : "",
+    checkpoint.worker_prompt_files?.length > 1
+      ? `Worker prompt files: ${checkpoint.worker_prompt_files.join(", ")}`
+      : (checkpoint.worker_prompt_file ? `Worker prompt file: ${checkpoint.worker_prompt_file}` : ""),
     `A checkpoint and handoff were saved (stateDir: ${stateDir}, handoffsDir: ${handoffsDir}); check session state with state-bridge.cjs read.`,
     mode === "mr.beads" ? `Next step after compaction: check beads_village ls(status="ready") for next work.` : `Next step after compaction: continue the Mr.Fast workflow.`,
   ].filter(Boolean).join("\n");

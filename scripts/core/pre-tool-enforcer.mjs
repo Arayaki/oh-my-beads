@@ -876,19 +876,25 @@ function fencedOutput(step, warn, host) {
   return out;
 }
 
+const NON_SHADOWABLE_RULES = new Set([
+  "IDENTITY", "GUARD-ERROR", "REQUEST",
+  "FENCE", "BASH-BLOCKLIST", "PERMISSION-RULE", "SIZE",
+  "STATE-OWNER", "BEAD-AUTHORITY", "CLOSE-BYPASS", "DONE-GATE",
+]);
+
 // --- Main ---
 export function handle(input, host, options = {}) {
   // `strict` is the pi protected-evaluation mode (C6): an error inside a gate, the fence step or the
   // master-scope check is rethrown so the guard boundary reports GUARD_ERROR, instead of the CC
   // behaviour (log to stderr and let the call through). The CC shell never sets it.
   const strict = options.strict === true;
-  const startedMs = typeof performance !== "undefined" ? performance.now() : host.now();
+  let startedMs = 0;
+  try { startedMs = host.now(); } catch { /* broken clock is tested inside gates */ }
   const stderr = (text) => host.io?.stderr?.(text);
   let data = input;
   let loc = null;
   const elapsedMs = () => {
-    const dt = (typeof performance !== "undefined" ? performance.now() : host.now()) - startedMs;
-    return Math.max(0, Math.round(dt * 100) / 100);
+    try { return Math.max(0, Math.round((host.now() - startedMs) * 100) / 100); } catch { return 0; }
   };
   let cachedCfg;
   const cfgOf = () => (cachedCfg ??= loadConfig(host));
@@ -897,27 +903,32 @@ export function handle(input, host, options = {}) {
       const cfg = cfgOf();
       const ruleId = decision === "allow" ? null : extractRuleId(reason);
       const shadowList = Array.isArray(cfg?.enforce?.shadowRules) ? cfg.enforce.shadowRules : [];
-      const canShadow = decision === "block"
+      const curTool = data && typeof data === "object" ? canonicalToolName(data.tool_name ?? "") : "";
+      const shellUnderFence = cfg?.enforce?.fence === "on" && isShellTool(curTool);
+      const canShadow = !strict
+        && host.kind !== "pi"
+        && !shellUnderFence
+        && decision === "block"
         && ruleId !== null
-        && ruleId !== "IDENTITY"
-        && ruleId !== "GUARD-ERROR"
-        && ruleId !== "REQUEST"
+        && !NON_SHADOWABLE_RULES.has(ruleId)
         && (shadowList.includes(ruleId) || shadowList.includes("*"));
       const telOn = isTelemetryEnabled(cfg, host);
       if (canShadow || telOn) {
-        const stateDir = typeof loc === "function" ? loc()?.stateDir : null;
-        const roleInfo = data && typeof data === "object" ? detectRole(data, host) : { role: null };
-        appendTelemetry(stateDir, {
-          "trace_id": data?.session_id || null,
-          "gen_ai.operation.name": "hook.evaluate",
-          "hook.name": "pre-tool-enforcer",
-          "hook.decision": canShadow ? "shadow_deny" : (decision === "block" ? "deny" : decision),
-          "hook.rule_id": ruleId,
-          "hook.latency_ms": elapsedMs(),
-          "tool.name": data?.tool_name || null,
-          "agent.id": data?.agent_id || null,
-          "agent.role": roleInfo.role || "master",
-        }, host, { captureContent: cfg?.telemetry?.captureContent === true });
+        const locInfo = typeof loc === "function" ? loc() : null;
+        if (!strict && locInfo?.canWrite !== false) {
+          const roleInfo = data && typeof data === "object" ? detectRole(data, host) : { role: null };
+          appendTelemetry(locInfo?.stateDir ?? null, {
+            "trace_id": data?.session_id || null,
+            "gen_ai.operation.name": "hook.evaluate",
+            "hook.name": "pre-tool-enforcer",
+            "hook.decision": canShadow ? "shadow_deny" : (decision === "block" ? "deny" : decision),
+            "hook.rule_id": ruleId,
+            "hook.latency_ms": elapsedMs(),
+            "tool.name": data?.tool_name || null,
+            "agent.id": data?.agent_id || null,
+            "agent.role": roleInfo.role || "master",
+          }, host, { captureContent: cfg?.telemetry?.captureContent === true });
+        }
       }
       if (canShadow) {
         return decisionOutput("allow", undefined, host);

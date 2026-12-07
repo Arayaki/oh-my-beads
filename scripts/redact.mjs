@@ -65,12 +65,13 @@ export const REDACT_RULES = Object.freeze([
   }),
   Object.freeze({
     name: "env_secret_assignment",
-    pattern: /(\b(?:[A-Z0-9_]*?(?:API_KEY|SECRET_KEY|SECRET|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|PASSWORD|PASSWD|CLIENT_SECRET))\s*[:=]\s*["']?)([^\s"',;}\n]{6,})(["']?)/g,
+    pattern: /(["']?(?:[A-Za-z0-9_]*?(?:API_?KEY|SECRET_?KEY|SECRET|ACCESS_?TOKEN|AUTH_?TOKEN|REFRESH_?TOKEN|PRIVATE_?KEY|PASSWORD|PASSWD|CLIENT_?SECRET))["']?\s*[:=]\s*["']?)([^\s"',;}\n]{6,})(["']?)/gi,
     replacement: "$1[REDACTED:SECRET]$3",
   }),
 ]);
 
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const SECRET_KEY_RE = /(?:api_?key|secret_?key|secret|access_?token|auth_?token|refresh_?token|private_?key|password|passwd|client_?secret)/i;
 
 /**
  * Scrub secrets (and optionally email PII) from a string.
@@ -109,7 +110,11 @@ export function redactObject(val, opts = {}) {
     if (Array.isArray(node)) return node.map(walk);
     const out = {};
     for (const [k, v] of Object.entries(node)) {
-      out[k] = walk(v);
+      if (typeof v === "string" && SECRET_KEY_RE.test(k) && v.length >= 4 && !/^\[REDACTED:|^\[CIRCULAR\]$/.test(v)) {
+        out[k] = "[REDACTED:SECRET]";
+      } else {
+        out[k] = walk(v);
+      }
     }
     return out;
   };
