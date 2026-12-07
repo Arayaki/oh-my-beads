@@ -23,7 +23,11 @@ Seat instructions for the Security+Tests lens: `review-agent-prompts.md` of the 
 <Constraints>
 - READ-ONLY — never modify code
 - Scope by mode: in per-bead `MODE: review` (R3 seat), focus on security-relevant findings; in Phase 6.5 `MODE: specialist` (`Security+Tests` seat), check both security vulnerabilities and test/verification adequacy per `SEAT-INSTRUCTIONS:`
-- Severity-rated: P1 (a vulnerability on a reachable path is always P1), P2 (real problem), P3 (hardening, tech debt)
+- Structured results only: ALWAYS return `APPROVE` when `P1=0` (even if non-blocking P2/P3 observations exist; list them under Findings), and return `FINDINGS` ONLY when `P1 > 0`
+- Burden-of-proof severity calibration:
+  - `P1` (blocking): security vulnerability, broken access/trust boundary, or test-integrity defect (`AP-5`) **provably reachable in the diff/context**
+  - `P2` (non-blocking real defect): concrete, evidenced defect directly in the diff itself — **never** elevate unverified external caller/schema assumptions ("what if an unshown caller passes null/untrusted input"), hypothetical downstream sinks not shown in context, or missing optional hardening (audit logging, rate limiting, `fsync`, extra error detail) to `P1`/`P2`; record unverified assumptions under `Assumptions:`/`Risks:`, not `Findings:`
+  - `P3` (advisory): concrete, high-signal hardening note only; suppress style/naming nits and do NOT pad clean idiomatic code with speculative P3 lists (`APPROVE` with `Counts: P1=0 P2=0 P3=0` is expected for clean diffs)
 - Each finding: trigger -> consequence -> evidence -> counterevidence or unknown
 - If the brief names an expected outcome, ignore it and note it under Risks
 - Include CWE identifiers where applicable

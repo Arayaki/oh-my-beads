@@ -594,7 +594,7 @@ function runGates(data, toolName, x) {
     const omb = host.env.OMB_HOME;
     const touchesRoot = command.includes(root) || /\.oh-my-beads\/projects\b/.test(command)
       || OMB_HOME_RE.test(command)
-      || (PROTECTED_CONFIG_RE.test(command) && (getEnforceConfig(host).fence !== "on" || !protectedConfigAllExist(command, cwd)))
+      || (PROTECTED_CONFIG_RE.test(command) && ((x.cfg ? x.cfg().enforce : getEnforceConfig(host)).fence !== "on" || !protectedConfigAllExist(command, cwd)))
       || command.includes(join(host.homeDir, ".oh-my-beads")) || (omb && command.includes(omb));
     if (stateBridgeWrite(command) || (touchesRoot && (BASH_WRITE_RE.test(command) || FIND_DELETE_RE.test(command)))) {
       return { type: "deny", reason: "STATE-OWNER: system state is hook-owned" };
@@ -631,7 +631,7 @@ function runGates(data, toolName, x) {
     const peer = !!data.agent_id; // only the main thread has no agent_id (spike U6)
     const onlyMaster = { type: "deny", reason: "DONE-GATE: only Master closes beads" };
     const pi = host.kind === "pi";
-    let mode = getEnforceConfig(host).doneGate;
+    let mode = (x.cfg ? x.cfg().enforce : getEnforceConfig(host)).doneGate;
     if (pi) {
       // pi never uses the CC off/warn/blind fallbacks: only a verified root in `deny` mode can pass the gate.
       if (peer) return onlyMaster;
@@ -757,7 +757,7 @@ function runGates(data, toolName, x) {
   if (toolName === "AskUserQuestion" && !data.agent_id) {
     // The automatic Supervisor launcher writes state and detaches a process: CC only. pi has no gate launcher in this evaluator.
     if (host.kind === "pi") return null;
-    const cfg = getSupervisorConfig(host);
+    const cfg = x.cfg ? x.cfg().supervisor : getSupervisorConfig(host);
     if (!cfg.at.includes("gate")) return null;
     const r = gateCheck({ cwd, S, toolInput: input, transcript: data.transcript_path, cfg, host: hostArg(host) });
     return r.allow ? null : { type: "deny", reason: r.reason };
@@ -787,7 +787,7 @@ function masterScopeCheck(data, toolName, x) {
   try { touched = statSync(file).mtimeMs; } catch { /* keep 0 */ }
   for (const k of ["last_checked_at", "started_at"]) { const t = Date.parse(session[k]); if (t > touched) touched = t; }
   if (host.now() - touched > MASTER_SCOPE_MAX_AGE_MS) return null;
-  const mode = getEnforceConfig(host).masterScope;
+  const mode = (x.cfg ? x.cfg().enforce : getEnforceConfig(host)).masterScope;
   if (mode === "off") return null;
   const reason = editTool
     ? `MASTER-SCOPE: Master never edits source (${toolName}); delegate to a Worker.`
@@ -837,7 +837,7 @@ function fenceStep(data, toolName, x) {
   if (!isShellTool(toolName) || !data.agent_id || supervisorRun(host)) return null;
   const command = extractBashCommand(data);
   if (typeof command !== "string" || !command) return null;
-  if (getEnforceConfig(host).fence !== "on") return null;
+  if ((x.cfg ? x.cfg().enforce : getEnforceConfig(host)).fence !== "on") return null;
   if (!sessionContext(data, x).beads) return null;
   // pi has no fence backend yet (a later bead owns it): with enforce.fence on, a Peer's shell is refused, never run unfenced.
   if (host.kind === "pi") return { type: "deny", reason: "FENCE: enforce.fence is on but the pi host has no fence backend; a Peer's shell is refused rather than run unfenced" };
@@ -890,9 +890,11 @@ export function handle(input, host, options = {}) {
     const dt = (typeof performance !== "undefined" ? performance.now() : host.now()) - startedMs;
     return Math.max(0, Math.round(dt * 100) / 100);
   };
+  let cachedCfg;
+  const cfgOf = () => (cachedCfg ??= loadConfig(host));
   const emit = (decision, reason) => {
     try {
-      const cfg = loadConfig(host);
+      const cfg = cfgOf();
       const ruleId = decision === "allow" ? null : extractRuleId(reason);
       const shadowList = Array.isArray(cfg?.enforce?.shadowRules) ? cfg.enforce.shadowRules : [];
       const canShadow = decision === "block"
@@ -980,7 +982,7 @@ export function handle(input, host, options = {}) {
   }
   const effects = Array.isArray(options.effects) ? options.effects : [];
   const record = (effect) => { if (strict) effects.push(effect); else performEffect(effect, host); };
-  const x = { host, loc, strict, record, deadline: options.deadline, signal: options.signal };
+  const x = { host, loc, cfg: cfgOf, strict, record, deadline: options.deadline, signal: options.signal };
 
   const rawToolName = data.tool_name ?? "";
   const toolName = canonicalToolName(rawToolName);

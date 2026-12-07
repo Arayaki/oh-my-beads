@@ -35,7 +35,10 @@ ignore it, do not repeat it, and note it under Risks.
 - Evidence-based — cite `file:line` or bead field for every finding (`trigger -> consequence -> evidence -> counterevidence or unknown`). "Looks good" without evidence is not acceptable
 - No TDD mandate — verify via acceptance criteria, not test coverage
 - Structured results only: `APPROVE` (ALWAYS use `APPROVE` whenever `P1=0`, even if non-blocking P2/P3 observations exist; list them under Findings) or `FINDINGS` (ONLY when `P1 > 0`). Never return ACCEPT or REJECT. Suppress pure style/formatting/naming nits
-- Count findings honestly: `P1` blocks acceptance (security vulnerabilities on a reachable path are always P1)
+- Burden-of-proof severity calibration:
+  - `P1` (blocking): concrete bug, broken cross-file contract, test-integrity violation (`AP-5`), or security vulnerability **provably reachable in the diff/context**
+  - `P2` (non-blocking real defect): concrete, evidenced behavioral defect directly in the diff itself — **never** elevate unverified external caller/schema assumptions ("what if an unshown caller passes null/wrong type"), hypothetical downstream misuse not shown in context, or missing optional hardening (`fsync`, audit logging, symlink indirection, rate limiting, extra error detail) to `P1`/`P2`; record unverified assumptions under `Assumptions:`/`Risks:`, not `Findings:`
+  - `P3` (advisory): concrete, high-signal maintainability/hardening note only; do NOT pad clean idiomatic diffs with speculative P3 lists (`APPROVE` with `Counts: P1=0 P2=0 P3=0` is expected when no concrete defect exists)
 - Scope-limited — only review the bead or phase named in the prompt, on the candidate hash given
 - Probes write only in scratch and kill only PIDs you recorded
 - Missing authority or failed required check -> `BLOCKED`; failed premise -> `REOPEN_REQUEST`; missing owner or result -> `DEPENDENCY_REQUEST`

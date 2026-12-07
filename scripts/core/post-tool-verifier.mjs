@@ -1014,34 +1014,27 @@ export async function handle(input, host) {
   }
 
   // --- Project Memory: hot path tracking + command learning ---
-  // Throttled: only save to disk every MEMORY_SAVE_INTERVAL tool calls
+  // Throttled and locked: extract locally first, then load->mutate->save atomically under lock.
   try {
-    const projectStateRoot = getProjectStateRoot(directory, host);
-    const memory = loadMemory(projectStateRoot);
-    let memoryDirty = false;
+    const hotPaths = [];
+    const learnedCmds = [];
 
     // Track hot paths for file-access tools (Read/Edit/Write/MultiEdit)
     if (HOT_PATH_TOOLS.has(toolName)) {
       const filePath = extractFilePath(data);
-      if (filePath) {
-        addHotPath(memory, filePath, "file");
-        memoryDirty = true;
-      }
+      if (filePath) hotPaths.push({ path: filePath, source: "file" });
     }
 
     // Track hot paths from Bash tool commands (extract file paths from command string)
     if (toolName === BASH_TOOL) {
       const bashCmd = unwrapFence(data.tool_input?.command ?? ""); // lane F: PostToolUse sees the fence form
       if (bashCmd) {
-        // Match file paths with common code extensions (avoid node_modules, /tmp, etc.)
         const filePathPattern = /(?:^|\s)((?:\.\/|\.\.\/|\/)?(?:[\w./-]+\/)*[\w.-]+\.(?:ts|js|mjs|cjs|py|go|rs|md|json|yaml|yml|tsx|jsx|css|scss|html|vue|svelte|rb|java|kt|swift|c|cpp|h|hpp))\b/g;
         let match;
         while ((match = filePathPattern.exec(bashCmd)) !== null) {
           const fp = match[1];
-          // Skip non-project paths
           if (fp.includes("node_modules") || fp.startsWith("/tmp") || fp.startsWith("/dev/") || fp.startsWith("/proc/") || fp.startsWith("/sys/")) continue;
-          addHotPath(memory, fp, "bash-access");
-          memoryDirty = true;
+          hotPaths.push({ path: fp, source: "bash-access" });
         }
       }
     }
@@ -1049,8 +1042,6 @@ export async function handle(input, host) {
     // Learn build/test commands from Bash output
     if (toolName === BASH_TOOL && toolResult) {
       const bashInput = unwrapFence(data.tool_input?.command ?? "");
-      if (!memory.build) memory.build = { test: "", build: "", lint: "", dev: "", scripts: {} };
-      // Detect common build/test command patterns running successfully (no failure detected)
       if (bashInput && !failureDetected) {
         const cmdLearners = [
           { pattern: /\b(?:npm\s+test|yarn\s+test|pnpm\s+test|jest|vitest|pytest|cargo\s+test|go\s+test|mocha)\b/i, field: "test" },
@@ -1058,23 +1049,38 @@ export async function handle(input, host) {
           { pattern: /\b(?:npm\s+run\s+lint|yarn\s+lint|pnpm\s+lint|eslint|cargo\s+clippy|golangci-lint)\b/i, field: "lint" },
         ];
         for (const { pattern, field } of cmdLearners) {
-          if (pattern.test(bashInput) && !memory.build[field]) {
-            memory.build[field] = bashInput.trim();
-            memoryDirty = true;
+          if (pattern.test(bashInput)) {
+            learnedCmds.push({ field, cmd: bashInput.trim() });
           }
         }
       }
     }
 
-    // Save memory under lock, throttled every 10 tool calls unless build command learned or small count
+    const memoryDirty = hotPaths.length > 0 || learnedCmds.length > 0;
     const shouldSave = memoryDirty && (
       toolName === BASH_TOOL ||
       tracking.tool_count <= 3 ||
       tracking.tool_count % 10 === 0
     );
     if (shouldSave) {
+      const projectStateRoot = getProjectStateRoot(directory, host);
       withLock(join(projectStateRoot, "project-memory.lock"), () => {
-        saveMemory(projectStateRoot, memory, host);
+        const memory = loadMemory(projectStateRoot);
+        let changed = false;
+        for (const hp of hotPaths) {
+          addHotPath(memory, hp.path, hp.source);
+          changed = true;
+        }
+        if (learnedCmds.length > 0) {
+          if (!memory.build) memory.build = { test: "", build: "", lint: "", dev: "", scripts: {} };
+          for (const { field, cmd } of learnedCmds) {
+            if (!memory.build[field]) {
+              memory.build[field] = cmd;
+              changed = true;
+            }
+          }
+        }
+        if (changed) saveMemory(projectStateRoot, memory, host);
       }, { now: host?.now, tries: 10, waitMs: 10 });
     }
   } catch { /* best effort — don't block tool use */ }

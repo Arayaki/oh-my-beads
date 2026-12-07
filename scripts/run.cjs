@@ -12,6 +12,7 @@
 const { appendFileSync, existsSync, readdirSync } = require("fs");
 const { basename, dirname, join, resolve } = require("path");
 const { pathToFileURL } = require("url");
+try { require("module").enableCompileCache?.(); } catch { /* read-only sandbox */ }
 
 function resolveTarget(target) {
   if (existsSync(target)) return target;

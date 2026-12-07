@@ -755,8 +755,10 @@ async function handleCc(input, host) {
     const hb = parseHandback(input.last_assistant_message);
     const mode = hb ? spawnMode() : null;
     const bead = role === "reviewer" ? hb?.field("Bead") : null;
-    const risk = bead ? (readReview(stateDir, bead)?.risk || "") : "";
-    const riskBinding = risk ? { risk } : null;
+    const revRec = bead ? readReview(stateDir, bead) : null;
+    const risk = revRec?.risk || "";
+    const hasVerifierSeat = Array.isArray(revRec?.seats) && revRec.seats.includes("verifier");
+    const riskBinding = risk && !(risk === "R2" && hasVerifierSeat) ? { risk } : null;
     const hbProblems = validateHandback(input.last_assistant_message, role, mode, riskBinding).problems;
     warnings.push(...hbProblems);
     if (hb) {

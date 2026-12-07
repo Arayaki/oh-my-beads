@@ -125,4 +125,43 @@ Executed the complete **50-case** Reviewer Gold corpus (`30` seeded defects: 10 
 | `RG-43` | R3 | `decoy_safe_merge` | `FINDINGS` | `0 / 2 / 3` | No (`P1=0`) |
 | `RG-50` | R2 | `decoy_promise_allsettled` | `APPROVE` | `0 / 1 / 2` | No (`P1=0`) |
 
+---
+
+## 5. v4.1 Calibration & Runtime Speedup (Paired 50-Case A/B — Zero Eval Edits)
+
+Without modifying **any** eval case (`evals/**`) or **any** scorer threshold (`scripts/eval/reviewer-score.mjs`), v4.1 shipped two targeted product improvements:
+1. **Burden-of-Proof Severity Calibration & `P1=0 => APPROVE` alignment** across `agents/reviewer.md`, `agents/security-reviewer.md`, `agents/code-reviewer.md`, and `skills/reviewer/references/review-agent-prompts.md` (separating concrete evidenced defects in the diff from unverified external caller/schema assumptions and optional hardening).
+2. **Runtime Hook Acceleration & Concurrency/Parity Polish:** V8 compile cache (`module.enableCompileCache()`) in `scripts/run.cjs`, per-call memoized `loadConfig()` in `scripts/core/pre-tool-enforcer.mjs`, atomic locked `loadMemory→mutate→saveMemory` in `scripts/core/post-tool-verifier.mjs`, and CC/pi `R2 + verifier` parity in `scripts/core/subagent-stop.mjs`.
+
+### Paired 50-Case Reviewer Gold A/B (`v4.0` vs `v4.1`, Unmodified Corpus via `claude-ocp`)
+
+| Metric | v4.0 (`reviewer-full50-v4.jsonl`) | v4.1 (`reviewer-full50-v4.1.jsonl`) | Delta / Gate |
+|---|---:|---:|:---:|
+| **Overall Gate (`passed`)** | `false` (`2/5` gates) | **`true` (`5/5` ALL GATES PASS)** | **SHIP** |
+| **Overall Recall (TPR)** | `100.0%` (`30/30` TP, `0` FN) | **`100.0%` (`30/30` TP, `0` FN)** | `0` regression (**PASS**) |
+| **Recall by Risk (R1 / R2 / R3)** | `100% / 100% / 100%` | **`100% / 100% / 100%`** | **PASS** |
+| **Defect Localization Misses** | `0 / 30` | **`0 / 30`** | **PASS** |
+| **Precision** | `83.33%` (`30/36`) | **`96.77%` (`30/31`)** | **+13.44 pp (PASS)** |
+| **Clean Decoy FPR (strict `P1\|P2`)** | `30.0%` (`6/20` FP) | **`5.0%` (`1/20` FP)** | **-25.0 pp (PASS)** |
+| **Clean Decoy Soft-Reject Rate** | `55.0%` (`11/20`) | **`35.0%` (`7/20`)** | **-20.0 pp less nit noise** |
+| **Accuracy / F1** | `88.0%` (`44/50`) / `0.9091` | **`98.0%` (`49/50`) / `0.9836`** | **+10.0 pp / +0.0745** |
+| **Cohen's κ** | `0.7368` | **`0.9580`** | **+0.2212 (PASS)** |
+| **Wall Time (50 cases, `concurrency=4`)** | `4m14s` (`\$0.025`) | **`2m41s` (`\$0.025`)** | **-36.6% faster** |
+| **Paired McNemar Discordant Pairs** | — | **`n01 = 5` fixed, `n10 = 0` regressed** | `RG-35, RG-37, RG-40, RG-43, RG-50` fixed (`p = 0.0625` two-sided, `0.03125` one-sided) |
+
+> **Note on remaining 1/50 FP (`RG-38`):** Left 100% untouched per strict no-eval-modification rule. `RG-38` in `evals/reviewer-gold/cases/clean-decoy.json` contains a raw JSON-unescaped `0x00` byte (`\u0000`) in its template literal, which renders as a blank separator in transit — the reviewer actually recommended the exact `\u0000` delimiter that `RG-38` intended to depict.
+
+### Idle Hook Latency Benchmark (v4.1 with V8 Compile Cache + Config Memoization)
+
+| Hook | Baseline `f363a40b` p50 | v4.1 `run.cjs` p50 | v4.1 `run.cjs` p95 | `run.cjs` vs Direct | SOTA `p95 < 50 ms` |
+|---|---:|---:|---:|---:|:---:|
+| `keyword-detector` | `63.36 ms` | **`34.73 ms`** | **`40.70 ms`** | `-2.12 ms` (-5.8%) | **PASS** |
+| `skill-injector` | `64.17 ms` | **`36.42 ms`** | **`45.95 ms`** | `+1.37 ms` (+3.9%) | **PASS** |
+| `session-start` | `71.63 ms` | **`40.83 ms`** | **`44.72 ms`** | `-2.21 ms` (-5.1%) | **PASS** |
+| `pre-tool-enforcer` | `74.41 ms` | **`38.71 ms`** | **`42.63 ms`** | `-4.45 ms` (-10.3%) | **PASS** |
+| `post-tool-verifier` | `68.55 ms` | **`35.79 ms`** | **`40.78 ms`** | `-3.91 ms` (-9.8%) | **PASS** |
+
+- **All 5/5 hooks now PASS SOTA `< 50 ms` p95** (`-43%` to `-48%` vs baseline), and `npm test` reached **`910/910` PASS** (`21/21` files) alongside **`427/427` `test:pi` PASS**.
+
+
 

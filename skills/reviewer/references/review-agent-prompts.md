@@ -57,8 +57,10 @@ Every finding must be tagged with exactly one severity:
 | **P3** | Quality / tech debt. Improvement opportunity. | Non-blocking, low priority. |
 
 **Calibration rules:**
-- P1 requires evidence of actual breakage, security hole, or decision violation — not style preference
-- "I would have done it differently" is P3 at most
+- ALWAYS return `APPROVE` when `P1=0` (listing any concrete non-blocking P2/P3 observations under Findings); return `FINDINGS` ONLY when `P1 > 0`
+- P1 requires evidence of actual breakage, security hole, `AP-5` test weakening, or decision violation **provably reachable in the diff/context** — not style preference
+- P2 requires a concrete, evidenced defect directly in the diff — NEVER elevate unverified external caller/schema assumptions or missing optional hardening (`fsync`, audit logs, rate limits) to `P1`/`P2` (place them under `Assumptions:`/`Risks:` instead)
+- "I would have done it differently" is P3 at most; suppress pure style/naming nits and do NOT pad clean diffs (`APPROVE` with `Counts: P1=0 P2=0 P3=0` is expected when no concrete defect exists)
 - If unsure between P1 and P2, check: "Does this break a user-visible behavior or violate CONTEXT.md?" YES → P1, NO → P2
 
 ---

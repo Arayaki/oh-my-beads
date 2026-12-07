@@ -492,6 +492,50 @@ async function main() {
     assert(wrapOut.ok === true && existsSync(wrapOut.wrapup_path) && existsSync(wrapOut.ledger_path), JSON.stringify(wrapOut));
   });
 
+  // ---------------------------------------------------------------------------
+  // 12. v4.1: CC R2 + verifier parity & locked atomic project-memory.json
+  // ---------------------------------------------------------------------------
+  resetSession();
+  updateReview(STATE_DIR, "bd-r2-only", (r) => {
+    applyPlan(r, { round: 1, bead_risk: "R2", risk: "R2", seats: ["reviewer"], phase: 1, candidate: "sha256:r2a", cwd: TEMP_DIR });
+  }, host);
+  updateReview(STATE_DIR, "bd-r2-ver", (r) => {
+    applyPlan(r, { round: 1, bead_risk: "R2", risk: "R2", seats: ["reviewer", "verifier"], phase: 1, candidate: "sha256:r2b", cwd: TEMP_DIR });
+  }, host);
+  const txR2 = join(TEMP_DIR, "rev-r2.jsonl");
+  writeFileSync(txR2, JSON.stringify({ role: "user", content: "MODE: review" }) + "\n");
+  const r2OnlyStop = await stopSubagentHandle({
+    agent_id: "rev-r2-only",
+    agent_type: "oh-my-beads:reviewer",
+    agent_transcript_path: txR2,
+    last_assistant_message: "HANDBACK: Reviewer APPROVE\nBead: bd-r2-only\nCounts: P1=0 P2=0 P3=0",
+    stop_hook_active: false,
+    cwd: TEMP_DIR,
+  }, host);
+  const r2WithVerStop = await stopSubagentHandle({
+    agent_id: "rev-r2-ver",
+    agent_type: "oh-my-beads:reviewer",
+    agent_transcript_path: txR2,
+    last_assistant_message: "HANDBACK: Reviewer APPROVE\nBead: bd-r2-ver\nCounts: P1=0 P2=0 P3=0",
+    stop_hook_active: false,
+    cwd: TEMP_DIR,
+  }, host);
+  // Locked project-memory.json atomic learn
+  rmSync(join(STATE_DIR, "project-memory.json"), { force: true });
+  await postHandle({
+    tool_name: "Bash",
+    tool_input: { command: "npm test" },
+    tool_response: { stdout: "all passed", exit_code: 0 },
+    cwd: TEMP_DIR,
+  }, host);
+  const learnedMem = JSON.parse(readFileSync(join(STATE_DIR, "project-memory.json"), "utf8"));
+
+  test("v4.1: CC R2+verifier skips duplicate Commands requirement while R2 reviewer-only stays strict; project-memory locks atomically", () => {
+    assert(r2OnlyStop?.decision === "block" && /R2 reviewer needs/.test(r2OnlyStop.reason), JSON.stringify(r2OnlyStop));
+    assert(r2WithVerStop === null || !/R2 reviewer needs/.test(r2WithVerStop.reason || ""), JSON.stringify(r2WithVerStop));
+    assert(learnedMem?.build?.test === "npm test", JSON.stringify(learnedMem));
+  });
+
   finish();
 }
 

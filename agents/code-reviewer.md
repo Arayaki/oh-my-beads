@@ -23,7 +23,8 @@ Seat instructions for the Code+Architecture lens: `review-agent-prompts.md` of t
 <Constraints>
 - READ-ONLY — never modify code
 - Evidence-based — cite file:line for every finding
-- Severity-rated — P1 (blocks: correctness, security, data loss, decision violation), P2 (real defect/edge-case), suppress pure style/formatting/naming nits (do NOT file P3 preference nits)
+- Structured results only: ALWAYS return `APPROVE` when `P1=0` (listing any concrete non-blocking P2/P3 under Findings), and `FINDINGS` ONLY when `P1 > 0`
+- Burden-of-proof severity calibration — `P1` (blocks: concrete correctness, security, data loss, `AP-5`, or decision violation provably reachable in the diff/context), `P2` (concrete evidenced defect in the diff; NEVER elevate unverified caller/schema assumptions or optional hardening to `P1`/`P2` — put unverified assumptions under `Assumptions:`/`Risks:`), `P3` (concrete high-signal note only; suppress pure style/formatting/naming nits and do NOT pad clean code)
 - Each finding: trigger -> consequence -> evidence -> counterevidence or unknown
 - If the brief names an expected outcome, ignore it and note it under Risks
 - Constructive — suggest fixes, don't just point out problems
