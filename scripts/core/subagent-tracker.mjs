@@ -194,7 +194,7 @@ export async function handle(input, host) {
     }
 
     let binding = directBinding;
-    if (!binding && REVIEW_SEATS.has(role) && Array.isArray(tracking.pending_spawns)) {
+    if (role !== "unknown" && Array.isArray(tracking.pending_spawns)) {
       tracking.pending_spawns = tracking.pending_spawns.filter((p) => {
         if (!p || typeof p !== "object") return false;
         const ts = Date.parse(p.at);
@@ -203,7 +203,12 @@ export async function handle(input, host) {
       const idx = tracking.pending_spawns.findIndex((p) => p.role === role);
       if (idx >= 0) {
         const [matched] = tracking.pending_spawns.splice(idx, 1);
-        binding = { bead: matched.bead ?? null, round: matched.round ?? null, mode: matched.mode ?? null };
+        if (!explicitModel && typeof matched.model === "string" && matched.model.trim()) {
+          entry.model = matched.model.trim();
+        }
+        if (!binding && REVIEW_SEATS.has(role) && (matched.bead !== undefined || matched.round !== undefined || matched.mode !== undefined)) {
+          binding = { bead: matched.bead ?? null, round: matched.round ?? null, mode: matched.mode ?? null };
+        }
       }
       if (tracking.pending_spawns.length === 0) delete tracking.pending_spawns;
     }

@@ -123,8 +123,17 @@ function buildModelConfigSection(host) {
 }
 
 // --- Helpers ---
+const SYSTEM_ENVELOPE_RE = /<(task-notification|system-reminder|command-message|local-command-stdout|local-command-stderr)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const UNCLOSED_TASK_NOTIF_RE = /<task-notification\b[^>]*>[\s\S]*$/i;
+
+function stripSystemEnvelopes(text) {
+  return String(text || "")
+    .replace(SYSTEM_ENVELOPE_RE, "")
+    .replace(UNCLOSED_TASK_NOTIF_RE, "");
+}
+
 function sanitize(text) {
-  return text
+  return stripSystemEnvelopes(text)
     .replace(/<[^>]+>/g, "")          // strip XML/HTML tags
     .replace(/```[\s\S]*?```/g, "")   // strip fenced code blocks BEFORE inline code
     .replace(/`[^`]+`/g, "")          // strip inline code
@@ -132,10 +141,10 @@ function sanitize(text) {
     .replace(/[\/\\][\w.\-\/\\]+/g, ""); // strip file paths
 }
 
-// Sanitize text for Mr.Fast intent classification: strip XML tags, code blocks,
+// Sanitize text for Mr.Fast intent classification: strip system envelopes, XML tags, code blocks,
 // URLs, and stack-trace frames while preserving explicit file paths like `src/auth.ts:42`.
 function sanitizeForIntent(text) {
-  return text
+  return stripSystemEnvelopes(text)
     .replace(/<[^>]+>/g, "")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/`([^`\n]+)`/g, "$1")
@@ -778,7 +787,9 @@ export async function handle(input, host) {
     stateDir: selection.stateDir,
   };
   const raw = data ? promptOf(data) : (rawText ?? "");
-  const clean = sanitize(raw);
+  const userText = stripSystemEnvelopes(raw);
+  if (!userText.trim()) return hookOutput(null, host);
+  const clean = sanitize(userText);
 
-  return hookOutput(decide(ctx, raw, clean), host);
+  return hookOutput(decide(ctx, userText, clean), host);
 }

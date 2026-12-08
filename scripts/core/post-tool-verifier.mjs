@@ -47,8 +47,9 @@
  * this hook never blocks the tool.
  */
 
-import { readFileSync, writeFileSync, mkdirSync } from "fs";
-import { join } from "path";
+import { readFileSync, writeFileSync, mkdirSync, realpathSync } from "fs";
+import { join, resolve, sep, dirname, basename } from "path";
+import { tmpdir } from "node:os";
 import { getProjectStateRoot } from "../state-tools/resolve-state-dir.mjs";
 import { workflowIdentityOf, workflowSelection } from "./workflow.mjs";
 import { trackingStateDir } from "./workflow.mjs";
@@ -71,6 +72,47 @@ import { loadMemory, saveMemory, addHotPath } from "../project-memory.mjs";
 import { unwrapFence } from "../fence.mjs";
 
 const HOOK_EVENT = "PostToolUse";
+
+function realResolvePath(p) {
+  const abs = resolve(p);
+  const rest = [];
+  let cur = abs;
+  for (;;) {
+    try { return join(realpathSync(cur), ...rest); } catch { /* walk up */ }
+    const up = dirname(cur);
+    if (up === cur) return abs;
+    rest.unshift(basename(cur));
+    cur = up;
+  }
+}
+
+function isInsidePath(child, parent) {
+  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+/**
+ * True when `fp` is an OS temp scratch file strictly outside both the project `directory`
+ * and OMB's own system state root (`getSystemRoot(host)`). Never reads `process.env` directly
+ * (pi host-purity).
+ */
+function isScratchTempPath(fp, directory, rel, host) {
+  if (rel !== ".." && !rel.startsWith("../")) return false;
+  const realFp = realResolvePath(resolve(directory, fp));
+  const realDir = realResolvePath(directory);
+  const realSysRoot = realResolvePath(getSystemRoot(host));
+  if (isInsidePath(realFp, realDir) || isInsidePath(realFp, realSysRoot)) return false;
+  const env = host?.env ?? {};
+  const rawRoots = [tmpdir(), "/tmp", "/var/tmp", env.TMPDIR, env.TEMP, env.TMP];
+  const seen = new Set();
+  for (const r of rawRoots) {
+    if (typeof r !== "string" || !r.trim()) continue;
+    const realRoot = realResolvePath(r.trim());
+    if (seen.has(realRoot)) continue;
+    seen.add(realRoot);
+    if (realFp !== realRoot && isInsidePath(realFp, realRoot)) return true;
+  }
+  return false;
+}
 
 // --- Constants ---
 const DEFAULT_MAX_OUTPUT_CHARS = 12000;
@@ -441,9 +483,14 @@ async function handleReviewState(data, S, directory, toolName, host, ctx) {
       ? input.edits.map((e) => writeDigest(rel, "Edit", e || {}))
       : [writeDigest(rel, toolName, input)];
     const isWorker = stripAgentPrefix(agentType) === "worker";
+    const isScratch = isScratchTempPath(fp, directory, rel, host);
     for (const rec of readAllReviews(S)) {
       const kind = writeAffectsBead(rec, agentId, rel);
       if (kind) {
+        if (kind === "agent" && isScratch) {
+          const own = (rec.reservations || []).filter((x) => x.agent_id === agentId).flatMap((x) => x.paths || []);
+          if (!own.some((p) => pathMatchesReservation(rel, p))) continue;
+        }
         checkLock(updateReview(S, rec.bead, (r) => {
           for (const digest of digests) applyWrite(r, { agent_id: agentId, path: rel, digest, kind, now });
           if (isWorker && kind === "agent") {
@@ -697,9 +744,14 @@ function handlePeerReviewState(data, S, directory, toolName, host, ctx) {
       : [writeDigest(rel, toolName, input)];
     const peerRole = stripAgentPrefix(data.agent_type) ?? stripAgentPrefix(identity?.role) ?? stripAgentPrefix(assignment?.role);
     const isWorker = peerRole === "worker";
+    const isScratch = isScratchTempPath(fp, directory, rel, host);
     for (const rec of readAllReviews(S)) {
       const kind = writeAffectsBead(rec, peerId, rel);
       if (kind) {
+        if (kind === "agent" && isScratch) {
+          const own = (rec.reservations || []).filter((x) => x.agent_id === peerId).flatMap((x) => x.paths || []);
+          if (!own.some((p) => pathMatchesReservation(rel, p))) continue;
+        }
         checkLock(updateReview(S, rec.bead, (r) => {
           for (const digest of digests) {
             applyWrite(r, { agent_id: peerId, path: rel, digest, kind, now, peer: true, peer_session: assignment.session, generation: assignment.generation });

@@ -64,7 +64,7 @@ Agent(
    mcp__beads-village__init(team="oh-my-beads", leader=true)
    ```
 4. Create each approved bead verbatim with `mcp__beads-village__add(...)`, mapping proposal numbers in `deps` to the created bead IDs and preserving trailing `Risk:` and `Disposition:` lines.
-5. Verify the dependency graph has no cycles with `mcp__beads-village__graph()`.
+5. Verify the dependency graph has no cycles with `mcp__beads-village__graph(issue="<first-bead-id>", compact=true)` (required by beads-village unless `--all` is passed).
 6. Advance `session.json` to `phase_5_execution`:
    ```bash
    node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase phase_5_execution --session-id <id> --data '{"is_final_phase":true}'

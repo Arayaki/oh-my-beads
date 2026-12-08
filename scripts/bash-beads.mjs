@@ -102,6 +102,44 @@ const MAX_FILE_BYTES = 64 * 1024;
 // A heredoc whose command is not a shell or interpreter carries data (`cat > notes.md <<'EOF'`, a commit message).
 // #18: `at`, `batch`, `tmux`, `screen`, `ssh`, `su` and `parallel` also run their text as a command.
 const HEREDOC_CODE_RE = /\b(?:sh|bash|zsh|dash|ksh|ash|fish|eval|source|python[23]?|node|nodejs|deno|perl|ruby|php|lua|awk|gawk|xargs|env|at|batch|tmux|screen|ssh|su|parallel|crontab)\b|\|\s*\.\s*$/;
+const SHELL_HEREDOC_RE = /\b(?:sh|bash|zsh|dash|ksh|ash|fish|eval|source|xargs|env|at|batch|tmux|screen|ssh|su|parallel|crontab)\b|\|\s*\.\s*$/;
+const INTERP_HEREDOC_RE = /\b(?:python[23]?|node|nodejs|deno|perl|ruby|php|lua|awk|gawk)\b/;
+
+/** Remove data heredocs and extract non-shell interpreter heredocs (python3/node/ruby...) so they are not tokenized as shell syntax. */
+function splitHeredocs(src, interpBodies, { keepData = false } = {}) {
+  if (!src.includes("<<")) return src;
+  const lines = src.split("\n");
+  const ends = new Map();
+  for (let j = 0; j < lines.length; j++) {
+    const w = lines[j].trim();
+    if (/^[A-Za-z_]\w*$/.test(w)) (ends.get(w) ?? ends.set(w, []).get(w)).push(j);
+  }
+  const nextEnd = (name, from, dash) => {
+    const idx = ends.get(name);
+    if (!idx) return -1;
+    let lo = 0, hi = idx.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (idx[mid] < from) lo = mid + 1; else hi = mid; }
+    for (; lo < idx.length; lo++) if (dash || lines[idx[lo]] === name) return idx[lo];
+    return -1;
+  };
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i]);
+    if (!lines[i].includes("<<")) continue;
+    const m = /<<(-?)\s*(['"]?)([A-Za-z_]\w*)\2/.exec(lines[i].replace(/<<</g, "   "));
+    if (!m || SHELL_HEREDOC_RE.test(lines[i])) continue;
+    const isInterp = INTERP_HEREDOC_RE.test(lines[i]);
+    if (keepData && !isInterp) continue;
+    const j = nextEnd(m[3], i + 1, m[1] === "-");
+    if (j >= 0) {
+      if (isInterp) {
+        interpBodies.push({ body: lines.slice(i + 1, j).join("\n"), unquoted: !m[2] });
+      }
+      i = j;
+    }
+  }
+  return out.join("\n");
+}
 
 /** Remove the body and delimiter line of data heredocs, so words in a note or a message are not read as commands. */
 function dropHeredocData(src) {
@@ -273,7 +311,7 @@ export function tokenize(src, inners = []) {
     }
     // P2-3 (R5): `bash<f`, `at now<>f`, `crontab<f` are `bash <f` ...: break the word before an unquoted `<` that is not `<<` or `<(` (a digit run stays: `0<f`).
     if (c === "<" && src[i + 1] === "<" && src[i + 2] === "<") { pushTok(); seg.push("<<<"); i += 3; continue; } // `sh<<<'br close b1'` is `sh <<< 'br close b1'`
-    if (c === "<" && has && src[i + 1] !== "(" && src[i + 1] !== "<" && !/^\d+$/.test(tok)) pushTok();
+    if (c === "<" && has && tok !== "<" && src[i + 1] !== "(" && src[i + 1] !== "<" && !/^\d+$/.test(tok)) pushTok();
     if (c === " " || c === "\t") { pushTok(); i++; continue; }
     if (c === "\n" || c === ";" || c === "&" || c === "|" || c === "(" || c === ")" || c === "{" || c === "}") { pushSeg(); i++; continue; }
     tok += c; has = true; i++;
@@ -324,10 +362,19 @@ function subcommandAfter(toks, i) {
  * Loose scan of inline code or a whole command text: `br`/`bd` followed (after flags and quotes) by a word.
  * RR2-01: the flag is `-[\w-]+`, not `-{1,2}[\w-]+`; the two ways to match `--aa` made a failed match cost 2^n.
  */
-function looseScan(text, out, depth) {
+const CODE_NON_SUBS = new Set([
+  "else", "elif", "if", "in", "is", "not", "and", "or", "for", "while", "as", "with", "from",
+  "then", "do", "of", "to", "by", "end", "elsif", "unless", "until", "when", "return", "pass", "break", "continue",
+]);
+
+function looseScan(text, out, depth, opts = {}) {
   const re = /(?:^|[^\w./-])(?:[\w./-]*\/)?(br|bd)(?=[^\w-]|$)((?:[\s'",\[\]]+-[\w-]+)*)[\s'",\[\]]+([A-Za-z][\w-]*)/g;
-  for (const m of text.matchAll(re)) out.push({ cli: m[1], sub: m[3].toLowerCase(), rest: [], loose: true });
-  if (depth < 4) for (const inner of substitutions(text)) looseScan(inner, out, depth + 1);
+  for (const m of text.matchAll(re)) {
+    const sub = m[3].toLowerCase();
+    if (opts.isCode && !m[2] && !/['",\[\]]/.test(m[0]) && CODE_NON_SUBS.has(sub)) continue;
+    out.push({ cli: m[1], sub, rest: [], loose: true });
+  }
+  if (depth < 4) for (const inner of substitutions(text)) looseScan(inner, out, depth + 1, opts);
 }
 
 /** RR2-05: scan a script file a segment runs: a regular file of 64 KB or less, at most MAX_FILES per command. */
@@ -346,7 +393,7 @@ function scanFile(path, out, depth, ctx, shellSyntax = true) {
   ctx.reads++;
   // Source of an interpreter (node, python ...) is not shell syntax: parsing it as shell reads `beads_village ls` or `a*b update` as calls.
   if (shellSyntax) scan(text, out, depth + 1, ctx);
-  looseScan(text, out, depth + 1);
+  looseScan(text, out, depth + 1, { isCode: !shellSyntax });
 }
 
 // #18: programs that hand a quoted argument to a shell (`npm test -- --grep 'br close'` only passes text, so it is not here).
@@ -944,7 +991,7 @@ function scanSegment(toks, out, depth, ctx) {
       for (const x of nonFlag) {
         if (x.charCodeAt(0) === 60 && x !== "<<<") continue; // `<file`, `<>file`: a redirect operand, not command text (its file is read below); 1.7 M of them made a 5 MB command slow
         if (shell) scan(x, out, depth + 1, ctx);
-        else looseScan(x, out, depth + 1);
+        else looseScan(x, out, depth + 1, { isCode: true });
         // RR2-03: command text built by a substitution (`sh -c "$(echo br close b1)"`) is only visible whole.
         if (shell && /\$\(|`|<\(|\$\{/.test(x)) ctx.full = true;
       }
@@ -1027,7 +1074,8 @@ function scanSegment(toks, out, depth, ctx) {
 function scan(src, out, depth, ctx) {
   if (typeof src !== "string" || !src) return;
   if (depth > MAX_DEPTH) { ctx.full = true; return; } // too deep to parse: fall back to the whole-text scan
-  src = dropHeredocData(src);
+  const interpBodies = [];
+  src = splitHeredocs(src, interpBodies);
   const inners = [];
   for (const seg of tokenize(src, inners)) scanSegment(seg, out, depth, ctx);
   const seen = new Set();
@@ -1040,6 +1088,16 @@ function scan(src, out, depth, ctx) {
     if (seen.has(inner)) continue;
     seen.add(inner);
     scan(inner, out, depth + 1, ctx);
+  }
+  for (const { body, unquoted } of interpBodies) {
+    looseScan(body, out, depth + 1, { isCode: true });
+    if (unquoted) {
+      for (const inner of substitutions(body)) {
+        if (seen.has(inner)) continue;
+        seen.add(inner);
+        scan(inner, out, depth + 1, ctx);
+      }
+    }
   }
 }
 
@@ -1060,7 +1118,12 @@ export function beadCliCalls(command, opts = {}) {
     if (ctx.envDoubt && ctx.sawGit) out.push({ cli: "git", sub: "config-doubt", rest: [], doubt: true, key: ctx.badKey });
     // G4 N4: a shell read stdin and a group around it redirects a file into it: read that file like `sh < f`.
     if (ctx.bareShell && ctx.stdinFiles) for (const f of ctx.stdinFiles) scanFile(f, out, 0, ctx);
-    if (ctx.full || (ctx.runsFile && WRITES_FILE_RE.test(text))) looseScan(text, out, 0);
+    if (ctx.full || (ctx.runsFile && WRITES_FILE_RE.test(text))) {
+      const interpBodies = [];
+      const stripped = splitHeredocs(text, interpBodies, { keepData: true });
+      looseScan(stripped, out, 0);
+      for (const { body } of interpBodies) looseScan(body, out, 0, { isCode: true });
+    }
   } catch {
     try { looseScan(text, out, 0); } catch { /* the caller denies or allows on its own rule */ }
   }
@@ -1115,15 +1178,30 @@ function globMatches(pat, str) {
   return pi === t.length;
 }
 
-/** Could the word name `.beads` once the shell expands it? (a `$VAR` or `$(...)` at the start of a path, or a glob that matches `.beads`) */
+/**
+ * True when a single path component of `w` starts with a literal `.` and could
+ * expand (via glob or `$`/`\``) to `.beads` — e.g. `.bea*`, `.b?ads`, `.$D`, `.be$X`, `./.$D`.
+ * Avoids false positives on `$D/word/document.xml` or `$R/foo.docx` where `.` is only an
+ * extension in another component and `.beads` is never mentioned anywhere in the command.
+ */
+function dotComponentCouldBeBeads(w) {
+  for (const c of w.split("/")) {
+    if (!c.startsWith(".")) continue;
+    if (/[*?[]/.test(c) && globMatches(c, ".beads")) return true;
+    const di = c.search(/[$`]/);
+    if (di >= 0 && ".beads".startsWith(c.slice(0, di))) return true;
+  }
+  return false;
+}
+
+/** Could the word name `.beads` once the shell expands it? (a `$VAR` or `$(...)` at the start of a path, or a dot-component that could expand to `.beads`) */
 function doubtful(w) {
   const i = w.search(/[$`]/);
   if (i >= 0) {
     const pre = w.slice(0, i);
     if (pre === "" || /^(?:\.{1,2}\/)+$/.test(pre) || (!/^[/~]/.test(pre) && pre.endsWith("/"))) return true;
   }
-  // `*` does not match a leading dot, so only a component that starts with a literal dot can expand to `.beads`
-  return w.split("/").some((c) => c.startsWith(".") && /[*?[]/.test(c) && globMatches(c, ".beads"));
+  return dotComponentCouldBeBeads(w);
 }
 
 // Every operand is written (or removed, or aliased).
@@ -1289,7 +1367,7 @@ function mentionsBeads(text, depth = 0) {
   if (!/[.\\]|beads/i.test(text)) return false;
   if (depth > 6) return true;
   const probe = [];
-  if (shellWords(text, probe).some((s) => s.words.some((x) => BEADS_RE.test(x.w) || (x.w.includes(".") && doubtful(x.w))))) return true;
+  if (shellWords(text, probe).some((s) => s.words.some((x) => BEADS_RE.test(x.w) || dotComponentCouldBeBeads(x.w)))) return true;
   return probe.some((inner) => mentionsBeads(inner, depth + 1));
 }
 

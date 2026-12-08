@@ -563,4 +563,44 @@ test("AUD-12: http.sslVerify=false denied (matches AGENTS.md); 5 false positives
   assert(denyText(pre("Bash", { command: multiHeredoc }, WORKER)) === "", "Worker hook allows unrelated heredoc after .beads read");
 });
 
+test("session-audit: BEAD-AUTHORITY avoids false positives on /tmp $VAR paths and Python heredocs while blocking adversarial variants", () => {
+  slpReset();
+  const allowed = [
+    "R=/p/research; W=/tmp/ade-v5-work; rm -rf $W/new; unzip -q -o $R/exports/doc.docx -d $W/new",
+    "d=$(mktemp -d /tmp/rv2c.XXXXXX); unzip -q /p/doc.docx -d $d; f=$d/word/document.xml; grep -o x $f",
+    "D=$(mktemp -d /tmp/ade-v5-unzip.XXXXXX) && unzip -q /p/doc.docx -d \"$D\"; cat > /tmp/ade-v5-count.py <<'EOF'\nimport sys\nEOF",
+    "cd /tmp/amb && python3 -I - <<'EOF'\nbr=any(True for _ in [1])\nprint(f\"{' PGBRK' if br else ''}\")\nEOF",
+    "python3 -I - /tmp/doc.xml <<'EOF'\nfl=('PGBRK ' if br else '')\nEOF",
+    "python3 -c \"for br in rows: print(br if br else '')\"",
+  ];
+  for (const cmd of allowed) {
+    assert(!bbMod.beadsWriteTarget(cmd), `beadsWriteTarget false: ${cmd}`);
+    assert(!denied(cmd), `beadCliCalls allowed: ${cmd}`);
+    for (const who of [WORKER, SEAT("architect"), SEAT("verifier")]) {
+      assert(denyText(pre("Bash", { command: cmd }, who)) === "", `hook allowed (${who.agent_type}): ${cmd}`);
+    }
+  }
+  const deniedWrite = [
+    "rm -rf .$D",
+    "rm -rf ./.$D",
+    "echo x > .be$X/f",
+    "rm -rf .bea*",
+    "rm -rf .b?ads",
+    "echo x > .$(echo beads)/f",
+    "python3 <<'EOF'\nopen('.beads/issues.jsonl', 'w').write('')\nEOF",
+  ];
+  for (const cmd of deniedWrite) {
+    assert(bbMod.beadsWriteTarget(cmd), `beadsWriteTarget true: ${cmd}`);
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)).includes("BEAD-AUTHORITY"), `Worker hook denied: ${cmd}`);
+  }
+  const deniedCli = [
+    "python3 <<'EOF'\nimport subprocess; subprocess.run(['br', 'close', 'b1'])\nEOF",
+    "python3 <<EOF\nprint(\"$(br close b1)\")\nEOF",
+  ];
+  for (const cmd of deniedCli) {
+    assert(denied(cmd), `beadCliCalls denied: ${cmd}`);
+    assert(denyText(pre("Bash", { command: cmd }, WORKER)).includes("BEAD-AUTHORITY"), `Worker hook denied: ${cmd}`);
+  }
+});
+
 finish();

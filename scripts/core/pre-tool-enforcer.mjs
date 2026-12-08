@@ -57,7 +57,7 @@ const isThenable = (v) => !!v && typeof v.then === "function";
 // --- State effects ---
 // The evaluator is read-only in the protected (strict) mode: a write the CC hook makes while it decides is recorded as an
 // effect instead, and the root applies the effects only after an `allow` that is still inside its deadline.
-const EFFECT_KINDS = new Set(["health-fact", "review-round-mismatch", "review-seat-spawn"]);
+const EFFECT_KINDS = new Set(["health-fact", "review-round-mismatch", "review-seat-spawn", "agent-spawn"]);
 
 function performEffect(effect, host) {
   if (effect.kind === "health-fact") {
@@ -67,19 +67,27 @@ function performEffect(effect, host) {
       r.facts = r.facts || [];
       r.facts.push({ fact: "round-mismatch", detail: `prompt ${effect.round}, plan ${r.round}`, at: effect.at });
     }, hostArg(host));
-  } else if (effect.kind === "review-seat-spawn") {
+  } else if (effect.kind === "review-seat-spawn" || effect.kind === "agent-spawn") {
     const trackingFile = join(effect.stateDir, "subagent-tracking.json");
     withLock(join(effect.stateDir, "subagent-tracking.lock"), () => {
       const tracking = readJson(trackingFile) || { agents: [] };
       if (!Array.isArray(tracking.agents)) tracking.agents = [];
       if (!Array.isArray(tracking.pending_spawns)) tracking.pending_spawns = [];
-      tracking.pending_spawns.push({
-        role: effect.role,
-        bead: effect.bead ?? null,
-        round: effect.round ?? null,
-        mode: effect.mode ?? null,
-        at: effect.at,
-      });
+      const item = effect.kind === "review-seat-spawn"
+        ? {
+          role: effect.role,
+          bead: effect.bead ?? null,
+          round: effect.round ?? null,
+          mode: effect.mode ?? null,
+          ...(effect.model ? { model: effect.model } : {}),
+          at: effect.at,
+        }
+        : {
+          role: effect.role,
+          model: effect.model,
+          at: effect.at,
+        };
+      tracking.pending_spawns.push(item);
       if (tracking.pending_spawns.length > 50) tracking.pending_spawns = tracking.pending_spawns.slice(-50);
       writeJsonAtomic(trackingFile, tracking, hostArg(host));
     }, { now: host?.now, tries: 25, waitMs: 15 });
@@ -106,6 +114,10 @@ export function applyEffects(effects, host) {
         && (effect.bead === null || effect.bead === undefined || typeof effect.bead === "string")
         && (effect.round === null || effect.round === undefined || Number.isInteger(effect.round))
         && (effect.mode === null || effect.mode === undefined || typeof effect.mode === "string")
+        && (effect.model === null || effect.model === undefined || typeof effect.model === "string")
+        && typeof effect.at === "string")) continue;
+      if (effect.kind === "agent-spawn" && !(typeof effect.role === "string" && !!ROLE_RESTRICTIONS[effect.role]
+        && typeof effect.model === "string" && effect.model.trim() !== ""
         && typeof effect.at === "string")) continue;
       performEffect(effect, host);
       applied++;
@@ -704,6 +716,7 @@ function runGates(data, toolName, x) {
     if (seat === "supervisor") {
       return { type: "deny", reason: "SPAWN-RULE: Master never spawns the Supervisor" };
     }
+    const spawnModel = typeof input.model === "string" && input.model.trim() ? input.model.trim() : null;
     if (REVIEW_SEATS.has(seat)) {
       const prompt = typeof input.prompt === "string" ? input.prompt : "";
       const beadM = /^\s*BEAD:\s*(\S+)/m.exec(prompt);
@@ -729,7 +742,7 @@ function runGates(data, toolName, x) {
       if (round === 1 && AP1_RE.test(stripAcceptanceCriteria(prompt))) {
         return { type: "deny", reason: "REVIEW-SPAWN: brief violates AP-1" };
       }
-      // AUD-09: record pending seat binding so SubagentStart binds agent_id to (bead, round, mode).
+      // AUD-09: record pending seat binding so SubagentStart binds agent_id to (bead, round, mode, model).
       if (ctx.canWrite && S) {
         const boundBead = (!hasPhase && beadM) ? beadM[1] : null;
         const boundMode = modeRaw || (hasPhase ? "phase-review" : (boundBead ? "review" : "unknown"));
@@ -740,9 +753,18 @@ function runGates(data, toolName, x) {
           bead: boundBead,
           round,
           mode: boundMode,
+          ...(spawnModel ? { model: spawnModel } : {}),
           at: new Date(host.now()).toISOString(),
         });
       }
+    } else if (ctx.canWrite && S && spawnModel) {
+      x.record({
+        kind: "agent-spawn",
+        stateDir: S,
+        role: seat,
+        model: spawnModel,
+        at: new Date(host.now()).toISOString(),
+      });
     }
     return null;
   }
@@ -1078,6 +1100,22 @@ export function handle(input, host, options = {}) {
 
     // No role detected: the plain main thread (Master, #4) or an unknown agent type
     if (!role) {
+      if (toolName === "Agent" && !data.agent_id) {
+        const inp = data.tool_input || {};
+        const spawnModel = typeof inp.model === "string" && inp.model.trim() ? inp.model.trim() : null;
+        const seat = stripAgentPrefix(inp.subagent_type);
+        if (spawnModel && seat && ROLE_RESTRICTIONS[seat]) {
+          try {
+            const { stateDir, canWrite } = x.loc();
+            if (canWrite && stateDir) {
+              const session = readJson(join(stateDir, "session.json"));
+              if (session?.active && session.mode === "mr.fast") {
+                x.record({ kind: "agent-spawn", stateDir, role: seat, model: spawnModel, at: new Date(host.now()).toISOString() });
+              }
+            }
+          } catch { /* telemetry only */ }
+        }
+      }
       let scope = null;
       try { scope = masterScopeCheck(data, toolName, x); } catch (err) {
         if (strict) throw err;

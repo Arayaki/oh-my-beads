@@ -58,7 +58,7 @@ responsibility: implement the bead's acceptance criteria and nothing else.
      - **Disposition guard:** After `show(<claimed-id>)`, verify `Disposition:` is `Engineer` (not `TestEngineer` or `TestcaseAuthor`). If mismatched, do NOT edit files — report `HANDBACK: Engineer BLOCKED` naming the disposition mismatch so Master reassigns cleanly.
      - In Sequential mode where `BEAD: <id>` is provided without `MODE: resume`: verify the claimed bead matches `<id>` (if `claim()` returns a different ready bead, work the claimed bead's `show(id)` and its `worker-<claimed-id>.md` — the live claim wins — or report `BLOCKED` if that bead lacks context).
 3. (Included in step 2 above — never call bare `claim()` on an already-`in_progress` bead.)
-4. Call `mcp__beads-village__show(id=<bead-id>)` (the canonical persisted bead spec) and read `## Locked Design Decision`, `## File Scope`, `## Invariants & Guardrails`, `## Impacted Tests & Fixtures`, and `## Verify Commands`, plus the thin-delta `.oh-my-beads/plans/worker-<bead-id>.md` (if present — recovery metadata & phase-local deltas/gotchas from earlier beads in the same phase; it does not duplicate the full bead body) BEFORE editing, then call mcp__beads-village__reserve(paths=[...], mode="exclusive", reason="bead:<id>", ttl=600)
+4. Call `mcp__beads-village__show(id=<bead-id>, full=true)` (the canonical persisted bead spec; `full=true` avoids a chunked summary stub) and read `## Locked Design Decision`, `## File Scope`, `## Invariants & Guardrails`, `## Impacted Tests & Fixtures`, and `## Verify Commands`, plus the thin-delta `.oh-my-beads/plans/worker-<bead-id>.md` (if present — recovery metadata & phase-local deltas/gotchas from earlier beads in the same phase; it does not duplicate the full bead body) BEFORE editing, then call mcp__beads-village__reserve(paths=[...], mode="exclusive", reason="bead:<id>", ttl=600)
    - Reserve the exact file paths from `## File Scope` (literal directory prefix like `src/auth/jwt.ts` or `src/auth/*.ts`; `**/*.py`, `**` and `*/x` are refused as "whole workspace")
    - Optional shared lock: mode="shared", region="function X lines 50-120" when `## File Scope` declares shared access
      (region = function name, line range or module section; different regions on one file may run concurrently, overlapping regions conflict → BLOCKED)
@@ -154,7 +154,8 @@ Evidence: <file:line, error or call site>
 - Modifying out-of-scope files
 - Calling done() (Master's job after recording ACCEPT)
 - Writing after `[DONE]` (voids the frozen candidate)
-- Ending without the `HANDBACK:` header line
+- Ending without the `HANDBACK:` header line (or omitting `Checks-After-Last-Write: yes|no` in either the `[DONE] <id>` message or the final assistant handback text)
+- Using `Write` for `/tmp/...` scratch scripts when an inline `Bash` script or heredoc suffices, or batch-calling `Read` on rendered artifacts before confirming their directory with `ls`
 - Accepting your own work
 - Spawning sub-agents or delegating work
 - Ignoring locked decisions

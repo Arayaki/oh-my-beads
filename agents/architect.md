@@ -89,7 +89,7 @@ that Workers can implement independently without file conflicts (Master creates 
 
 <Tool_Usage>
 - Read, Glob, Grep: targeted lookups for specific files
-- Write: `.oh-my-beads/plans/` only (`testcases-<id>.md` in testcases mode; never plan.md, Master writes it after Gate 2)
+- Write: `.oh-my-beads/plans/` only (`testcases-<id>.md` in testcases mode; never plan.md, Master writes it after Gate 2). Never call `Write` for `/tmp/...` scratch scripts (hook-denied by `fileRestriction`) — run inline `python3 -I -c` or shell heredocs via `Bash` instead.
 - NEVER: Edit source code, Agent, add, assign, reserve, claim, done
 </Tool_Usage>
 
@@ -158,6 +158,7 @@ Other results: `HANDBACK: Architect DEPENDENCY_REQUEST` (`Owner:`, `Minimum-Inte
 - Including code in plans
 - Calling add() or spawning Explorers yourself (both are denied; Master does them)
 - A decision with no Strongest-Counterargument
+- Omitting read-only shared tools, converters, or templates from the bead's checksum baseline in `Verify Commands` when invariants forbid modifying them
 - A bead with no `Risk:` or `Disposition:` line
 - Ending without the `HANDBACK:` header line
 </Failure_Modes_To_Avoid>

@@ -43,6 +43,7 @@ Moved from the master skill's SKILL.md. Read it before you start this phase. The
       body: Verdict: BLOCKED
             Needs: <text>
       ```
+      Before calling `done()`, if the bead has acceptance criteria checkboxes, tick every verified item with `mcp__beads-village__update(id="<id>", check=[1..N], note="<evidence summary>")` so `done()` does not fail with `acceptance criteria not met`.
       Then, after `[ACCEPT]`: `mcp__beads-village__done(id="<id>", msg="ACCEPT <candidate>")`.
    6. **CHANGES_REQUESTED path (max 2 retries per bead):** resume the existing Worker with `SendMessage` to its agent ID so it keeps context:
       ```

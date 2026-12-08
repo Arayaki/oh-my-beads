@@ -255,6 +255,58 @@ test("AUD-25 #3a: Pi AP-7 fires for worker even when data.agent_type is unset", 
   }
 });
 
+test("session-audit: Pi worker Write to OS /tmp scratch path (outside project and OMB_HOME) does not flag AP-7", async () => {
+  const ws = makeWorkspace();
+  try {
+    const reviewsDir = join(ws.stateDir, "reviews");
+    mkdirSync(reviewsDir, { recursive: true });
+    writeFileSync(join(ws.stateDir, "subagent-tracking.json"), JSON.stringify({
+      agents: [{
+        id: "peer-w",
+        role: "worker",
+        status: "running",
+        workflow: { peer_id: "peer-w", generation: 1, local_session_id: "sess-w" },
+      }],
+    }));
+    writeFileSync(join(reviewsDir, "bd-scratch.json"), JSON.stringify({
+      bead: "bd-scratch",
+      status: "open",
+      round: 1,
+      reservations: [{ agent_id: "peer-w", paths: ["src/mine.js"], mode: "exclusive" }],
+      writes: [],
+      seats_planned: [],
+      seats_returned: {},
+      receipts: [],
+      facts: [],
+      ap: [],
+      ignored: [],
+    }));
+
+    const scratchPath = join(tmpdir(), `omb-pi-scratch-${process.pid}`, "norm.py");
+    await postHandle({
+      tool_name: "Write",
+      tool_input: { file_path: scratchPath, content: "print(1)" },
+      tool_response: { ok: true },
+      workflow: {
+        projectRoot: ws.project,
+        workflowId: WF_ID,
+        role: "worker",
+        peerId: "peer-w",
+        runId: "run-w",
+        localSessionId: "sess-w",
+        generation: 1,
+      },
+    }, ws.host);
+
+    const rec = readJson(join(reviewsDir, "bd-scratch.json"));
+    assert.ok(!rec.ap.includes("AP-7"), "AP-7 must not fire for /tmp scratch write");
+    assert.ok(!rec.facts.some((f) => f.fact === "out-of-scope-write"), "out-of-scope-write must not fire for /tmp scratch write");
+    assert.equal(rec.writes.length, 0, "scratch write not recorded in writes");
+  } finally {
+    ws.cleanup();
+  }
+});
+
 test("AUD-25 #3b: permitDrift() rejects empty {} permit and missing required permit fields", async () => {
   const ws = makeWorkspace();
   try {

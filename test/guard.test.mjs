@@ -9,6 +9,7 @@
  */
 
 import { execFileSync } from "child_process";
+import { tmpdir } from "os";
 import { join, dirname } from "path";
 import { createHash } from "crypto";
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync, utimesSync } from "fs";
@@ -2278,6 +2279,34 @@ test("V3-04: CC subagent-stop records verifier (MODE: batch) into hook-health.js
       && typeof health.batch_verifiers["2"].ts === "string",
     JSON.stringify(health.batch_verifiers["2"]),
   );
+});
+
+test("session-audit: Worker Write to OS /tmp scratch path is exempt from AP-7/out-of-scope-write while repo-internal and non-tmp external writes stay flagged", () => {
+  slpReset();
+  doReserve("bd-tmp", ["src/mine.txt"]);
+  const scratchPath = join(tmpdir(), `omb-scratch-${process.pid}`, "norm.py");
+  post("Write", { file_path: scratchPath, content: "print(1)\n" }, WORKER);
+  const r1 = rec("bd-tmp");
+  assert(!(r1.ap || []).includes("AP-7"), `no AP-7 for /tmp scratch write: ${JSON.stringify(r1.ap)}`);
+  assert(!(r1.facts || []).some((f) => f.fact === "out-of-scope-write"), `no out-of-scope-write for /tmp scratch write: ${JSON.stringify(r1.facts)}`);
+  assert((r1.writes || []).length === 0, `scratch write not logged in writes: ${JSON.stringify(r1.writes)}`);
+
+  // Repo-internal out-of-scope write is still flagged
+  doWrite("src/other.txt", "x\n");
+  const r2 = rec("bd-tmp");
+  assert((r2.ap || []).includes("AP-7") && (r2.facts || []).some((f) => f.fact === "out-of-scope-write"), JSON.stringify(r2));
+});
+
+test("session-audit: PreToolUse:Agent records spawned model for architect so SubagentStart keeps sonnet instead of fallback opus", () => {
+  slpReset();
+  assert(
+    denyText(pre("Agent", { subagent_type: "oh-my-beads:architect", model: "sonnet", prompt: "DISPOSITION: Architect\nMODE: lite" })) === "",
+    "architect spawn allowed",
+  );
+  runScript("subagent-tracker.mjs", { cwd: TEMP_DIR, agent_id: "arch-lite-1", agent_type: "oh-my-beads:architect" });
+  const tracking = JSON.parse(readFileSync(join(STATE_DIR, "subagent-tracking.json"), "utf8"));
+  const entry = tracking.agents.find((a) => a.id === "arch-lite-1");
+  assert(entry && entry.model === "sonnet", `expected sonnet from pending_spawns, got ${JSON.stringify(entry)}`);
 });
 
 finish();

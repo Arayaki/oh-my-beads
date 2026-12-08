@@ -520,3 +520,20 @@ test("OPT-08: subagent-tracker records model from input.model or getModelForRole
   const tracking2 = readJsonFile(join(stateDirFor(ws2, host2), "subagent-tracking.json"));
   assert.equal(tracking2.agents[0].model, "sonnet", "economy profile resolves architect to sonnet via host");
 });
+
+test("session-audit: subagent-tracker consumes pending_spawns model for non-review roles like architect", async () => {
+  const ws = workspace();
+  const t0 = 1_700_000_000_000;
+  const host = hostFor(ws, { now: () => t0 });
+  const sDir = stateDirFor(ws, host);
+  mkdirSync(sDir, { recursive: true });
+  writeFileSync(join(sDir, "subagent-tracking.json"), JSON.stringify({
+    agents: [],
+    pending_spawns: [{ role: "architect", model: "sonnet", at: new Date(t0).toISOString() }],
+  }));
+
+  await trackSubagent({ cwd: ws.project, agent_id: "arch-lite", agent_type: "oh-my-beads:architect" }, host);
+  const tracking = readJsonFile(join(sDir, "subagent-tracking.json"));
+  assert.equal(tracking.agents[0].model, "sonnet", "architect inherits spawned model from pending_spawns");
+  assert.equal(tracking.pending_spawns, undefined, "consumed pending_spawns cleaned up");
+});

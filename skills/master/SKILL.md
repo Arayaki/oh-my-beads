@@ -74,7 +74,7 @@ Hooks own the session state directory. Master NEVER uses Write/Edit on files und
 node "${CLAUDE_PLUGIN_ROOT}/scripts/state-tools/state-bridge.cjs" write --phase <phase> --session-id <id> --data '<json>'
 ```
 `<id>` comes from the line `OMB-STATE: session_id=<id> dir=<S>` in the session-start context. Wherever this skill says
-"update session.json", run that command. Master writes files only under `<cwd>/.oh-my-beads/`.
+"update session.json", run that command. Run `state-bridge.cjs` from the project root (or pass `--cwd <project-root>`) so a prior `cd` into a subdirectory never hashes a second project state dir. Master writes files only under `<cwd>/.oh-my-beads/`.
 </State_Writes>
 
 <Spawn_Table>
@@ -106,7 +106,7 @@ Cross-skill files: a Peer's agent or skill file may name a file of another skill
 `LEARNINGS-PROTOCOL: ${CLAUDE_SKILL_DIR}/../compounding/references/learnings-retrieval-protocol.md` in the Phase 1 `scout` (Exploration Mode) and Phase 2 `architect` prompts.
 
 Every Peer ends with `HANDBACK: <Disposition> <RESULT>` followed by its fields. Peers may also return
-`REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED`; Master answers each (spawn the research, fix the premise, decide).
+`REOPEN_REQUEST`, `DEPENDENCY_REQUEST` or `BLOCKED`; Master answers each (spawn the research, fix the premise, decide). For ad-hoc codebase or external research (including `WebSearch`/`WebFetch`), spawn `oh-my-beads:explorer` (`MODE: research`, `sonnet` for deep investigation or `haiku` for quick map) rather than built-in `general-purpose`.
 </Spawn_Table>
 
 <Gates>

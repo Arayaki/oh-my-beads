@@ -11,7 +11,7 @@
 import { execFileSync, spawnSync } from "child_process";
 import { join, dirname } from "path";
 import { createHash } from "crypto";
-import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync, utimesSync } from "fs";
+import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync, utimesSync, chmodSync } from "fs";
 import {
   __dirname, SCRIPTS_DIR, TEMP_DIR, OMB_HOME, PROJECT_HASH, STATE_DIR, HANDOFFS_DIR,
   setup, resetState, writeState, readState, runScript, runStateBridge,
@@ -845,6 +845,20 @@ test("V3-04 #5: R0-only round with no batch_verifiers stays clean: true (0 P1s)"
     }],
   });
   assert(res.clean === true && res.p1Count === 0 && res.findings.length === 0, JSON.stringify(res));
+});
+
+test("session-audit: supervisor runWrapper appends redacted log hint on early exit/timeout failure", () => {
+  slpReset(GATE_CFG());
+  const badBin = join(TEMP_DIR, "claude-bad-model");
+  writeFileSync(badBin, '#!/usr/bin/env node\nif (process.argv[2] === "auth") process.exit(0);\nconsole.error("[claude-code:unrecognized_model] {\\"model\\":\\"deepseek-v4.1-flash\\",\\"key\\":\\"sk-ant-api03-secret1234567890abcdef\\"}");\nprocess.exit(1);\n');
+  chmodSync(badBin, 0o755);
+  writeFileSync(join(OMB_HOME, "config.json"), JSON.stringify({ supervisor: { at: ["gate"], bin: badBin, timeoutSec: 15 } }));
+  ask("GATE 1\nq");
+  assert(waitFor(() => runStatus(1) === "FAILED", 5000), `FAILED, got ${runStatus(1)}`);
+  const reason = supJson().runs[0].reason || "";
+  assert(/child exited early/.test(reason), `base reason preserved: ${reason}`);
+  assert(reason.includes("(log:") && reason.includes("unrecognized_model"), `log hint appended: ${reason}`);
+  assert(!reason.includes("sk-ant-api03-secret1234567890abcdef"), `secret redacted: ${reason}`);
 });
 
 finish();

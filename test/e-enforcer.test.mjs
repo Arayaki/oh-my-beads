@@ -7,10 +7,11 @@
  * Usage: node test/e-enforcer.test.mjs
  */
 
-import { mkdirSync, symlinkSync } from "fs";
+import { mkdirSync, symlinkSync, existsSync } from "fs";
+import { execFileSync } from "child_process";
 import { join } from "path";
 import {
-  setup, test, assert, assertContains, finish, TEMP_DIR, OMB_HOME,
+  setup, test, assert, assertContains, finish, TEMP_DIR, OMB_HOME, SCRIPTS_DIR,
   resetState, writeState, runStateBridge, runScript, parseOutput, slpReset, readState,
   SLP_SESSION, WORKER, SEAT, MASTER, pre, denyText, warnText,
 } from "./helpers.mjs";
@@ -167,6 +168,44 @@ test("F4: no `ignored` key when nothing was dropped, and none with --allow-mode"
   writeState({ active: true, mode: "mr.beads", current_phase: "p" });
   assert(!("ignored" in runStateBridge(["write", "--data", '{"feature_slug":"f"}'])), "nothing dropped");
   assert(!("ignored" in runStateBridge(["write", "--allow-mode", "--data", '{"mode":"mr.fast"}'])), "allow-mode");
+});
+
+test("session-audit: keyword-detector ignores <task-notification> and <system-reminder> envelopes without mutating session.json", () => {
+  resetState();
+  writeState({ active: true, mode: "mr.fast", current_phase: "fast_turbo", feature_slug: "keep-me" });
+  const notif = '<task-notification>\n<task-id>a7fb</task-id>\n<status>completed</status>\n<summary>Agent "Mr.Fast turbo executor" finished</summary>\n</task-notification>';
+  const out1 = parseOutput(runScript("keyword-detector.mjs", { prompt: notif }).output)?.hookSpecificOutput?.additionalContext || "";
+  assert(out1 === "", `task-notification with Mr.Fast ignored, got: ${out1}`);
+  const st1 = readState();
+  assert(st1 && st1.feature_slug === "keep-me" && st1.current_phase === "fast_turbo", `session preserved: ${JSON.stringify(st1)}`);
+
+  const cancelNotif = '<task-notification>\n<summary>Agent ran cancel omb test</summary>\n</task-notification>';
+  const out2 = parseOutput(runScript("keyword-detector.mjs", { prompt: cancelNotif }).output)?.hookSpecificOutput?.additionalContext || "";
+  assert(out2 === "", `task-notification with cancel omb ignored, got: ${out2}`);
+  assert(readState()?.active === true, "active session not cancelled by task-notification");
+
+  assert(kw("omb build auth\n<system-reminder>mr.fast</system-reminder>") === "beads", "real prompt routes ignoring system-reminder");
+});
+
+test("session-audit: state-bridge --cwd targets specified project root and subdir calls reuse ancestor session", () => {
+  const projRoot = join(TEMP_DIR, "sb-proj");
+  const subDir = join(projRoot, "research");
+  mkdirSync(subDir, { recursive: true });
+  const bridge = join(SCRIPTS_DIR, "state-tools", "state-bridge.cjs");
+  const env = { ...process.env, OMB_HOME };
+
+  const created = JSON.parse(execFileSync("node", [
+    bridge, "write", "--cwd", projRoot, "--phase", "phase_2_planning", "--active", "true",
+    "--allow-mode", "--session-id", "s-sub-1", "--data", '{"mode":"mr.beads"}',
+  ], { cwd: TEMP_DIR, env, encoding: "utf8" }));
+  assert(created.success === true && existsSync(created.path), "created via --cwd");
+
+  // Running from child subdirectory with same session-id reuses ancestor session dir instead of splitting hash
+  const updated = JSON.parse(execFileSync("node", [
+    bridge, "write", "--phase", "fast_turbo", "--active", "true",
+    "--allow-mode", "--session-id", "s-sub-1", "--data", '{"mode":"mr.fast"}',
+  ], { cwd: subDir, env, encoding: "utf8" }));
+  assert(updated.success === true && updated.path === created.path, `expected same path ${created.path}, got ${updated.path}`);
 });
 
 finish();

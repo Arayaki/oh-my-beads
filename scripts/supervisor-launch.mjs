@@ -38,7 +38,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { readJson, writeJsonAtomic, isRegularFile } from "./helpers.mjs";
 import { getSupervisorConfig, loadConfig, getModelForRole } from "./config.mjs";
 import { withLock, readAllReviews, readHealth } from "./review-state.mjs";
-import { redactJsonlContent } from "./redact.mjs";
+import { redactJsonlContent, redactString } from "./redact.mjs";
 import { readOnlySet } from "./readonly-set.mjs";
 import { auditFacts, renderDeterministicReport } from "./supervisor-audit.mjs";
 
@@ -751,6 +751,21 @@ function argValue(argv, flag) {
  * a host that passes `exit` is called too, otherwise the caller decides — the CLI block
  * below is the only place in this module that exits.
  */
+const LOG_HINT_RE = /unrecognized_model|no kiro-go|ECONNREFUSED|not logged in|authentication|model not found|Error:|ERR_|401|403/i;
+
+function extractLogHint(logPath) {
+  try {
+    const raw = readFileSync(logPath, "utf8").slice(0, 8192);
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || !LOG_HINT_RE.test(trimmed)) continue;
+      const clean = redactString(trimmed.replace(/\s+/g, " "));
+      return clean.length > 160 ? `${clean.slice(0, 157)}...` : clean;
+    }
+  } catch { /* unreadable or empty */ }
+  return "";
+}
+
 export function runWrapper(n, transcript, host = {}) {
   const env = envOf(host);
   const exit = exitOf(host);
@@ -784,7 +799,8 @@ export function runWrapper(n, transcript, host = {}) {
   // Re-check cancellation right before opening the log and spawning `claude -p`.
   if (isCancelled()) return done(0);
   mkdirSync(join(S, "supervisor"), { recursive: true });
-  const logFd = openSync(join(S, "supervisor", `${n}.log`), "a");
+  const logPath = join(S, "supervisor", `${n}.log`);
+  const logFd = openSync(logPath, "a");
   let finished = false;
   let timer = null;
   let timedOut = false;
@@ -793,6 +809,7 @@ export function runWrapper(n, transcript, host = {}) {
     if (finished) return;
     finished = true;
     clearTimeout(timer);
+    try { closeSync(logFd); } catch { /* ignore */ }
     if (!isCancelled()) {
       const cls = classifyReport(cwd, run.report, n);
       if (cls.status === "COMPLETE") {
@@ -809,12 +826,27 @@ export function runWrapper(n, transcript, host = {}) {
           host,
         });
       } else if (timedOut) {
-        finishRun(cwd, S, n, { token, status: "TIMEOUT", reason: `no complete report after ${cfg.timeoutSec}s`, slug, trigger: run.trigger, host });
+        const hint = extractLogHint(logPath);
+        finishRun(cwd, S, n, {
+          token,
+          status: "TIMEOUT",
+          reason: `no complete report after ${cfg.timeoutSec}s${hint ? ` (log: ${hint})` : ""}`,
+          slug,
+          trigger: run.trigger,
+          host,
+        });
       } else {
-        finishRun(cwd, S, n, { token, status: "FAILED", reason: `child exited early (code ${code}, signal ${signal})`, slug, trigger: run.trigger, host });
+        const hint = extractLogHint(logPath);
+        finishRun(cwd, S, n, {
+          token,
+          status: "FAILED",
+          reason: `child exited early (code ${code}, signal ${signal})${hint ? ` (log: ${hint})` : ""}`,
+          slug,
+          trigger: run.trigger,
+          host,
+        });
       }
     }
-    try { closeSync(logFd); } catch { /* ignore */ }
     done(0);
   };
 

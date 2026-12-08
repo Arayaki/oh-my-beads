@@ -8,11 +8,11 @@
  *   Legacy fallback → {cwd}/.oh-my-beads/state/ (read-only migration)
  *
  * Usage:
- *   node state-bridge.cjs read [--session-id ID]
- *   node state-bridge.cjs write --phase PHASE [--active true|false] [--session-id ID] [--data JSON]
- *   node state-bridge.cjs list
- *   node state-bridge.cjs clear [--session-id ID]
- *   node state-bridge.cjs status [--session-id ID]
+ *   node state-bridge.cjs read [--session-id ID] [--cwd DIR]
+ *   node state-bridge.cjs write --phase PHASE [--active true|false] [--session-id ID] [--cwd DIR] [--data JSON]
+ *   node state-bridge.cjs list [--cwd DIR]
+ *   node state-bridge.cjs clear [--session-id ID] [--cwd DIR]
+ *   node state-bridge.cjs status [--session-id ID] [--cwd DIR]
  *
  * All output is JSON to stdout.
  */
@@ -20,7 +20,7 @@
 "use strict";
 
 const { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdirSync, rmSync } = require("fs");
-const { join, dirname } = require("path");
+const { join, dirname, resolve } = require("path");
 const { createHash } = require("crypto");
 const { homedir } = require("os");
 const { readJson, writeJsonAtomic } = require("../helpers.cjs");
@@ -59,8 +59,27 @@ function parseArgs(argv) {
   return args;
 }
 
-function getProjectRoot() {
-  return process.cwd();
+function getProjectRoot(args, sessionId) {
+  if (args && typeof args.cwd === "string" && args.cwd.trim()) {
+    return resolve(args.cwd.trim());
+  }
+  const cwd = process.cwd();
+  if (sessionId && sessionId !== "legacy" && sessionId !== "root") {
+    if (!existsSync(join(getProjectStateRoot(cwd), "sessions", sessionId, "session.json"))) {
+      const home = homedir();
+      let dir = dirname(cwd);
+      for (let hops = 0; hops < 8; hops++) {
+        if (!dir || dir === home) break;
+        if (existsSync(join(getProjectStateRoot(dir), "sessions", sessionId, "session.json"))) {
+          return dir;
+        }
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+  }
+  return cwd;
 }
 
 function getSessionDir(projectRoot, sessionId) {
@@ -102,9 +121,9 @@ function resolvePath(cwd, projectRoot, sessionId, filename) {
 // --- Commands ---
 
 function cmdRead(args) {
-  const cwd = getProjectRoot();
-  const projectRoot = getProjectStateRoot(cwd);
   const sessionId = args["session-id"] || process.env.CLAUDE_SESSION_ID || null;
+  const cwd = getProjectRoot(args, sessionId);
+  const projectRoot = getProjectStateRoot(cwd);
   const path = resolvePath(cwd, projectRoot, sessionId, "session.json");
   const data = readJson(path);
   process.stdout.write(JSON.stringify({
@@ -116,9 +135,9 @@ function cmdRead(args) {
 }
 
 function cmdWrite(args) {
-  const cwd = getProjectRoot();
-  const projectRoot = getProjectStateRoot(cwd);
   const sessionId = args["session-id"] || process.env.CLAUDE_SESSION_ID || null;
+  const cwd = getProjectRoot(args, sessionId);
+  const projectRoot = getProjectStateRoot(cwd);
   const sessionDir = getSessionDir(projectRoot, sessionId);
   const path = join(sessionDir, "session.json");
 
@@ -223,8 +242,8 @@ function roundReviewWarning(sessionDir) {
     "Run Phase 6.5 (and the batch verifier), send [ROUND-REVIEW] <slug> <k>, then set the phase complete.";
 }
 
-function cmdList() {
-  const cwd = getProjectRoot();
+function cmdList(args) {
+  const cwd = getProjectRoot(args);
   const projectRoot = getProjectStateRoot(cwd);
   const sessions = [];
 
@@ -281,9 +300,9 @@ function cmdList() {
 }
 
 function cmdClear(args) {
-  const cwd = getProjectRoot();
-  const projectRoot = getProjectStateRoot(cwd);
   const sessionId = args["session-id"] || process.env.CLAUDE_SESSION_ID || null;
+  const cwd = getProjectRoot(args, sessionId);
+  const projectRoot = getProjectStateRoot(cwd);
   const files = ["session.json", "tool-tracking.json", "subagent-tracking.json", "checkpoint.json"];
   const cleared = [];
 
@@ -386,9 +405,9 @@ function computeStatusMetrics(session, subagents, reviews, supervisor) {
 }
 
 async function cmdStatus(args) {
-  const cwd = getProjectRoot();
-  const projectRoot = getProjectStateRoot(cwd);
   const sessionId = args["session-id"] || process.env.CLAUDE_SESSION_ID || null;
+  const cwd = getProjectRoot(args, sessionId);
+  const projectRoot = getProjectStateRoot(cwd);
 
   const sessionPath = resolvePath(cwd, projectRoot, sessionId, "session.json");
   const session = readJson(sessionPath);
@@ -443,6 +462,6 @@ switch (command) {
     process.stdout.write(JSON.stringify({
       success: false,
       error: `Unknown command: ${command}`,
-      usage: "state-bridge.cjs read|write|list|clear|status [--session-id ID] [--phase PHASE] [--active true|false]",
+      usage: "state-bridge.cjs read|write|list|clear|status [--session-id ID] [--cwd DIR] [--phase PHASE] [--active true|false]",
     }));
 }
