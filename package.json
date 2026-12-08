@@ -11,6 +11,7 @@
     "pi",
     "scripts",
     "docs/architecture.md",
+    "docs/audit-and-eval.md",
     ".mcp.json",
     "AGENTS.md",
     "README.md",

@@ -67,6 +67,7 @@ The party that accepts work is never the party that wrote it, and the observer i
 - `evals/` & `scripts/eval/` — 50-case Seeded-Defect Reviewer Gold benchmark, 25-task Behavioral Eval suite, Paired Statistical A/B engine (`McNemar` + cluster bootstrap), Drift Detector, and Hook Latency benchmark
 - `pi/` — `pi` host adapter (`pi/extension/toolmap.ts` C3 Exact sets)
 - `docs/architecture.md` — Full historical architecture, security boundary notes, and fence/hook deep dive
+- `docs/audit-and-eval.md` — End-to-end Audit & Eval playbook (Tier 1 `$0` gates, 50-case Reviewer Gold, 25-task Behavioral A/B, telemetry/shadow mode, and 2-axis pre-merge review)
 
 ## Configuration (`~/.oh-my-beads/config.json`)
 

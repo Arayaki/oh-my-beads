@@ -2,6 +2,8 @@
 
 This directory holds the committed evaluation corpora and fixture repositories for measuring Oh-My-Beads objectively before and after workflow optimizations.
 
+> Full operator playbook, threshold rules, `claude-ocp` / proxy-mismatch guidance, telemetry/shadow-mode safety, and 2-axis pre-merge audit loop: see **[docs/audit-and-eval.md](../docs/audit-and-eval.md)**.
+
 ## Quick Commands
 
 ```bash
@@ -9,16 +11,18 @@ This directory holds the committed evaluation corpora and fixture repositories f
 npm test                                               # Full unit + hook + eval-harness suite
 npm run test:pi                                        # pi-port host-isolation & contract suite
 npm run eval:validate-corpora                          # Verify 50 Reviewer Gold + 25 Behavioral + 3 fixtures
-npm run eval:drift -- --report                         # Doc-Code Drift inventory (add --strict to fail CI)
-npm run eval:bench-hooks                               # Hook p50/p95/p99 cold-start latency table
+npm run eval:drift -- --strict                         # Doc-Code Drift gate (0 errors / 0 advisories)
+npm run eval:bench-hooks -- --runs 10                  # Hook p50/p95/p99 cold-start latency table (idle CPU)
 
 # Offline deterministic trajectory & dry-run verification
 node scripts/eval/eval-behavioral.mjs --mode hook-replay
 node scripts/eval/eval-reviewer.mjs --mode dry-run
 node scripts/eval/eval-ab.mjs --mode dry-run
 
-# Live LLM evaluation (requires native Claude auth with MCP support)
-npm run eval:reviewer -- --mode live --subset smoke --finder-verifier --output /tmp/rev-smoke.jsonl
+# Live LLM evaluation (use --bin claude or an alternate wrapper like --bin claude-ocp)
+node scripts/eval/eval-reviewer.mjs --mode live --subset smoke --bin claude --concurrency 3 --output /tmp/rev-smoke.jsonl
+node scripts/eval/eval-reviewer.mjs --mode live --subset full --bin claude --concurrency 4 --output /tmp/rev-full50.jsonl
+node scripts/eval/eval-reviewer.mjs --mode score --input /tmp/rev-full50.jsonl
 npm run eval:behavioral -- --mode live --suite regression --trials 3 --preflight-mcp --output /tmp/bh-reg.jsonl
 npm run eval:ab -- --mode compare --arm-a /tmp/arm-a.jsonl --arm-b /tmp/arm-b.jsonl
 
